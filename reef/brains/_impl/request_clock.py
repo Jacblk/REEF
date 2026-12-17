@@ -1,4 +1,4 @@
-"""Bound DNS, connect, TLS, headers and streaming reads on a single socket."""
+"""Bound DNS, connection attempts, TLS, headers and streaming reads."""
 
 import socket
 import threading

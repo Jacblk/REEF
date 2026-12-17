@@ -143,6 +143,19 @@ class ExternalBackup:
         self._expect_repository_shape()
         self._writer = ExecutionOwnership(self.repository)
 
+    @staticmethod
+    def inspect_capture(bundle, *, expected_digest, staged=False):
+        """Verify a complete export before independent custody or after retrieval."""
+        _digest(expected_digest)
+        manifest, payload, actual = verify_bundle(bundle, expected_digest=expected_digest, staged=staged,
+                                                  visit=_check_projection)
+        if _forbidden(payload):
+            raise ValueError("Recovery publication refuses excluded secret material")
+        return {"format": manifest["format"], "operation_id": manifest["operation_id"],
+                "bundle_digest": actual, "profile_id": manifest["profile_id"], "scope_digest": _scope(manifest),
+                "captured_at_ns": manifest["captured_at_ns"],
+                "bytes": manifest["payload_bytes"] + recovery_parts.summary(manifest).get("bytes", 0)}
+
     def publish(self, bundle, operation_id, *, expected_digest):
         with self._writer.hold(owner=True):
             return self._publish(bundle, operation_id, expected_digest=expected_digest)

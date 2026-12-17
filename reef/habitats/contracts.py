@@ -31,6 +31,7 @@ class QemuAllocation:
     deployment_version: str | None = None
     qemu_binary: str | None = None
     qemu_sha256: str | None = None
+    host_port_width: int | None = PORTS_PER_MEMBER
 
     @property
     def socket_path_bytes(self):
@@ -44,7 +45,9 @@ class QemuAllocation:
 
     @property
     def host_port_end(self):
-        return None if self.host_port_start is None else self.host_port_start + PORTS_PER_MEMBER - 1
+        if self.host_port_start is None or self.host_port_width is None:
+            return None
+        return self.host_port_start + self.host_port_width - 1
 
     def public(self):
         return {"member_id": self.member_id, "scope": self.scope, "state": self.state,

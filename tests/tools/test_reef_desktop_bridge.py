@@ -118,6 +118,8 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertEqual(replies[0]["id"], "p1")
         self.assertEqual(replies[0]["reply"]["status"], "known")
         self.assertEqual(replies[0]["reply"]["result"]["bridge_version"], bridge.BRIDGE_VERSION)
+        from reef import build_identity
+        self.assertEqual(replies[0]["reply"]["result"]["build"], build_identity())
 
     def test_rejects_disallowed_actions_and_malformed_frames(self):
         out = _PipeStream()
@@ -212,6 +214,39 @@ class DesktopBridgeTests(unittest.TestCase):
         finally:
             release_stage_b.set()
             svc.close()
+
+    def test_exact_member_fills_only_its_missing_activity_from_a_truncated_window(self):
+        selected = "f" * 32
+        target = {"operation_id": "e" * 32, "member_id": selected, "state": "held", "stop_state": "none"}
+        for truncated, failure in ((False, False), (True, False), (True, True)):
+            with self.subTest(truncated=truncated, failure=failure):
+                reads = []
+                rows = [{"member_id": f"{i:032x}", "operation_id": f"{i+200:032x}", "state": "held"}
+                        for i in range(128 if truncated else 127)]
+                if not truncated:
+                    rows.append(target)
+
+                def handle(action, arguments):
+                    if action == "snapshot":
+                        result = {"members": [], "status_pages": 1, "member_version": "v1", "resources": {}}
+                    elif action == "snapshot_page":
+                        result = {"section": "members", "items": [{"member_id": selected}], "returned": 1, "version": "v1"}
+                    elif action == "resources" and "member_id" not in arguments:
+                        result = {"activities": list(rows), "revision": 2, "snapshot_truncated": (
+                            {"activities": {"available": 129, "returned": 128}} if truncated else {})}
+                    else:
+                        reads.append((action, arguments))
+                        if failure:
+                            return {"status": "unknown", "result": None}
+                        result = {"activities": [target, rows[0]], "revision": 2}
+                    return {"status": "known", "result": result}
+
+                data = bridge.fetch_snapshot_bundle(_FakeClient(handle), {"member_item_id": selected})["result"]
+                self.assertEqual(reads, [("resources", {"member_id": selected})] if truncated else [])
+                self.assertEqual(data["resources"]["activities"].count(rows[0]), 1)
+                self.assertEqual(data["resources"]["activities"].count(target), int(not failure))
+                if failure:
+                    self.assertIn("activities", data["members"][0]["unavailable"])
 
     def test_snapshot_bundle_assembles_resources_and_truncated_pages(self):
         calls = []

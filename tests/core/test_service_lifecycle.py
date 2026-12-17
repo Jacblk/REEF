@@ -1,5 +1,6 @@
 """CoreService RPC, snapshot privacy, reminder hook, and CLI tests for v1 lifecycle."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, redirect_stdout
 import io
 import json
@@ -75,6 +76,244 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             decision_clock=lambda: self.now,
             birth_reminder_sender=reminder_sender,
         )
+
+    def test_id_only_lookup_with_conflicting_or_locked_primary_evidence_never_guesses(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        ambiguous, control = self.op(), self.op()
+        with CoreService(core) as service:
+            with patch.object(service, "_domain_reply", side_effect=lambda _owner, _action, _args, reply: reply):
+                created = service.request("human_add", display_name="External", linux_uid=2124, operation_id=ambiguous)
+                self.assertEqual(created["status"], "known")
+                for operation in (ambiguous, control):
+                    result = service.request("governance_change", action="set_public_rule", value={"key": "rule"},
+                                             operation_id=operation)
+                    self.assertEqual(result["status"], "known", result)
+            self.assertEqual(service.request("lookup", operation_id=ambiguous)["status"], "unknown")
+            with closing(sqlite3.connect(core._decisions.path, timeout=0)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                start = time.monotonic()
+                with patch("reef.core._impl.service._CONTROL_WAIT_SECONDS", .2):
+                    waiting = service.request("lookup", operation_id=control)
+                self.assertEqual((waiting["status"], waiting["reason"]), ("unknown", "status_read_busy"))
+                self.assertLess(time.monotonic() - start, 1)
+            self.assertEqual(service.request("lookup", operation_id=control)["status"], "known")
+            with core._decisions._database(write=True) as db:
+                db.execute("UPDATE operations SET response=? WHERE operation_id=?", ("{", control))
+            self.assertEqual(service.request("lookup", operation_id=control)["status"], "unknown")
+
+    def test_concurrent_acknowledgements_do_not_split_login_and_receipt_reads(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        with self.serving(core) as (_, client), ThreadPoolExecutor(6) as pool:
+            cursor = client.request("snapshot")["result"]["cursor"]
+
+            def record():
+                op = self.op()
+                ack = client.request("governance_change", action="set_public_rule", value={"key": "rule"},
+                                     operation_id=op)
+                self.assertEqual(ack["status"], "known", ack)
+                return op
+
+            initial = record()
+
+            def query(index):
+                if index % 3 == 0:
+                    events = client.request("events", cursor=cursor)
+                    self.assertEqual(events["status"], "known", events)
+                    return
+                op = initial if index % 3 == 1 else record()
+                reply = client.request("lookup", operation_id=op)
+                self.assertEqual(reply["status"], "known", reply)
+                self.assertEqual(reply["result"]["operation_id"], op)
+                self.assertEqual(reply["result"]["state"], "settled")
+
+            list(pool.map(query, range(48)))
+
+    def test_busy_service_index_reports_contention_without_holding_the_control_lock(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        op = self.op()
+        with self.serving(core) as (service, client), ThreadPoolExecutor(2) as pool:
+            ack = client.request("governance_change", action="set_public_rule", value={"key": "rule"},
+                                 operation_id=op)
+            self.assertEqual(ack["status"], "known")
+            cursor = client.request("snapshot")["result"]["cursor"]
+            reading = threading.Event()
+            original = service._database
+
+            def observe(**kwargs):
+                reading.set()
+                return original(**kwargs)
+
+            with closing(sqlite3.connect(service._path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                # Hold this through an autonomy maintenance tick. The service
+                # must answer before the default client's own control wait.
+                if service is not client:
+                    client = CoreServiceClient(core.root)
+                with patch.object(service, "_database", side_effect=observe):
+                    lookup = pool.submit(client.request, "lookup", operation_id=op)
+                    self.assertTrue(reading.wait(2))
+                    events = pool.submit(client.request, "events", cursor=cursor)
+                    self.assertEqual(client.request("connections")["status"], "known")
+                    self.assertFalse(lookup.done(), "The index wait held the control lock")
+                    for future in (lookup, events):
+                        reply = future.result(timeout=5)
+                        self.assertEqual((reply["status"], reply["reason"]), ("unknown", "status_read_busy"))
+            self.assertEqual(client.request("lookup", operation_id=op)["result"]["operation_id"], op)
+            self.assertEqual(client.request("events", cursor=cursor)["status"], "known")
+
+    def test_brief_writer_does_not_lose_lookup_or_block_unrelated_control_requests(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        op = self.op()
+        with self.serving(core) as (_, client):
+            ack = client.request("governance_change", action="set_public_rule", value={"key": "rule"},
+                                 operation_id=op)
+            self.assertEqual(ack["status"], "known")
+            cursor = client.request("snapshot")["result"]["cursor"]
+            reading = threading.Event()
+            original = core._decisions._database
+
+            def observe(**kwargs):
+                reading.set()
+                return original(**kwargs)
+
+            observed = []
+            with closing(sqlite3.connect(core._decisions.path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                with patch.object(core._decisions, "_database", side_effect=observe):
+                    worker = threading.Thread(target=lambda: observed.append(client.request("lookup", operation_id=op)))
+                    worker.start()
+                    try:
+                        self.assertTrue(reading.wait(2))
+                        worker.join(.2)
+                        self.assertTrue(worker.is_alive(), observed)
+                        events = client.request("events", cursor=cursor)
+                        self.assertEqual(events["status"], "known")
+                        self.assertTrue(worker.is_alive(), "A primary read held the control lock")
+                    finally:
+                        db.rollback()
+                        worker.join(5)
+            self.assertEqual(observed[0]["status"], "known", observed)
+            self.assertEqual(observed[0]["result"]["operation_id"], op)
+
+    def test_ambiguous_domain_receipts_stay_unknown_with_any_index_write_order(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        operations = []
+        with CoreService(core) as service:
+            for offset, enabled in enumerate(((True, True), (False, True), (True, False))):
+                op = self.op()
+                operations.append(op)
+                with patch.object(service, "_receipts_closed", return_value=not enabled[0]):
+                    created = service.request("human_add", display_name="Example", linux_uid=2300 + offset,
+                                              operation_id=op)
+                self.assertEqual(created["status"], "known", created)
+                with patch.object(service, "_receipts_closed", return_value=not enabled[1]):
+                    result = service.request("governance_change", action="set_public_rule", value={"key": "rule"},
+                                             operation_id=op)
+                self.assertEqual(result["status"], "known", result)
+        _, core = self.make_core()
+        with CoreService(core) as service:
+            for op in operations:
+                with self.subTest(op=op):
+                    self.assertEqual(service.request("lookup", operation_id=op)["status"], "unknown")
+
+    def test_domain_confirmation_cannot_shadow_an_unrelated_service_receipt(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        op = self.op()
+        with CoreService(core) as service:
+            original = service.request("account_register", alias="Example", operation_id=op)
+            self.assertEqual("known", original["status"], original)
+            self.assertEqual("known", service.request("lookup", operation_id=op)["status"])
+            other = service.request("governance_change", action="set_public_rule",
+                                    value={"key": "rule"}, operation_id=op)
+            self.assertEqual("known", other["status"], other)
+            self.assertEqual("unknown", service.request("lookup", operation_id=op)["status"])
+
+    def test_committed_refusal_survives_reply_loss_without_overwriting_an_original_id(self):
+        def choose(purpose, projection, candidates):
+            return "defer" if purpose == "birth_precheck" else candidates[0]["id"]
+
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel(choose))
+        op, request = self.op(), self.op()
+        with self.serving(core) as (_, client):
+            submitted = client.request("birth_submit", request_id=request, intent="create_member",
+                                       display_name="Private name")
+            self.assertEqual(submitted["result"]["state"], "deferred")
+            refused = client.request("birth_approve", request_id=request, operation_id=op)
+            self.assertEqual(refused["reason"], "birth_not_queued", refused)
+            changed = client.request("birth_approve", request_id=self.op(), operation_id=op)
+            self.assertEqual(changed["reason"], "operation_conflict")
+        _, core = self.make_core()
+        with self.serving(core) as (_, client):
+            found = client.request("lookup", operation_id=op)
+            self.assertEqual(found["status"], "known", found)
+            self.assertEqual(found["result"]["state"], "refused")
+            self.assertEqual(found["result"]["action"], "birth_approve")
+            self.assertEqual(found["result"]["reason"], "birth_not_queued")
+            self.assertEqual(found["result"]["outcome"]["status"], "rejected")
+            self.assertEqual(found["result"]["outcome"]["request_id"], request)
+            self.assertNotIn("Private name", str(found))
+
+    def test_deferred_stage_b_identifies_the_request_and_retains_the_reason(self):
+        def choose(purpose, projection, candidates):
+            return "defer" if purpose == "termination_recheck" else candidates[0]["id"]
+
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel(choose))
+        request, stage_a, stage_b = self.op(), self.op(), self.op()
+        with self.serving(core) as (_, client):
+            client.request("birth_submit", request_id=request, intent="create_member")
+            approved = client.request("birth_approve", request_id=request, operation_id=self.op())
+            member = approved["result"]["member_id"]
+            client.request("termination_stage_a", member_id=member, operation_id=stage_a, intent="terminate")
+            deferred = client.request("termination_stage_b", member_id=member, operation_id=stage_b,
+                                      stage_a_id=stage_a, intent="terminate")
+            self.assertEqual(deferred["status"], "known", deferred)
+            self.assertEqual(deferred["result"]["state"], "deferred")
+            self.assertEqual(deferred["result"].get("action"), "termination_stage_b")
+            self.assertEqual(deferred["result"].get("member_id"), member)
+            original = client.request("lookup", operation_id=stage_b)["result"]
+            self.assertEqual(original["outcome"]["domain_state"], "deferred")
+            self.assertEqual(original["outcome"]["reason"], deferred["reason"])
+
+    def test_lost_service_index_still_finds_only_confirmed_original_decisions(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        request = self.op()
+        decisions = {}
+        with self.serving(core) as (service, client):
+            def dispatch(action, /, **args):
+                operation = self.op()
+                decisions[operation] = action
+                reply = client.request(action, **args, operation_id=operation)
+                self.assertEqual(reply["status"], "known", reply)
+                return reply["result"]
+
+            stranger = dispatch("human_add", display_name="External", linux_uid=2186)["human"]["human_id"]
+            with patch.object(service, "_domain_reply", side_effect=lambda _owner, _action, _args, reply: reply):
+                client.request("birth_submit", request_id=request, intent="create_member", display_name="Example")
+                dispatch("birth_precheck", request_id=request)
+                dispatch("birth_reorder", request_id=request)
+                member = dispatch("birth_approve", request_id=request)["member_id"]
+                dispatch("lifecycle_control", action="suspend", member_id=member, reason="Private intent",
+                         scope="member_execution", expires_at_ns=self.now + 60_000_000_000)
+                dispatch("governance_change", action="set_public_rule", value={"text": "Private intent"})
+                dispatch("retained_storage_configure", capacity_bytes=1000000, alert_remaining_bytes=1000)
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        with self.serving(core) as (service, client):
+            for op, action in decisions.items():
+                with self.subTest(action=action):
+                    hidden = service.request_as(stranger, "lookup", operation_id=op)
+                    self.assertEqual(hidden["reason"], "operation_not_found")
+                    observed = client.request("lookup", operation_id=op)
+                    self.assertEqual(observed["status"], "known", observed)
+                    row = observed["result"]
+                    self.assertEqual((row["operation_id"], row["action"], row["state"]), (op, action, "settled"))
+                    self.assertNotIn("Private intent", str(row))
+                    self.assertNotIn("Example", str(row))
+                    if action == "governance_change":
+                        self.assertFalse(row["outcome"]["policy_applied"])
+            control = next(op for op, action in decisions.items() if action == "lifecycle_control")
+            with core._decisions._database(write=True) as db:
+                db.execute("UPDATE operations SET fingerprint=? WHERE operation_id=?", ("f" * 64, control))
+            self.assertEqual(client.request("lookup", operation_id=control)["status"], "unknown")
 
     @contextmanager
     def serving(self, core):
@@ -779,6 +1018,131 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertEqual(service._reminder_status.get("state"), "evaluated")
             self.assertTrue(core._execution.owned)
             self.assertTrue(service._autonomy_worker.is_alive())
+
+    def test_large_birth_queue_returns_a_bounded_original_receipt_and_paged_order(self):
+        from reef._foundation import digest
+
+        _, core = self.make_core()
+        first, selected, op = self.op(), self.op(), self.op()
+        with self.serving(core) as (_, client):
+            client.request("birth_submit", request_id=first, intent="create_member")
+            # Replicate the real schema to isolate the receipt limit from
+            # per-request model consultation and storage reservations.
+            tail = [self.op() for _ in range(998)] + [selected]
+            births = core._decisions.births
+            with births._database(write=True) as db:
+                template = dict(db.execute("SELECT * FROM birth_requests WHERE request_id=?", (first,)).fetchone())
+                db.executemany("INSERT INTO birth_requests VALUES(" + ",".join("?" for _ in template) + ")",
+                    [tuple({**template, "request_id": request, "queue_order": pos}.values())
+                     for pos, request in enumerate(tail, 2)])
+            ordered = [selected, first, *tail[:-1]]
+            reply = client.request("birth_reorder", operation_id=op, request_id=selected)
+            self.assertEqual(reply["status"], "known", reply)
+            self.assertEqual(reply["result"]["request_id"], selected)
+            self.assertEqual(reply["result"]["queue_count"], len(ordered))
+            self.assertEqual(reply["result"]["queue_sha256"], digest(ordered))
+            self.assertLess(_frame_size(reply["result"]), 1024)
+            self.assertEqual(client.request("birth_reorder", operation_id=op, request_id=selected), reply)
+            self.assertEqual(client.request("lookup", operation_id=op)["result"]["state"], "settled")
+            with core._resources._database() as db:
+                charged = db.execute("SELECT COUNT(*), SUM(occupied_bytes) FROM retained_obligations "
+                                     "WHERE kind='birth_record' AND state='charged'").fetchone()
+                self.assertEqual(charged[0], len(ordered))
+                self.assertGreater(charged[1], 0)
+            natural = client.request("birth_reorder", operation_id=self.op())
+            self.assertEqual(natural["result"]["queue_sha256"], digest(ordered))
+            listed, cursor = [], ""
+            while True:
+                status = client.request("birth_status", cursor=cursor)
+                self.assertEqual(status["status"], "known", status.get("reason"))
+                page = status["result"]
+                self.assertLessEqual(len(page["queue"]), 32)
+                listed.extend(page["queue"])
+                cursor = page["next_cursor"]
+                if not cursor:
+                    break
+            self.assertEqual(listed, ordered)
+            event = client.request("birth_status", request_id=selected)["result"]["events"][-1]
+            self.assertEqual(event["queue_count"], len(listed))
+            self.assertNotIn("queue_order", event)
+
+    def test_detail_pages_roundtrip_on_the_wire_and_reject_changed_or_wrong_views(self):
+        from reef.core._impl.service import FRAME_BYTES, _receive, _send
+
+        _, core = self.make_core()
+        rid, other = self.op(), self.op()
+        rows = [{"stage": "review", "sequence": n, "reason": "界" * 2017} for n in range(70)]
+        view = {"request": {"request_id": rid}, "events": rows}
+        with self.serving(core) as (_, client), patch.object(
+                core, "birth_request_status", return_value={"status": "known", "reason": None, "result": view}):
+            found, cursor = [], ""
+            while True:
+                reply = client.request("birth_status", request_id=rid, cursor=cursor)
+                self.assertEqual(reply["status"], "known", reply.get("reason"))
+                # Use the actual framing even on hosts without a service socket.
+                self.assertLessEqual(_frame_size(reply["result"]), FRAME_BYTES)
+                writer, reader = socket.socketpair()
+                with writer, reader:
+                    writer.settimeout(5)
+                    reader.settimeout(5)
+                    sender = threading.Thread(target=_send, args=(writer, {"request_id": self.op(), **reply}))
+                    sender.start()
+                    page = _receive(reader)["result"]
+                    sender.join(5)
+                self.assertFalse(sender.is_alive())
+                self.assertEqual(page["offset"], len(found))
+                self.assertEqual(page["available"], {"events": len(rows)})
+                found.extend(page["events"])
+                cursor = page["next_cursor"]
+                if not cursor:
+                    break
+                first = cursor
+            self.assertEqual(found, rows)
+            self.assertEqual(client.request("birth_status", request_id=other, cursor=first)["reason"], "snapshot_changed")
+            rows.pop()
+            self.assertEqual(client.request("birth_status", request_id=rid, cursor=first)["reason"], "snapshot_changed")
+            for bad in ({"limit": 0}, {"limit": True}, {"limit": 33}, {"cursor": "broken"}):
+                reply = client.request("birth_status", request_id=rid, **bad)
+                self.assertEqual(reply["reason"], "invalid_service_request", bad)
+
+    def test_detail_reads_preserve_all_control_and_disclosure_rows_and_small_original_receipts(self):
+        root, core = self.make_core()
+        rid = self.op()
+        with self.serving(core) as (_, client):
+            client.request("birth_submit", request_id=rid, intent="create_member", display_name="Reed")
+            member = client.request("birth_approve", request_id=rid, operation_id=self.op())["result"]["member_id"]
+            original = {}
+            for index in range(3):
+                path = root / "members" / "private" / member / "private.sqlite"
+                path.rename(self.folder / f"loss-{index}")
+                operation = self.op()
+                reply = client.request("state_loss_continue", member_id=member, operation_id=operation)
+                self.assertEqual(reply["status"], "known", reply)
+                self.assertEqual(reply["result"]["disclosure_count"], index + 1)
+                self.assertLessEqual(len(reply["result"]["disclosures"]), 1)
+                original[operation] = reply
+                result = client.request("lifecycle_control", member_id=member, action="suspend", scope="member_execution",
+                                        expires_at_ns=self.now + 1, reason="planned stop", operation_id=self.op())
+                self.assertEqual(result["status"], "known", result)
+                self.now += 2
+            for op, prior in original.items():
+                self.assertEqual(client.request("state_loss_continue", member_id=member, operation_id=op), prior)
+            disclosed = core.state_loss_disclosures(member)["result"]["disclosures"]
+            self.assertEqual(len(disclosed), 3)
+            for action, field in (("lifecycle_status", "state_loss_disclosures"),
+                                  ("state_loss_disclosures", "disclosures"),
+                                  ("private_state_inspect", "state_loss_disclosures")):
+                cursor = ""
+                for index, item in enumerate(disclosed):
+                    reply = client.request(action, member_id=member, limit=1, cursor=cursor)
+                    self.assertEqual(reply["status"], "known", reply)
+                    page = reply["result"]
+                    self.assertEqual(page[field], [item])
+                    self.assertEqual(page["available"][field], 3)
+                    if action == "lifecycle_status":
+                        self.assertEqual(len(page["controls"]), 1)
+                    cursor = page["next_cursor"]
+                    self.assertEqual(bool(cursor), index < 2)
 
     def test_snapshot_projection_bounds_large_birth_lists(self):
         from reef.core._impl.service import _summary

@@ -204,6 +204,14 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(identity(2), second["result"]["grant"]["member_id"])
         self.assertEqual("deterministic_fallback", self.ledger.snapshot()["decision"]["state"])
 
+    def test_throttling_tightens_legacy_limited_like_available(self):
+        self.provision()
+        for index, previous in enumerate(("limited", "available")):
+            self.now += 1_000_000_000
+            self.ledger.observe(self.account, self.observation(availability=previous), identity(950 + index))
+            self.ledger.provider_feedback(self.account, {"code": "model_rate_limited", "phase": "model"})
+            self.assertEqual(self.admit(operation=20 + index)["reason"], "provider_availability_unknown")
+
     def test_provider_feedback_tightens_without_extending_route_assurance(self):
         self.provision()
         self.now += 1_000_000_000

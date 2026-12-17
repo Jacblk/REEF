@@ -185,7 +185,7 @@ class CopilotConnectionTests(unittest.TestCase):
         self.assertEqual(self.core.member_account(member), assigned["result"]["binding"])
 
     def test_one_turn_still_requires_subscription_evidence_and_the_same_sdk_identity(self):
-        from tests.core._resource_fixture import observe
+        from tests.core._resource_fixture import assert_expiry_and_renewal
         from reef.brains import AuthRequired, ModelStepError
         service, account_id = self.adapter()
         member = self.member(start=True, bind_account=False)
@@ -199,7 +199,7 @@ class CopilotConnectionTests(unittest.TestCase):
         self.assertEqual(assigned["status"], "known", assigned)
         result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Offline", wait_seconds=5)
         self.assertEqual(result["status"], "rejected", result)
-        self.assertEqual(observe(self.core, account_id)["status"], "known")
+        assert_expiry_and_renewal(self, account_id, member, objective="Offline", wait_seconds=5)
         result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Offline", wait_seconds=5)
         self.assertEqual(result["status"], "known", result)
         self.assertEqual(result["result"]["operation_state"], "completed", result)
@@ -231,6 +231,35 @@ class CopilotConnectionTests(unittest.TestCase):
         self.assertNotIn("TEST-ABCD", json.dumps(service.request("lookup", operation_id=original)))
         service._sign_in.close()
         self.assertEqual(list((self.root / "accounts" / account_id / "copilot").iterdir()), [])
+
+    def test_text_progress_renews_idle_but_never_total(self):
+        # A three-second stream crosses the first-response limit with room
+        # for the isolated Python interpreter to start on a busy host.
+        self.progress_turn("progress", first=2.5, expected="completed")
+
+    def test_empty_deltas_do_not_renew_idle_after_handoff(self):
+        self.progress_turn("idle", first=6, expected="unknown")
+
+    def test_progress_cannot_extend_the_total_deadline(self):
+        self.progress_turn("total", first=6, total=1.65, expected="unknown")
+
+    def progress_turn(self, name, *, first, expected, total=None):
+        from tests.core._resource_fixture import observe
+
+        service, account_id = self.adapter()
+        self.login(service, account_id)
+        member = self.member(start=False, bind_account=False)
+        self.core.register_copilot("copilot", model=name)
+        self.core.configure_request("copilot", first_response_seconds=first, idle_seconds=1,
+                                    total_seconds=total, max_retries=0)
+        assigned = service.request("connection_assign", connection_id="copilot", member_id=member,
+                                   account_id=account_id, expected_generation=0, expected_version=0,
+                                   operation_id=uuid4().hex)
+        self.assertEqual(assigned["status"], "known", assigned)
+        self.assertEqual(observe(self.core, account_id)["status"], "known")
+        result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Offline", wait_seconds=5)
+        self.assertEqual(result["result"]["operation_state"], expected, result)
+        self.assertNotIn("never projected", str(result))
 
     def test_corrupt_provider_reply_or_timeout_is_uncertain_and_cannot_trigger_a_retry(self):
         from reef.brains import ModelStepError

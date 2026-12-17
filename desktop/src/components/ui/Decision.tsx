@@ -21,28 +21,24 @@ function outcome(action: string, reply: ServiceReply) {
 // A known reply can describe a deferred decision. Only completed decisions
 // produce success notices. Keep unresolved requests in the current session.
 export function useDecision(memberId?: string) {
-  const { request, lang, refreshSnapshot, pushToast, uncertainOps, recordUncertainOp, clearUncertainOp, connection, trackRequest, requestCheck } = useApp();
+  const { request, lang, refreshSnapshot, uncertainOps, connection, trackRequest, requestCheck } = useApp();
   const [last, setLast] = useState<Decision>();
   const inFlight = useRef(new Set<string>());
   const zh = lang === "zh";
-  const pending = uncertainOps.filter(op => op.kind === "decision" && op.profileId === connection.profileId &&
+  const pending = uncertainOps.filter(op => op.phase !== "settled" && op.kind === "decision" && op.profileId === connection.profileId &&
     (memberId ? op.targetId === memberId : op.action?.startsWith("birth_")));
   const send = async (action: string, args: Record<string, unknown>, lane: RequestLane = "normal") => {
     const target = targetOf(args);
     const id = String(args.operation_id);
     const key = action + "/" + target;
     const previous = pending.find(op => op.targetId === target && op.action === action);
-    if (inFlight.current.has(key) || (previous && previous.operationId !== id)) {
+    if (inFlight.current.has(key) || previous) {
       return { completed: false, reason: "service_reply_unknown" };
     }
     inFlight.current.add(key);
     try {
       const reply = await trackRequest({ kind: "decision", action, targetId: target, profileId: connection.profileId },
         args, () => request(action, args, lane));
-      if (reply.status === "unknown") {
-        recordUncertainOp({ kind: "decision", operationId: id, targetId: target, profileId: connection.profileId,
-          action, retry: { args, lane } });
-      } else if (previous) clearUncertainOp(id);
       setLast({ target, id, reply });
       const result = outcome(action, reply);
       if (reply.status === "known" && !result.completed) await refreshSnapshot();
@@ -61,15 +57,7 @@ export function useDecision(memberId?: string) {
     {pending.map(op => <div key={op.operationId} className="space-y-1">
       <p className="break-all">{op.action} · {op.targetId}</p>
       <code className="block select-all break-all">{op.operationId}</code>
-      <Button size="sm" onClick={async () => {
-        if (op.action && op.retry) {
-          const checked = await send(op.action, op.retry.args, op.retry.lane);
-          if (checked.completed) await refreshSnapshot();
-          else pushToast("warning", translateReason(checked.reason, lang));
-          return;
-        }
-        requestCheck(op.operationId);
-      }}>{zh ? "核对原操作" : "Check original operation"}</Button>
+      <Button size="sm" disabled={op.phase === "submitting"} onClick={() => requestCheck(op.operationId)}>{zh ? "核对原操作" : "Check original operation"}</Button>
     </div>)}
   </div>;
   return { send, status };

@@ -1,7 +1,7 @@
 """Member-scoped requests to Core, independent of the guest serial channel."""
 
 from reef._foundation import digest
-from reef.capabilities.contracts import CommandSpec, Outcome
+from reef.capabilities.contracts import CommandSpec, Field, Outcome
 
 
 def operator_id(scope, member_id, operation_id):
@@ -26,19 +26,26 @@ def disk_request_allowed(core, member_id, operation_id):
     return True
 
 
+_CONFIRM = {"confirmation": Field(str, required=False, pattern="[0-9a-f]{64}"),
+            "accept_disk_loss": Field(bool, required=False)}
+
+
 class MemberHabitatAdapter:
     name, version = "habitat", 1
     commands = {
         "read": CommandSpec(
             "Read your own QEMU state, disk and memory budget, and inclusive public host port range. "
-            "QEMU forwards every port to the same TCP and UDP number in your guest.", {}),
+            "QEMU forwards each port to the same TCP and UDP number in your guest. "
+            "For an offline loss review, set review to snapshot or restore. Pass the returned confirmation "
+            "and accept_disk_loss=true to bind that operation to both reviewed disks.",
+            {"review": Field(str, required=False, choices=("snapshot", "restore"))}),
         "snapshot": CommandSpec(
             "Stop your QEMU and replace the saved snapshot of your first disk. Added disks are excluded. "
-            "Flush applications first. RAM and unsaved changes will be lost. The VM stays off.", {},
+            "Flush applications first. RAM and unsaved changes will be lost. The VM stays off.", _CONFIRM,
             mutating=True, effects=("qmp_quit", "replace_saved_disk")),
         "restore": CommandSpec(
             "Ask Core to stop your QEMU and overwrite only your first disk with your saved snapshot, "
-            "initially your birth image. Later disk changes and RAM will be lost. The VM stays off.", {},
+            "initially your birth image. Later disk changes and RAM will be lost. The VM stays off.", _CONFIRM,
             mutating=True, effects=("qmp_quit", "replace_working_disk")),
         "start": CommandSpec(
             "Ask Core to start your allocated QEMU from its current disk. Use a new session for guest tools.", {},
@@ -65,12 +72,15 @@ class MemberHabitatAdapter:
         view = {key: habitat[key] for key in ("member_id", "state", "memory_mb", "vcpus", "disk_bytes",
             "data_disk_bytes", "host_port_start", "host_port_end", "external_network") if key in habitat}
         return Outcome("known", {"habitat": view, **{key: result[key] for key in
-            ("action", "operation_state", "reason", "shortfall_bytes") if key in result}})
+            ("action", "operation_state", "reason", "shortfall_bytes", "disk_review",
+             "confirmation", "accept_disk_loss") if key in result}})
 
     def execute(self, action, arguments, operation_id):
-        if arguments or action not in self.commands:
+        try:
+            self.commands[action].validate(arguments)
+        except (ValueError, TypeError, KeyError):
             return Outcome("rejected", reason="invalid_command")
-        return self._project(self.core.execute("habitats", action, {"member_id": self.context.principal},
+        return self._project(self.core.execute("habitats", action, {**arguments, "member_id": self.context.principal},
             self._operation(operation_id) if operation_id else None))
 
     def lookup(self, operation_id):

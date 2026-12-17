@@ -88,7 +88,8 @@ function useMemberJob(memberId: string, kind: JobKind, reload?: () => Promise<vo
 }
 
 function admissionClosed(member: MemberSummary) {
-  return member.lifecycle.admissions_closed || member.identity_state !== "registered" || member.unavailable.includes("lifecycle");
+  return member.lifecycle.admissions_closed || member.identity_state !== "registered" ||
+    member.unavailable.some(section => ["lifecycle", "activities", "resources"].includes(section));
 }
 
 function canResume(member: MemberSummary) {

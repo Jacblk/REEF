@@ -93,14 +93,21 @@ def progress(view, trial, fresh=()):
     offset = fields.get("utc_offset_minutes", 0) * 60_000_000_000
     ref = {name: trial[name] for name in ("record_id", "revision")}
     ended = closed(view.db, view.member, ref)
+    # A newer account of the same choice corrects one attempt.
+    choices = {}
     for item in chain(view.related(ref), fresh):
+        if item["kind"] == "choice":
+            choices[item["record_id"]] = item
+            continue
         info = item.get("influence", {})
         if item["kind"] == "trial_update" and info["target"] == ref:
             if info["action"] == "extend":
                 limit = info["limit"]
             else:
                 ended = True
-        elif item["kind"] == "choice" and ref in info.get("trials", []) and _attempt(fields, item):
+    for item in choices.values():
+        info = item["influence"]
+        if ref in info.get("trials", []) and _attempt(fields, item):
             attempts.add(item["event_id"])
             end = info["recorded_ns"]
             start = max(fields["recorded_ns"], info.get("started_ns", end))

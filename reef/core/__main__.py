@@ -11,7 +11,9 @@ import threading
 import warnings
 
 from reef.brains import AuthRequired, ContextCompactionPolicy, ModelStepError, RefreshUnknown
-from reef.core._impl.api_providers import ApiKeyRegistrationError, ConnectionConflict, find_service, protocol_for
+from reef.core._impl.api_providers import (
+    ApiKeyRegistrationError, ConnectionConflict, effective_effort, find_service, protocol_for,
+)
 from reef.core._impl.runtime import Core, ModelNotConfigured
 from reef.core._impl.profile_recovery import OfflineProfile, ProfileChangeError
 from reef.core._impl.recovery import lookup_export, recovery_status
@@ -71,6 +73,7 @@ def run(options):
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
             "request_id", "stage_a_id", "intent", "display_name", "reason", "scope", "expires_at_ns",
             "terms_hash", "withdrawal_seconds", "evidence_until_ns",
+            "view", "change_kind", "parent_id", "parent_terms_hash", "successor_id",
             "capacity_bytes", "alert_remaining_bytes", "kind", "reference", "released_bytes")
             if getattr(options, name, None) is not None}
         if options.deployment_version is not None:
@@ -80,7 +83,8 @@ def run(options):
         if options.cursor is not None:
             arguments["cursor"] = options.cursor if options.command in {
                 "snapshot_page", "accounts", "humans", "conversations", "invitations", "collaboration_inbox",
-                "group_read", "conversation_lookup"} else json.loads(options.cursor)
+                "group_read", "conversation_lookup", "birth_status", "lifecycle_status",
+                "private_state_inspect", "state_loss_disclosures"} else json.loads(options.cursor)
         if getattr(options, "terms_file", None) is not None:
             arguments["terms"] = _read_utf8_file(options.terms_file, 8192, "Terms")
         if options.command in {"conversations", "invitations"}:
@@ -338,6 +342,7 @@ def run(options):
             saved = {**configured, "allow_env": configured.get("allow_env", False)}
             if configured["auth_method"] != "oauth":
                 saved["protocol"] = protocol_for(configured)
+                saved["reasoning_effort"] = effective_effort(configured, saved["protocol"])
             requested = {"provider": provider, "model": options.model, "endpoint": options.endpoint,
                          "protocol": options.protocol, "auth_method": options.auth_method,
                          "allow_env": options.allow_env or None, "reasoning_effort": options.reasoning_effort}
@@ -347,7 +352,7 @@ def run(options):
         else:
             registered = _register_api_key(
                 core, connection_id, provider, options.model,
-                "max" if options.reasoning_effort is None else options.reasoning_effort,
+                options.reasoning_effort,
                 endpoint=options.endpoint, protocol=options.protocol,
                 auth_method=options.auth_method, allow_env=options.allow_env,
             )

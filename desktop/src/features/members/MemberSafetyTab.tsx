@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { readDetail } from "../../api/readDetail";
 import { RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useDecision } from "../../components/ui/Decision";
 import { Field } from "../../components/ui/Field";
@@ -45,15 +46,22 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
   const [deletionScope, setDeletionScope] = useState("sealed_member");
   const [deleteAuthConfirm, setDeleteAuthConfirm] = useState(false);
 
+  const memberId = member.member_id;
+  const generation = useRef(0);
+  const [disclosuresKnown, setDisclosuresKnown] = useState(false);
   const loadLifecycle = useCallback(async () => {
+    const ticket = ++generation.current;
+    const active = () => ticket === generation.current;
     setLoading(true);
     try {
-      const [lcReply, slReply] = await Promise.all([
-        request<Record<string, unknown>>("lifecycle_status", { member_id: member.member_id }),
-        request<{ disclosures?: MemberLifecycleDetail["disclosures"] }>("state_loss_disclosures", {
-          member_id: member.member_id,
-        }),
-      ]);
+      const args = { member_id: memberId };
+      const lcReply = await readDetail(request, "lifecycle_status", args, active);
+      if (!active()) return;
+      const recorded = lcReply.result?.state_loss_disclosures;
+      const disclosures = Array.isArray(recorded) ? recorded :
+        (await readDetail(request, "state_loss_disclosures", args, active)).result?.disclosures;
+      if (!active()) return;
+      setDisclosuresKnown(Array.isArray(disclosures));
       if (lcReply.status === "known" && lcReply.result) {
         const r = lcReply.result;
         const term = (r.termination && typeof r.termination === "object"
@@ -65,12 +73,8 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
         const controls = Array.isArray(r.controls)
           ? r.controls.filter((c) => c.effective && c.expires_at_ns > Date.now() * 1e6)
           : Array.isArray(r.active_controls) ? r.active_controls : [];
-        const disclosures =
-          slReply.status === "known" && Array.isArray(slReply.result?.disclosures)
-            ? slReply.result.disclosures
-            : [];
         setDetail({
-          member_id: member.member_id,
+          member_id: memberId,
           control_state: stage === "sealed" || stage === "stage_a" ? stage
             : suspended || controls.length || r.admissions_closed ? "blocked"
             : r.admissions_closed === false ? "normal" : "unknown",
@@ -92,18 +96,19 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
           b55_suspended: suspended,
           deletions: Array.isArray(r.deletions) ? (r.deletions as MemberLifecycleDetail["deletions"]) : [],
           retained_bytes: typeof r.retained_bytes === "number" ? r.retained_bytes : null,
-          disclosures,
+          disclosures: Array.isArray(disclosures) ? disclosures : [],
         });
       } else {
         setDetail(null);
       }
     } finally {
-      setLoading(false);
+      if (active()) setLoading(false);
     }
-  }, [member, request]);
+  }, [memberId, request]);
 
   useEffect(() => {
     void loadLifecycle();
+    return () => { ++generation.current; };
   }, [loadLifecycle]);
 
   const applySafeguard = async () => {
@@ -415,7 +420,10 @@ export const MemberSafetyTab: React.FC<{ member: MemberSummary }> = ({ member })
           </div>
         )}
 
-        {!detail || detail.disclosures.length === 0 ? (
+        {!detail || !disclosuresKnown ? (
+          <p className="text-xs text-[var(--text-muted)]">{loading ? t.app.loading :
+            lang === "zh" ? "暂时无法读取完整记录，请刷新。" : "Full history unavailable. Refresh to check again."}</p>
+        ) : detail.disclosures.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)]">{t.members.noStateLoss}</p>
         ) : (
           <div className="space-y-2.5">

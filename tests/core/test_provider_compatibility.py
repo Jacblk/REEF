@@ -98,6 +98,27 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(caught.exception.reason, reason)
             self.assertEqual(core.registered_connection_ids(), before)
 
+    def test_new_and_legacy_messages_routes_keep_distinct_effort_contracts(self):
+        core = self.open()
+        core.register_api_key("selected", "Anthropic", reasoning_effort="high")
+        data = {**core.profile, "connections": dict(core.profile["connections"])}
+        data["connections"]["legacy"] = {"provider": "Anthropic", "model": "claude-opus-5-5",
+            "endpoint": "https://api.anthropic.com/v1/messages", "auth_method": "api_credentials",
+            "reasoning_effort": "max"}
+        core._save_profile(data)
+        core = self.open()
+        self.assertIsNone(core.model_access("legacy")._model().reasoning_effort)
+        status, conflict = self.invoke("login", "anthropic", "--connection", "legacy", "--reasoning-effort", "max")
+        self.assertEqual(status, 2, conflict)
+        self.assertEqual(conflict["reason"], "connection_configuration_conflict")
+        self.assertEqual(core.model_access("selected")._model().reasoning_effort, "high")
+        choices = {row["service_id"]: row for row in core.connections_snapshot()["presets"]}
+        self.assertNotIn("none", choices["anthropic"]["reasoning_efforts"])
+        self.assertEqual(choices["custom"]["efforts_by_protocol"]["anthropic"],
+                         choices["anthropic"]["reasoning_efforts"])
+        with self.assertRaises(ApiKeyRegistrationError):
+            core.register_api_key("invalid", "Anthropic", reasoning_effort="none")
+
     def test_catalog_capability_is_checked_before_authorization(self):
         core = self.open()
         core.register_api_key("gateway", "Custom", model="org/model", protocol="openai-responses",

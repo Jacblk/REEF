@@ -1,8 +1,31 @@
 import { spawn } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ProfileStore } from "./profiles";
 import { isLocalWarning, LOCAL_REEF_ID, LOCAL_STAGES, type LocalStage, type ConnectionProfile } from "./shared";
+
+/** Cheap launch check. Core independently verifies the archive and disk digests before use. */
+export function hasLocalBundle(repo: string, packaged: boolean): boolean {
+  if (process.platform !== "linux" || process.arch !== "x64") return false;
+  const installed = path.join(repo, "guest");
+  const checkout = path.join(repo, "desktop");
+  const bundle = !packaged && !existsSync(installed) && existsSync(path.join(checkout, "package.json"))
+    ? path.join(checkout, "build", "guest") : installed;
+  try {
+    if (!lstatSync(path.join(repo, "tools", "reef_local_setup.py")).isFile() || realpathSync(bundle) !== bundle) return false;
+    const manifest = path.join(bundle, "manifest.json");
+    for (const [name, limit] of [[manifest, 16384], [path.join(bundle, "trixie-amd64.tar.gz"), 2 * 1024 ** 3]] as const) {
+      const file = lstatSync(name);
+      if (!file.isFile() || file.nlink !== 1 || file.mode & 0o022 || !file.size || file.size > limit) return false;
+    }
+    const data = JSON.parse(readFileSync(manifest, "utf8"));
+    return data?.version === 1 && data.disk_mb === 20480 &&
+      [data.image_sha256, data.archive_sha256].every(value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value));
+  } catch {
+    return false;
+  }
+}
 
 const failures = new Set([
   "python_required", "unsupported_host", "unsafe_location", "missing_profile", "profile_unavailable",

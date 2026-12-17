@@ -76,6 +76,7 @@ class _Bridge:
         self.profile = ClientProfile(folder, login=login, storage="copilot-sdk")
         folder = self.profile.home
         self.buffer = bytearray()
+        self.response_clock = None
         self.process = None
         self.cancelled = threading.Event()
         try:
@@ -115,7 +116,8 @@ class _Bridge:
                     raise AuthRequired("login_cancelled")
                 if interrupted():
                     raise InterruptedError()
-                remaining = deadline - time.monotonic()
+                remaining = (self.response_clock.remaining() if self.response_clock is not None
+                             else deadline - time.monotonic())
                 if remaining <= 0:
                     raise TimeoutError()
                 if selector.select(min(.1, remaining)):
@@ -145,6 +147,10 @@ class _Bridge:
             if end > limit:
                 break
             limit -= end
+            if self.response_clock is not None:
+                self.response_clock.remaining()
+                if interrupted():
+                    raise InterruptedError()
             frame = json.loads(self.buffer[:end])
             del self.buffer[:end]
             if type(frame) is not dict or "error" in frame:
@@ -155,6 +161,11 @@ class _Bridge:
                 return frame["result"]
             if "event" not in frame:
                 raise ValueError("Invalid Copilot response")
+            if (self.response_clock is not None and frame["event"] in
+                    ("response.output_text.delta", "response.reasoning_summary_text.delta")):
+                data = frame.get("data")
+                if type(data) is dict and type(data.get("delta")) is str and data["delta"]:
+                    self.response_clock.progress()
         raise ValueError("Copilot reply too large")
 
     def action(self, operation, deadline, interrupted=lambda: False):
@@ -286,6 +297,7 @@ class CopilotAccess(_MemberModelPolicy):
                 check()
                 sent = True
                 bridge.send(data, deadline, interrupted)
+                bridge.response_clock = getattr(check, "response_clock", None)
                 return bridge.receive(deadline, limit=limit, interrupted=interrupted)
         except (AuthRequired, ModelStepError):
             raise

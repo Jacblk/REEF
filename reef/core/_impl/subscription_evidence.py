@@ -10,9 +10,16 @@ from pathlib import Path
 import sqlite3
 import stat
 import threading
+import time
 
 from reef._foundation import digest, safe_directory
 from .accounts import identifier
+from .routes import CODING_PROVIDERS, COPILOT, SUBSCRIPTION_PROVIDERS
+
+
+# Version the contract independently of the installed binary. Reference
+# releases document the supported protocol shape, never an installation check.
+_REFERENCE = {"OpenAI": "0.179.0-alpha.3", COPILOT: "2.0.6", "Grok": "1.0.112", "Kimi-Code": "2.10.0"}
 
 
 def _private(info, *, directory=False):
@@ -57,22 +64,42 @@ class SubscriptionEvidence:
         self._stop = threading.Event()
         self._worker = None
         self._samples = {}
-        self._refresh_lock = threading.Lock()
-        self._refresh = set()
-        self._external = {"state": "not_configured" if self.directory is None else "not_checked"}
+        self._refresh_lock = threading.Condition()
+        self._refresh = {}
+        self._failed = set()
 
-    def status(self, subscriptions):
-        # A manual link or disconnect can occur between worker scans. Project
-        # the same local evidence the operator sees in this snapshot.
-        external = self._external
-        linked = [sample for sample in subscriptions if sample.get("linked")]
-        if not linked or external["state"] == "unavailable":
-            return dict(external)
-        return self._counts(external.get("checked", 0) + len(linked),
-                            external.get("unavailable", 0) + sum(not sample["eligible"] for sample in linked))
+    def routes(self):
+        result = []
+        for provider in SUBSCRIPTION_PROVIDERS:
+            codex = self.core._codex.applies({"provider": provider})
+            client = CODING_PROVIDERS.get(provider)
+            result.append({"version": 1, "provider": provider,
+                "protocol": client.protocol if client else "copilot-sdk" if provider == COPILOT else "codex-cli",
+                "reference_version": _REFERENCE[provider],
+                "renewal_owner": "core_service" if codex else "host_operator",
+                "method": "codex_cli" if codex else "private_feed" if self.directory else "offline_import"})
+        return result
 
-    @staticmethod
-    def _counts(checked, unavailable):
+    def status(self, accounts, observations):
+        """Count only the reader's registrations, under the admission clock."""
+        checked = unavailable = 0
+        with self._refresh_lock:
+            failed = self._failed.copy()
+        for account in accounts:
+            local = account.get("subscription")
+            if local is not None:
+                if not local["linked"]:
+                    continue
+                unavailable += not local["eligible"]
+            else:
+                if account.get("state") != "verified":
+                    continue
+                key = (account.get("account_ref"), account["account_id"])
+                current = observations.get(key)
+                unavailable += key in failed or self.core._resources.provider_reason(current) is not None
+            checked += 1
+        if not checked and self.directory is None:
+            return {"state": "not_configured"}
         return {"state": "partial" if unavailable else "checked",
                 "checked": checked, "unavailable": unavailable}
 
@@ -83,7 +110,9 @@ class SubscriptionEvidence:
             self._worker.start()
 
     def close(self):
-        self._stop.set()
+        with self._refresh_lock:
+            self._stop.set()
+            self._refresh_lock.notify_all()
         if self._worker is not None and self._worker.ident is not None:
             self._worker.join()
 
@@ -96,53 +125,80 @@ class SubscriptionEvidence:
             if self.directory is None:
                 return {"status": "rejected", "result": None, "reason": "subscription_source_not_configured"}
             reference = account["account_ref"]
-            sample = _read(self.directory, route, reference)
-            ledger = self.core._resources
-            tag = digest(["subscription_evidence", route, reference, sample])
-            if registration is not None and self._samples.get(route) == tag:
-                # An unchanged file cannot refresh a deadline or reverse newer evidence.
-                return {"status": "known", "reason": None, "result": None}
-            operation = ledger.fresh_id(tag[:32])
-            outcome = self.core.observe_resources(route, sample, operation)
-            if outcome["status"] == "known":
-                # Look at the current route, even on a replay of an old file.
+            key = (reference, route)
+            success = False
+            try:
+                sample = _read(self.directory, route, reference)
+                ledger = self.core._resources
+                tag = digest(["subscription_evidence", route, reference, sample])
+                if registration is None or self._samples.get(route) != tag:
+                    operation = ledger.fresh_id(tag[:32])
+                    outcome = self.core.observe_resources(route, sample, operation, expected_account_ref=reference)
+                    if outcome["status"] != "known":
+                        return {"status": outcome["status"], "result": None, "reason": outcome["reason"]}
+                    if registration is not None:
+                        self._samples[route] = tag
+                # An unchanged file cannot renew an old deadline or clear a
+                # newer refusal. Report the current route, even on replay.
                 current = ledger.observation(reference, route)
                 reason = ledger.provider_reason(current)
-                if registration is not None:
-                    self._samples[route] = tag
+                if not current:
+                    return {"status": "rejected", "result": None, "reason": reason}
+                success = True
                 return {"status": "known", "reason": reason, "result": {
                     "account_id": route, "observed_at_ns": current["observed_at_ns"],
                     "expires_at_ns": current["expires_at_ns"], "renewal_due": current["renewal_due"],
                     "eligible": reason is None}}
-            return {"status": outcome["status"], "result": None, "reason": outcome["reason"]}
+            finally:
+                with self._refresh_lock:
+                    if success:
+                        self._failed.discard(key)
+                    else:
+                        self._failed.add(key)
         except (KeyError, ValueError, TypeError, OverflowError, OSError, RecursionError, sqlite3.Error):
             return {"status": "rejected", "result": None, "reason": "subscription_evidence_unavailable"}
 
     def request_refresh(self, route):
-        """Coalesce local outages without running the CLI under the service lock."""
+        """Wake the reader and share one notification for this pending route."""
         with self._refresh_lock:
-            self._refresh.add(route)
+            if route not in self._refresh:
+                self._refresh[route] = threading.Event()
+                self._refresh_lock.notify()
+            return self._refresh[route]
 
     def _run(self):
-        while not self._stop.is_set():
+        next_scan = 0
+        while True:
+            with self._refresh_lock:
+                self._refresh_lock.wait_for(lambda: self._stop.is_set() or self._refresh,
+                                            max(0, next_scan - time.monotonic()))
+                if self._stop.is_set():
+                    return
+                requested, self._refresh = self._refresh, {}
+            periodic = time.monotonic() >= next_scan
             try:
                 accounts = self.core._accounts.read()["accounts"]
                 with self._refresh_lock:
-                    requested, self._refresh = self._refresh, set()
-                checked = unavailable = 0
+                    self._failed.intersection_update((row.get("account_ref"), route)
+                                                     for route, row in accounts.items())
                 for route, account in accounts.items():
                     if self._stop.is_set():
                         return
+                    if not periodic and route not in requested:
+                        continue
                     if self.core._codex.applies(account):
                         if account.get("codex_linked") and self.core._codex.available:
                             if route in requested or self.core._codex.summary(account).get("renewal_due", True):
-                                self.check(route, account)
+                                reply = self.check(route, account)
+                                if (route in requested and reply["status"] == "known"
+                                        and (reply.get("result") or {}).get("eligible") is True):
+                                    requested[route].set()
                         continue
-                    if self.directory is not None and account["state"] == "verified":
-                        result = self.check(route, account)
-                        checked += 1
-                        unavailable += result["status"] != "known"
-                self._external = self._counts(checked, unavailable) if self.directory else {"state": "not_configured"}
+                    if periodic and self.directory is not None and account["state"] == "verified":
+                        self.check(route, account)
             except (OSError, ValueError, sqlite3.Error):
-                self._external = {"state": "unavailable"}
-            self._stop.wait(5)
+                # Registration failures are reported by the account section.
+                # Never project another reader's totals as a substitute.
+                pass
+            if periodic:
+                next_scan = time.monotonic() + 5

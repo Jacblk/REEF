@@ -45,6 +45,21 @@ def observe(core, account_id=None):
         "included_only": "verified"}, uuid4().hex)
 
 
+def assert_expiry_and_renewal(case, account_id, member, **request):
+    """Exercise the actual route grant with dated evidence and no model traffic while held."""
+    core = case.core
+    start = time.time_ns() - 120_000_000_000
+    expired = core.observe_resources(account_id, {
+        "source": "authorized_offline_fixture", "observed_at_ns": start, "valid_for_seconds": 60,
+        "authorization": "authorized", "availability": "available", "included_only": "verified"}, uuid4().hex)
+    case.assertEqual(expired["status"], "known", expired)
+    held = core.brain(member, "run", operation_id=uuid4().hex, **request)
+    case.assertEqual(held["status"], "rejected", held)
+    case.assertEqual(held["reason"], "provider_observation_expired", held)
+    renewed = observe(core, account_id)
+    case.assertEqual(renewed["status"], "known", renewed)
+
+
 def prepare(core):
     if core.resource_snapshot()["supply"] is None:
         core.configure_resources({"worker_slots": 2, "reserve_slots": 0,

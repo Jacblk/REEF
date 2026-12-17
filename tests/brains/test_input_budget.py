@@ -8,7 +8,7 @@ import unittest
 from uuid import uuid4
 
 from reef.brains import (BackendCall, BrainConnection, ContextCompactionPolicy, CredentialBroker,
-                         DeepSeekResponsesModel, InputBudgetPolicy, ReefAgentBackend)
+                         DeepSeekResponsesModel, InputBudgetPolicy, ModelRequestPolicy, ReefAgentBackend)
 from reef.capabilities import Context, Session
 from reef.capabilities.contracts import CommandSpec, Field
 from tests.brains.test_harness import CounterAdapter, choose, final
@@ -211,6 +211,13 @@ class InputBudgetHarnessTests(unittest.TestCase):
         self.assertEqual(len(journal["steps"]), 2)
 
     def test_optional_reselection_completes_one_actual_provider_request(self):
+        self.run_reselection(execution_limits={"max_context_bytes": 1024})
+
+    def test_adapter_request_limit_allows_unsent_optional_repacking(self):
+        self.policy = None
+        self.run_reselection(request_policy=ModelRequestPolicy(max_request_bytes=1024))
+
+    def run_reselection(self, **options):
         self.session = Session(self.session.context, [CounterAdapter(self.session.context)],
                                authorize=lambda *args: True)
         self.policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=256)
@@ -232,7 +239,7 @@ class InputBudgetHarnessTests(unittest.TestCase):
                          + "\n\n").encode()
 
         model = DeepSeekResponsesModel(broker, credential_ref="key", transport=transport)
-        backend = self.backend(model, memory, execution_limits={"max_context_bytes": 1024})
+        backend = self.backend(model, memory, **options)
         self.assertEqual(self.submit(backend).state, "completed")
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]["input"], [{"role": "user", "content": "Required."},

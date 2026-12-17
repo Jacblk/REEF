@@ -31,6 +31,51 @@ class ServiceAccountTests(unittest.TestCase):
     member = fixtures.CoreRuntimeTests.member
     final = staticmethod(fixtures.CoreRuntimeTests.final)
 
+    def test_requested_subscription_refresh_wakes_only_the_linked_route_and_coalesces(self):
+        import threading
+        from types import SimpleNamespace
+
+        from reef.core._impl.subscription_evidence import SubscriptionEvidence
+
+        entered, release, checked = threading.Event(), threading.Event(), threading.Event()
+        calls = []
+        accounts = {name: {"account_id": name, "codex_linked": True} for name in ("wanted", "other")}
+
+        def summary(account):
+            if account["account_id"] == "wanted":
+                entered.set()
+                release.wait(5)
+            return {"renewal_due": False}
+
+        def check(route, interrupted):
+            calls.append(route)
+            checked.set()
+            return {"status": "known", "result": {"eligible": len(calls) == 1}}
+
+        core = SimpleNamespace(
+            _accounts=SimpleNamespace(read=lambda: {"accounts": accounts}),
+            _codex=SimpleNamespace(enabled=True, available=True, applies=lambda row: True,
+                                   summary=summary, check=check))
+        reader = SubscriptionEvidence(core, None)
+        reader.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            first = reader.request_refresh("wanted")
+            second = reader.request_refresh("wanted")
+            release.set()
+            self.assertTrue(checked.wait(2), "The recovery request slept through the regular scan")
+            self.assertIs(first, second)
+            self.assertTrue(first.wait(2))
+            self.assertEqual(calls, ["wanted"])
+            checked.clear()
+            denied = reader.request_refresh("wanted")
+            self.assertTrue(checked.wait(2))
+        finally:
+            release.set()
+            reader.close()
+        self.assertFalse(denied.is_set())
+        self.assertEqual(calls, ["wanted", "wanted"])
+
     def login_fixture(self):
         access = _Access()
         begin = access.begin_login
@@ -210,6 +255,56 @@ class ServiceAccountTests(unittest.TestCase):
             self.assertNotIn(secret, json.dumps([receipt, checked, status, service.request("snapshot")]))
             self.assertEqual(self.core.member_account(member), original)
             self.assertFalse(self.model_requests)
+
+    def test_route_renewal_does_not_refresh_an_expired_file_and_is_scoped_to_the_reader(self):
+        proof = self.core.resource_snapshot()["observations"][0]
+        directory = self.folder / "external-claims"
+        directory.mkdir(mode=0o700)
+        route = proof["route_id"]
+        sample = {key: proof[key] for key in ("source", "authorization", "availability", "included_only")}
+        sample.update(observed_at_ns=time.time_ns(), valid_for_seconds=120)
+        source = directory / (route + ".json")
+        record = {"account_id": route, "account_ref": proof["account_ref"], "observation": sample}
+        _publish_sample(source, json.dumps(record))
+        with CoreService(self.core, subscription_evidence_dir=directory) as service:
+            person = service.request("human_add", display_name="Robin", linux_uid=2183,
+                                     operation_id=uuid4().hex)["result"]["human"]["human_id"]
+            first = service.request("subscription_check", account_id=route)["result"]
+            self.assertTrue(first["eligible"])
+            account = self.core._accounts.account(self.core._accounts.read(), route)
+            with patch("reef.core._impl.subscription_evidence._read", return_value=sample):
+                other = dict(account, account_ref="openai:" + "a" * 64)
+                refused = service._subscriptions.check(route, other)
+            self.assertEqual(refused["reason"], "account_identity_unverified")
+            self.assertIsNone(self.core._resources.observation(other["account_ref"], route))
+            self.assertEqual(service.request_as(person, "subscription_check", account_id=route)["reason"],
+                             "account_unavailable")
+            with patch.object(self.core._resources, "_clock", return_value=first["expires_at_ns"]):
+                again = service.request("subscription_check", account_id=route)
+                self.assertEqual(again["reason"], "provider_observation_expired")
+                self.assertEqual(again["result"]["expires_at_ns"], first["expires_at_ns"])
+                local = service.request("snapshot")["result"]["service"]
+                self.assertEqual(local["subscription_evidence"], {"state": "partial", "checked": 1, "unavailable": 1})
+                peer = service.request_as(person, "snapshot")["result"]["service"]
+                self.assertEqual(peer["subscription_evidence"].get("checked", 0), 0)
+                policies = {p["provider"]: p for p in local["subscription_routes"]}
+                self.assertEqual(set(policies), {"Grok", "Kimi-Code", "GitHub-Copilot", "OpenAI"})
+                for name in ("Grok", "Kimi-Code", "GitHub-Copilot"):
+                    row = policies[name]
+                    self.assertEqual(row["version"], 1)
+                    self.assertEqual(row["method"], "private_feed")
+                    self.assertEqual(row["renewal_owner"], "host_operator")
+                sample["observed_at_ns"] = first["expires_at_ns"]
+                sample.update(included_only="unverified", availability="limited")
+                _publish_sample(source, json.dumps(record))
+                self.assertTrue(service.request("subscription_check", account_id=route)["result"]["eligible"])
+                self.assertEqual(service.request("snapshot")["result"]["service"]["subscription_evidence"]["state"],
+                                 "checked")
+        with CoreService(self.reopen()) as service:
+            overview = service.request("snapshot")["result"]["service"]
+            row = next(p for p in overview["subscription_routes"] if p["provider"] == "Grok")
+            self.assertEqual(row["method"], "offline_import")
+        self.assertFalse(self.model_requests)
 
     def test_resource_observation_exposes_the_same_expiry_as_admission_on_both_read_paths(self):
         with CoreService(self.core) as service:

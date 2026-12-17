@@ -48,7 +48,7 @@ class CodexSubscriptions:
         if not current or current.get("source") != "codex_cli" or type(current.get("codex")) is not dict:
             return dict(answer, reason="provider_availability_unknown")
         report = current["codex"]
-        answer.update({k: report[k] for k in ("models", "plan", "primary", "secondary", "reason") if k in report})
+        answer.update({k: report[k] for k in ("models", "plan", "reason") if k in report})
         answer.update(observed_at_ns=current["observed_at_ns"],
                       expires_at_ns=current["expires_at_ns"], renewal_due=current["renewal_due"])
         reason = ledger.provider_reason(current)

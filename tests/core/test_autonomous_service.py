@@ -225,11 +225,29 @@ class AutonomousServiceTests(unittest.TestCase):
         def uncertain(request):
             raise ModelStepError("model_timeout", uncertain=True)
 
+        def settled_timer(service, previous=None):
+            # The background scheduler can win either selection. Observe the
+            # one actual run, regardless of which poll returned the grant.
+            poll = service.poll_autonomy()
+            self.assertEqual(poll["status"], "known", poll)
+
+            def runs():
+                page = service.request("snapshot_page", section="operations")
+                self.assertEqual(page["status"], "known", page)
+                return [row for row in page["result"]["items"] if row["action"] == "run"
+                        and row["member_id"] == member and row["operation_id"] != previous]
+
+            row, = self.wait_for(runs, lambda rows: rows and rows[0]["state"] == "settled")
+            operation = row["operation_id"]
+            if "operation_id" in poll["result"]:
+                self.assertEqual(poll["result"]["operation_id"], operation)
+            receipt = service.request("lookup", operation_id=operation)["result"]
+            self.assertEqual(receipt["state"], "settled")
+            return operation, receipt
+
         self.steps.extend((uncertain, self.final("A later scheduled activity")))
         with CoreService(self.core) as service:
-            original = service.poll_autonomy()["result"]["operation_id"]
-            receipt = self.wait_for(lambda: service.request("lookup", operation_id=original),
-                lambda value: value["result"]["state"] == "settled")["result"]
+            original, receipt = settled_timer(service)
             self.assertTrue(receipt["outcome"]["automatic"])
             self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
             self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
@@ -237,10 +255,9 @@ class AutonomousServiceTests(unittest.TestCase):
             service.poll_startup_wakes()
             self.assertEqual(len(self.model_requests), 1)
             self.configure(member, wake_at_ns=time.time_ns(), version=1)
-            next_activity = service.poll_autonomy()["result"]["operation_id"]
+            next_activity, later = settled_timer(service, original)
             self.assertNotEqual(next_activity, original)
-            self.wait_for(lambda: service.request("lookup", operation_id=next_activity),
-                          lambda value: value["result"]["state"] == "settled")
+            self.assertEqual(later["outcome"]["operation_state"], "completed")
             self.assertEqual(service.request("lookup", operation_id=original)["result"], receipt)
         self.assertEqual(len(self.model_requests), 2)
 

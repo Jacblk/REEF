@@ -18,11 +18,12 @@ checker is structural. The default `product` suite covers the packages and tools
 The desktop job runs `npm ci`, type checking, tests and a build with Node 22 in
 `desktop/`. See [Linux packaging](desktop-release.md) for a local installer build.
 
-The Monday 07:00 UTC and manual archive job fetches `design`, installs
+The Monday 07:00 UTC and manual archive job fetches `design` and the pinned desktop audit source, installs
 `busybox-static` and runs the additional full gate.
 
 ```sh
 git fetch --no-tags origin refs/heads/design:refs/remotes/origin/design
+git fetch --no-tags --depth=1 origin 2a859c08df3a40aa531ab316104ecc53571cd1cd
 python -I -B tools/verify_repository.py --provenance
 python -B tools/run_tests.py --suite all
 ```
@@ -79,8 +80,8 @@ silently gain VM isolation when the core modules are installed.
 ## Installing the reef package
 
 [`pyproject.toml`](../pyproject.toml) at the repository root is the install
-description for the `reef` package. It records the project name, version
-`0.2.2`, a short description, and `requires-python` of 3.11 or later. The only
+description for the `reef` package. Run `python -IB tools/release/check.py`
+to check the Python, desktop and locked versions. Python 3.11 or later is required. The only
 packages included are those under `reef/`. There are no required runtime
 dependencies. Experiments, verification, tests, tools, and docs stay in the
 checkout and are not installed with the package.
@@ -94,6 +95,17 @@ An editable install, `.venv/bin/python -m pip install -e .`, uses the same
 metadata and leaves imports pointed at this checkout. Either install is
 optional. The commands in [Current commands](#current-commands) run from the
 checkout and do not require the package to be installed.
+
+`setup.py` stamps the source revision in the wheel or source distribution
+when building from a Git checkout. Run `python -B -m reef.core --version`
+outside the checkout to inspect the installed copy. A checkout used directly
+reports `source`. A distribution built with local changes reports `modified`.
+The source distribution captures Git status before creating the staging
+directory. Rebuilding a wheel from that distribution preserves its stamp.
+Run `python -IB tools/release/check.py --sdist dist/*.tar.gz --wheel dist/*.whl`
+in the matching checkout to compare the revision, package files and licenses.
+See [matched packaging](desktop-release.md#stage-the-multi-user-packages)
+for installer, wheel and dependency checks.
 
 The optional CPU inference lock in `tools/laya-cpu.requirements.txt` is not a
 package extra. That file is a hash-locked deployment for CPython 3.14 on Linux
@@ -115,14 +127,19 @@ unchanged. The experiment source seal in
 
 ## Source objects and preservation checks
 
-`docs/provenance/design-sources.json` pins every referenced source to a complete
-Git commit and blob identity, with its SHA-256 and byte count. The repository
+`docs/provenance/design-sources.json` pins archived design sources.
+[Implementation sources](provenance/implementation-sources.json) pins
+the code referenced by the [historical desktop audit](desktop-entry-points.md#historical-audit-at-2a859c0).
+Both registers use complete Git commits, blob IDs, SHA-256 and byte counts.
+The checker also verifies the audit's line ranges against those exact bytes.
+New implementation entries cannot satisfy a missing migration record. The repository
 checker with `--provenance` reads Git objects without checking out or executing historical code.
 A shallow checkout may omit those objects. Fetch the maintained source branch
 before verification if necessary:
 
 ```sh
 git fetch origin refs/heads/design:refs/remotes/origin/design
+git fetch --no-tags --depth=1 origin 2a859c08df3a40aa531ab316104ecc53571cd1cd
 ```
 
 If the pinned commit is still absent because history is shallow, deepen the fetch

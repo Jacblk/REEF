@@ -10,6 +10,7 @@ VIEWS = {"judgment", "preference", "habit", "interest", "value", "goal", "explan
 RELATIONS = {"correction", "supplement", "coexistence", "replacement", "qualification", "uncertainty"}
 CERTAINTY = {"unknown", "possible", "likely", "certain"}
 STANDINGS = {"considering", "adopted", "historical"}
+HISTORY = {"recollection", "event_assignment"}
 
 
 def reference(record):
@@ -50,6 +51,12 @@ def validate(store, record, *, retained):
                 or record["body"] not in STANDINGS or type(fields["recorded_ns"]) is not int
                 or type(fields["head"]) is not int):
             raise ValueError("Only a member decision can create a change")
+        store._reference(fields["target"])
+    elif kind in HISTORY:
+        if (set(fields) - {"depends_on"} != ({"target", "recorded_ns"} if retained else {"target"})
+                or retained and type(fields.get("recorded_ns")) is not int
+                or "topics" in record or (kind == "event_assignment") != ("event_id" in record)):
+            raise ValueError("History needs an exact target and only assignments declare an event")
         store._reference(fields["target"])
     elif kind == "relationship":
         if (set(fields) - {"depends_on", "scope"} != {"earlier", "later", "relation"}
@@ -94,7 +101,7 @@ def dependencies(record):
     if record["kind"] == "relationship":
         yield fields["earlier"]
         yield fields["later"]
-    if record["kind"] in practice.KINDS or record["kind"] in {"change", "explanation"}:
+    if record["kind"] in practice.KINDS | HISTORY | {"change", "explanation"}:
         yield fields["target"]
         if "alternative" in fields:
             yield fields["alternative"]
@@ -104,8 +111,14 @@ def _reverse(member, ref):
     return "dependency:" + digest([member, ref])
 
 
+def _assignment(member, identity):
+    return "assignment:" + digest([member, identity])
+
+
 def indexes(member, record):
     keys = {_reverse(member, ref) for ref in dependencies(record)}
+    if record["kind"] == "event_assignment":
+        keys.add(_assignment(member, record["influence"]["target"]["record_id"]))
     if record["kind"] == "trial":
         keys.update("trial:" + digest([member, record["influence"][name]])
                     for name in ("target", "alternative") if name in record["influence"])
@@ -120,6 +133,8 @@ class Perspective:
     def __init__(self, store, db, member):
         self.store, self.db, self.member = store, db, member
         self.cache = {}
+        self.assignments = {}
+        self.has_history = db.execute("PRAGMA user_version").fetchone()[0] >= 5
         self.now = store.clock()
 
     def _source_allowed(self, record):
@@ -177,6 +192,38 @@ class Perspective:
                     queue.append(reference(record))
         return queue[1:]
 
+    def assignment(self, record):
+        """Only an eligible member correction overrides imported event labels."""
+        if not self.has_history:
+            return None
+        identity = record["record_id"]
+        if identity not in self.assignments:
+            self.assignments[identity] = None
+            rows = self.db.execute("SELECT record_id,revision FROM memory_terms "
+                "WHERE member_id=? AND term=? ORDER BY rowid DESC", (self.member, _assignment(self.member, identity)))
+            for row in rows:
+                entry = self.fetch(row)
+                if entry and entry["kind"] == "event_assignment" and entry["influence"]["target"]["record_id"] == identity:
+                    self.assignments[identity] = entry
+                    break
+        return self.assignments[identity]
+
+    def history(self, record, limit):
+        # No write on read or on automatic association. Count distinct retained
+        # notes, using the last eligible edit in commit order for each note.
+        latest = {}
+        for item in self.related(reference(record)):
+            if item["kind"] == "recollection" and item["influence"]["target"] == reference(record):
+                latest.pop(item["record_id"], None)
+                latest[item["record_id"]] = {**reference(item), "recorded_ns": item["influence"]["recorded_ns"]}
+        assignment = self.assignment(record)
+        if assignment:
+            assignment = {**reference(assignment), "recorded_ns": assignment["influence"]["recorded_ns"],
+                          **{key: assignment[key] for key in ("event_id", "possible_repeat_of") if key in assignment}}
+        return {"head": self.store._collection(self.db, self.member)["head"],
+                "count": len(latest), "recent": list(latest.values())[-limit:][::-1],
+                "event_assignment": assignment}
+
     def _latest(self, identity):
         return self.db.execute("SELECT record_id, revision, envelope FROM records "
             "WHERE member_id=? AND record_id=? ORDER BY rowid DESC LIMIT 1", (self.member, identity)).fetchone()
@@ -189,6 +236,16 @@ class Perspective:
             row = self._latest(record["record_id"])
             if row and json.loads(row["envelope"]).get("kind") == "change":
                 raise ValueError("Standing histories are reserved")
+            if row and "event_id" not in record:
+                # Inherit only from a readable revision. Writing a new event
+                # identifier explicitly corrects the association for ranking.
+                prior = self.fetch(row)
+                if prior and "event_id" in prior:
+                    fields = {k: v for k, v in record.items() if k not in {"member_id", "revision"}}
+                    for key in ("event_id", "possible_repeat_of"):
+                        if key in prior:
+                            fields[key] = prior[key]
+                    record = self.store._record(fields, self.member)
             item = self._prepare_record(record)
             info = item.get("influence", {})
             if item["kind"] == "trial_update":
@@ -219,6 +276,13 @@ class Perspective:
             if self.fetch(details["target"])["kind"] != "change":
                 raise ValueError("An explanation needs a change of mind")
             stamped = {**details, "timing": "retrospective", "recorded_ns": self.now}
+        elif record["kind"] in HISTORY:
+            details = record["influence"]
+            target = self.fetch(details["target"])
+            if (target["record_id"] == record["record_id"]
+                    or record["kind"] == "event_assignment" and target["kind"] in practice.KINDS | HISTORY | {"change"}):
+                raise ValueError("Use a separate note for a member account of an event")
+            stamped = {**details, "recorded_ns": self.now}
         else:
             if record["kind"] == "relationship" and any(
                     self.fetch(record["influence"][side])["kind"] not in VIEWS for side in ("earlier", "later")):

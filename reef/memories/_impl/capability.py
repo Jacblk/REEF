@@ -28,6 +28,10 @@ class MemoriesAdapter:
             mutating=True, effects=("memory_retention", "memory_adoption", "initial_memory_selection")),
     }
     ordinary_commands = {**commands,
+        "read": CommandSpec("Read an exact revision. Set history_limit for the recent deliberate "
+            "recollections, their total and the effective event correction.",
+            {**REFERENCE, "history_limit": Field(int, required=False, minimum=1, maximum=32)},
+            effects=commands["read"].effects),
         "recall": CommandSpec("Look up allowed associations by member-supplied topic or topics.",
             {"perspectives": Field(bool, required=False),
              "topic": Field(str, required=False, max_length=64), "topics": Field(list, required=False, max_length=16),
@@ -45,6 +49,11 @@ class MemoriesAdapter:
             "optional source. Save judgments, preferences or habits with adopt for current use. "
             "Use views [{reference, standing}] to mark adopted, considering or historical. "
             "Supply topics for associative recall and optional influence {scope, cue, depends_on}. "
+            "Use recollection with influence {target} to keep a deliberate recall, or event_assignment "
+            "with influence {target}, event_id and optional possible_repeat_of to correct an event link. "
+            "An exact selection may pin just this revision's cue with presentation: cue. "
+            "Use require_on with optional selections to require them for listed wake sources "
+            "(manual, startup, private, mention, timer, message, invitation, resource). "
             "A choice needs event_id and influence {target, outcome: followed/departed/blocked/unknown, "
             "optional alternative for departed, situation, confirmed, started_ns}. "
             "For trial use influence {target, measure: attempts/days/active_ns/calendar/event/open, "
@@ -54,12 +63,15 @@ class MemoriesAdapter:
             "{target: change reference, origin: member/model/program, certainty: unknown/possible/likely/certain}. "
             "Seal or unseal exact references. "
             "Reserve emergency_bytes or explicitly use_emergency on a save. "
+            "A standalone storage_lease can request bytes with purpose (project, practice, migration, review) "
+            "and expires_at_ns, renew a grant_id with a later expiry, convert to long term or release unused space. "
             "Request additional_bytes for long-term use from uncommitted shared space.",
             {**commands["commit"].fields, "record": Field(dict, required=False, max_length=9),
              "views": Field(list, required=False, max_length=16),
              "records": Field(list, required=False, max_length=32),
              "seal": Field(list, required=False, max_length=32),
              "unseal": Field(list, required=False, max_length=32),
+             "storage_lease": Field(dict, required=False, max_length=4),
              "additional_bytes": Field(int, required=False, minimum=1, maximum=2 ** 63 - 1),
              "emergency_bytes": Field(int, required=False, minimum=0, maximum=2 ** 63 - 1),
              "use_emergency": Field(bool, required=False)},

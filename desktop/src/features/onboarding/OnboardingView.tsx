@@ -11,6 +11,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useApp } from "../../state/AppContext";
+import { readDetail } from "../../api/readDetail";
 import { translateReason, translateState } from "../../i18n/translations";
 import { useDecision } from "../../components/ui/Decision";
 import { Field } from "../../components/ui/Field";
@@ -36,6 +37,8 @@ export const OnboardingView: React.FC = () => {
     request,
     refreshSnapshot,
     openMemberWorkspace,
+    setRoute,
+    setSettingsSection,
     pushToast,
     copyText,
   } = useApp();
@@ -63,7 +66,7 @@ export const OnboardingView: React.FC = () => {
     return () => { live = false; };
   }, [snapshot, request, paged, pageCursor, lang, pushToast]);
   const births = page?.rows ?? snapshot?.births ?? [];
-  const first = connection.profileId === LOCAL_REEF_ID && !births.length && snapshot?.members.length === 0;
+  const first = connection.profileId === LOCAL_REEF_ID && !births.length && snapshot?.registered_members === 0;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [proposeOpen, setProposeOpen] = useState(false);
   const [approveConfirm, setApproveConfirm] = useState<string | null>(null);
@@ -89,18 +92,27 @@ export const OnboardingView: React.FC = () => {
   const selected: BirthRequestSummary | null =
     births.find((b) => b.request_id === selectedId) ?? births[0] ?? null;
 
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [history, setHistory] = useState<{ requestId: string; events: BirthRequestSummary["events"] }>();
   const selectedRequest = selected?.request_id;
   useEffect(() => {
     if (!selectedRequest) return;
     let live = true;
-    void request<{ events: unknown[] }>("birth_status", { request_id: selectedRequest }).then(reply => {
-      if (!live || reply.status !== "known" || !Array.isArray(reply.result?.events)) return;
+    setHistoryError(null);
+    void readDetail(request, "birth_status", { request_id: selectedRequest }, () => live).then(reply => {
+      if (!live) return;
+      if (reply.status !== "known" || !Array.isArray(reply.result?.events)) {
+        setHistory(undefined);
+        setHistoryError(reply.reason || "service_reply_unknown");
+        return;
+      }
       const row = normalizeSnapshot({ births: { requests: [{ events: reply.result.events }] } })?.births[0];
       if (row) setHistory({ requestId: selectedRequest, events: row.events });
     });
     return () => { live = false; };
-  }, [selectedRequest, snapshot, request]);
+  }, [selectedRequest, selected?.state, selected?.updated_at_ns, selected?.queue_position,
+    selected?.reviewer_note_present, selected?.clock_stopped, selected?.reminder_state, historyRevision, request]);
   const events = history && history.requestId === selectedRequest ? history.events : selected?.events ?? [];
 
   const noteRevision = useRef(0);
@@ -168,6 +180,7 @@ export const OnboardingView: React.FC = () => {
       if (reply.completed) {
         if (successMsg) pushToast("success", successMsg);
         if (action === "birth_record_delete") setSelectedId(null);
+        setHistoryRevision(n => n + 1);
         await refreshSnapshot();
       } else {
         pushToast("warning", translateReason(reply.reason, lang));
@@ -221,6 +234,13 @@ export const OnboardingView: React.FC = () => {
               <span>{t.onboarding.proposeButton}</span>
             </Button>
           </div>
+          {snapshot?.current_human?.role === "member" && !snapshot.mailbox_configured &&
+            <div className="space-y-1 text-xs" role="status">
+              <p>{translateReason("reminder_mailbox_required", lang)}</p>
+              <Button size="sm" onClick={() => { setSettingsSection("mailbox"); setRoute("settings"); }}>
+                {t.settings.navMailbox}
+              </Button>
+            </div>}
           <MemberIdentity />
         </div>
 
@@ -282,7 +302,7 @@ export const OnboardingView: React.FC = () => {
             setBusy(true);
             try {
               const reply = await decision.send("birth_reorder", { operation_id: generateOperationId() });
-              if (reply.completed) await refreshSnapshot();
+              if (reply.completed) { setHistoryRevision(n => n + 1); await refreshSnapshot(); }
               else pushToast("warning", translateReason(reply.reason, lang));
             } finally { setBusy(false); }
           }}>{lang === "zh" ? "复核整个队列顺序" : "Review full queue order"}</Button>
@@ -326,6 +346,9 @@ export const OnboardingView: React.FC = () => {
                   </StatusPill>
                 </div>
                 <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  {selected.delivery_uncertain && <span className="block text-amber-700 dark:text-amber-300">
+                    {lang === "zh" ? "提醒邮件投递结果未确认。" : "Reminder delivery is unconfirmed."}
+                  </span>}
                   {formatTimestamp(selected.created_at_ns, lang)}
                   {selected.reviewer_note_present && !selected.reviewer_note_discarded
                     ? lang === "zh"
@@ -482,7 +505,13 @@ export const OnboardingView: React.FC = () => {
 
             {/* Visual Proposal Timeline */}
             <Card className="p-5 space-y-3">
-              <h3 className="text-sm font-semibold">{t.onboarding.timelineTitle}</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">{t.onboarding.timelineTitle}</h3>
+                <Button size="sm" variant="ghost" onClick={() => setHistoryRevision(n => n + 1)}>
+                  {lang === "zh" ? "刷新记录" : "Refresh history"}
+                </Button>
+              </div>
+              {historyError && <p role="status" className="text-xs">{translateReason(historyError, lang)}</p>}
               {events.length === 0 ? (
                 <p className="text-xs text-[var(--text-muted)]">—</p>
               ) : (

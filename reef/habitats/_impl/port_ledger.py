@@ -14,9 +14,9 @@ import stat
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from reef._foundation import digest, safe_directory
+from reef._foundation import canonical, digest, safe_directory
 from reef.habitats.contracts import PORTS_PER_MEMBER
-from . import network, snapshots
+from . import deployments, installation, network, snapshots
 
 
 class PortError(ValueError):
@@ -60,7 +60,7 @@ def _initialize(directory):
             with closing(sqlite3.connect(path)) as db, db:
                 db.execute("PRAGMA synchronous=EXTRA")
                 db.execute("CREATE TABLE catalog (identity TEXT PRIMARY KEY, checksum TEXT NOT NULL)")
-                db.execute("CREATE TABLE reservations (first INTEGER NOT NULL, owner TEXT PRIMARY KEY)")
+                db.execute("CREATE TABLE reservations (first INTEGER NOT NULL, owner TEXT PRIMARY KEY, width INTEGER)")
                 db.execute("INSERT INTO catalog VALUES (?,?)", (identity, digest([])))
             snapshots._sync_directory(pending)
             fd = os.open(anchor, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -123,22 +123,70 @@ def owner(path, scope, member_id):
     return digest([str(path), scope, member_id])
 
 
-def local(db, root):
+def _original_width(db, row, first):
+    """Only a matching final allocation or move can identify an old block."""
+    if first % network.LEGACY_WIDTH:
+        # Only 128-port versions could assign an unaligned legacy start.
+        return PORTS_PER_MEMBER
+    op = db.execute("SELECT * FROM operations WHERE member_id=? AND action IN ('allocate','migrate_ports') "
+                    "AND phase='settled' ORDER BY rowid DESC LIMIT 1", (row["member_id"],)).fetchone()
+    if (not op or op["caller"] != row["owner"] or op["scope"] != row["scope"]
+            or op["operation_key"] != digest([op["caller"], op["scope"], op["operation_id"]])):
+        return None
+    try:
+        saved = json.loads(op["result"])
+        habitat = saved["habitat"]
+        if (saved["operation_state"] != "completed" or habitat["member_id"] != row["member_id"]
+                or habitat.get("scope", row["scope"]) != row["scope"] or habitat["host_port_start"] != first
+                or type(habitat["host_port_end"]) is not int):
+            return None
+        if op["action"] == "allocate":
+            installation.arguments(op, habitat)
+        elif (saved["action"] != "migrate_ports" or op["request_hash"] != digest({
+                "member_id": row["member_id"], "expected_first": saved["previous_first"], "target_first": first})):
+            return None
+        width = habitat["host_port_end"] - first + 1
+        network.blocks(first, width)
+        return width
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def local(db, root, *, pin=False):
     result = {}
-    for row in db.execute("SELECT scope,member_id,profile FROM allocations WHERE state!='retired'"):
+    for row in db.execute("SELECT * FROM allocations WHERE state!='retired'").fetchall():
         profile = json.loads(row["profile"]) if row["profile"] else {}
         first = profile.get("host_port_start")
         if first is None and "image_sha256" not in profile:
             continue
-        if type(first) is not int or first not in network._BLOCKS or first in result:
+        if type(first) is not int or first not in network._BLOCKS:
             raise PortError("habitat_ports_unavailable")
-        result[first] = owner(root, row["scope"], row["member_id"])
+        width = profile.get("host_port_width")
+        if pin and width is None and "deployment" in profile and row["configuration"] == deployments.signature(profile):
+            width = _original_width(db, row, first)
+            if width is not None:
+                profile["host_port_width"] = width
+                db.execute("UPDATE allocations SET profile=?,configuration=? WHERE member_id=?",
+                           (canonical(profile), deployments.signature(profile), row["member_id"]))
+        result[owner(root, row["scope"], row["member_id"])] = (first, width)
     return result
 
 
+def _sized(db):
+    return any(item[1] == "width" for item in db.execute("PRAGMA host.table_info(reservations)"))
+
+
 def _entries(db):
-    rows = db.execute("SELECT first,owner FROM host.reservations ORDER BY first,owner")
-    return [tuple(row) for row in rows]
+    fields = "first,owner,width" if _sized(db) else "first,owner"
+    return [tuple(row) for row in db.execute(f"SELECT {fields} FROM host.reservations ORDER BY first,owner")]
+
+
+def _covered(first, width):
+    # An unopened legacy profile cannot speak for its original width. Hold
+    # the largest possible range in the catalog without authorizing launch.
+    if width is None:
+        width = network.LEGACY_WIDTH if first % network.LEGACY_WIDTH == 0 else PORTS_PER_MEMBER
+    return network.blocks(first, width)
 
 
 def _seal(db):
@@ -152,34 +200,43 @@ def claims(db):
     entries = _entries(db)
     if db.execute("SELECT checksum FROM host.catalog").fetchone()[0] != digest(entries):
         raise PortError("habitat_port_catalog_unavailable")
-    for first, identity in entries:
+    for item in entries:
+        first, identity = item[:2]
         if (type(first) is not int or first not in network._BLOCKS or type(identity) is not str
                 or not re.fullmatch("[0-9a-f]{64}", identity)):
             raise PortError("habitat_port_catalog_unavailable")
-        result.setdefault(first, set()).add(identity)
+        for block in _covered(first, item[2] if len(item) == 3 else None):
+            result.setdefault(block, set()).add(identity)
     return result
 
 
 def _check_catalog(db, root):
     original = binding(db)
     ledger = claims(db)
-    rows = db.execute("SELECT identity FROM host.catalog").fetchall()
     if original is not None:
-        if rows[0][0] != original["identity"]:
+        if db.execute("SELECT identity FROM host.catalog").fetchone()[0] != original["identity"]:
             raise PortError("habitat_port_catalog_unavailable")
-        for first, identity in local(db, root).items():
-            if identity not in ledger.get(first, ()):
+        recorded = {entry[1]: (entry[0], entry[2] if len(entry) == 3 else None) for entry in _entries(db)}
+        for identity, assignment in local(db, root).items():
+            if recorded.get(identity) != assignment:
                 raise PortError("habitat_port_binding_conflict")
     return ledger
 
 
 def enlist(db, root):
-    """Bind this journal once. Never reconstruct a missing catalog from a single profile."""
-    if binding(db) is None:
-        claims(db)
-        for first, identity in local(db, root).items():
-            db.execute("INSERT OR IGNORE INTO host.reservations VALUES (?,?)", (first, identity))
-        _seal(db)
+    """Upgrade both journals atomically, checking the previous seal before changing it."""
+    claims(db)
+    if not _sized(db):
+        db.execute("ALTER TABLE host.reservations ADD COLUMN width INTEGER")
+    unbound = binding(db) is None
+    for identity, (first, width) in local(db, root, pin=True).items():
+        if unbound:
+            db.execute("INSERT OR IGNORE INTO host.reservations VALUES (?,?,?)", (first, identity, width))
+        if width is not None:
+            db.execute("UPDATE host.reservations SET width=? WHERE first=? AND owner=? AND width IS NULL",
+                       (width, first, identity))
+    _seal(db)
+    if unbound:
         db.execute("CREATE TABLE main.port_catalog (directory TEXT NOT NULL, identity TEXT PRIMARY KEY)")
         db.execute("INSERT INTO main.port_catalog SELECT ?,identity FROM host.catalog",
                    (digest(str(network.host_directory())),))
@@ -187,8 +244,11 @@ def enlist(db, root):
 
 
 def verify(db, root, row):
-    first = json.loads(row["profile"])["host_port_start"]
-    if claims(db).get(first) != {owner(root, row["scope"], row["member_id"])}:
+    profile = json.loads(row["profile"])
+    first, width = profile["host_port_start"], profile.get("host_port_width")
+    ledger = claims(db)
+    identity = owner(root, row["scope"], row["member_id"])
+    if width is None or any(ledger.get(block) != {identity} for block in network.blocks(first, width)):
         raise PortError("habitat_port_binding_conflict")
 
 
@@ -200,7 +260,7 @@ def reserve(db, root, scope, member_id):
         first = network.allocate_ports(used, busy=ports, probe=True)
     except network.Exhausted:
         raise PortError("habitat_ports_exhausted") from None
-    db.execute("INSERT INTO host.reservations VALUES (?,?)", (first, owner(root, scope, member_id)))
+    db.execute("INSERT INTO host.reservations VALUES (?,?,?)", (first, owner(root, scope, member_id), PORTS_PER_MEMBER))
     _seal(db)
     return first
 
@@ -211,25 +271,32 @@ def _assignment(db, root, selected, ledger):
         return {"state": "unassigned"}
     if row["state"] == "retired":
         return {"state": "released"}
-    first = json.loads(row["profile"]).get("host_port_start")
+    profile = json.loads(row["profile"])
+    first, width = profile.get("host_port_start"), profile.get("host_port_width")
     if first is None:
         return {"state": "unassigned"}
-    owners = ledger.get(first, set())
-    state = "held" if owners == {owner(root, *selected)} else "conflict" if owners else "unverified"
-    return {"state": state, "host_port_start": first, "host_port_end": first + PORTS_PER_MEMBER - 1}
+    owners = [ledger.get(block, set()) for block in _covered(first, width)]
+    identity = owner(root, *selected)
+    state = "held"
+    if width is None or any(identity not in claims for claims in owners):
+        state = "unverified"
+    elif any(len(claims) > 1 for claims in owners):
+        state = "conflict"
+    return {"state": state, "host_port_start": first, "host_port_end": first + width - 1 if width else None}
 
 
 def capacity(db, root, selected=None):
     attached = attach(db, create=False)
     db.execute("BEGIN")
     ledger = _check_catalog(db, root) if attached else {}
-    used = ledger.keys() | local(db, root).keys()
+    used = set(ledger)
+    for first, width in local(db, root).values():
+        used.update(_covered(first, width))
     result = {"conflicting_blocks": sum(len(ids) > 1 for ids in ledger.values())}
     if selected is not None:
         result["assignment"] = _assignment(db, root, selected, ledger)
     db.rollback()
     return {**network.capacity(used), **result}
-
 
 
 def error(exc):
@@ -257,10 +324,12 @@ def change(db, root, row, arguments):
         _seal(db)
         return
     try:
-        network.preflight(target, len(profile.get("data_disks", [])))
+        width = profile.get("host_port_width", PORTS_PER_MEMBER)
+        network.preflight(target, len(profile.get("data_disks", [])), width)
     except (OSError, ValueError) as exc:
         raise PortError(error(exc)) from exc
-    if target in ledger:
+    if any(block in ledger for block in network.blocks(target, width)):
         raise PortError("habitat_port_binding_conflict")
-    db.execute("UPDATE host.reservations SET first=? WHERE owner=? AND first=?", (target, identity, first))
+    db.execute("UPDATE host.reservations SET first=?, width=? WHERE owner=? AND first=?", (target, width, identity, first))
     _seal(db)
+    return width

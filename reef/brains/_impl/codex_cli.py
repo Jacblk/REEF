@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 
+from reef import __version__
 from reef._client_process import ClientProcess, trusted_client
 from reef._foundation import digest, safe_directory, trusted_ancestors
 from reef.brains.contracts import ClientPreflightInterrupted, ModelRequestBlocked, ModelStepError, valid_model_name
@@ -51,7 +52,7 @@ class _Server(ClientProcess):
         self.launch("app-server", "--listen", "stdio://", "--log-dir", str(self.home / "logs"),
                     *(arg for option in _OPTIONS for arg in ("-c", option)), duplex=True)
         os.set_blocking(self.process.stdin.fileno(), False)
-        self.request("initialize", {"clientInfo": {"name": "reef", "title": "Reef", "version": "0.2.2"},
+        self.request("initialize", {"clientInfo": {"name": "reef", "title": "Reef", "version": __version__},
                                     "capabilities": {"experimentalApi": True}})
         self.send({"method": "initialized", "params": {}})
         providers = self.request("modelProvider/list", {}, "codex_cli_update_required")
@@ -170,6 +171,12 @@ class _Server(ClientProcess):
                 if type(turn) is not str or not turn:
                     raise ValueError("Missing turn")
                 continue
+            if method in {"item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"}:
+                params = item["params"]
+                if (turn and params.get("threadId") == thread and params.get("turnId") == turn
+                        and type(params.get("delta")) is str and params["delta"]):
+                    self.progress()
+                continue
             if method not in {"thread/tokenUsage/updated", "item/completed", "turn/completed"}:
                 continue
             params = item["params"]
@@ -195,6 +202,8 @@ class _Server(ClientProcess):
                 if text is not None or type(entry["text"]) is not str:
                     raise ValueError("Ambiguous final message")
                 text = entry["text"]
+                if text:
+                    self.progress()
             elif entry["type"] not in {"agentMessage", "reasoning", "userMessage"}:
                 raise ValueError("Unexpected item in isolated turn")
 
@@ -294,6 +303,8 @@ class CodexCLI:
                         raise ModelRequestBlocked("codex_cli_login_required")
                     server.remaining()
                     check()
+                    server.response_clock = getattr(check, "response_clock", None)
+                    server.remaining()
                     sent = True
                     return server.turn(thread, model, effort, data, limit)
             except ModelRequestBlocked as error:

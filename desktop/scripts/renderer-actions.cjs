@@ -59,9 +59,12 @@ function collectCalls(program) {
     const name = path.relative(process.cwd(), file.fileName).split(path.sep).join("/");
     if (!/^src\/(features|state)\//.test(name) || name.includes(".test.")) continue;
     function visit(node) {
-      if (ts.isCallExpression(node) && ["request", "decision.send"].includes(node.expression.getText(file))) {
+      const callee = ts.isCallExpression(node) ? node.expression.getText(file) : null;
+      const detail = callee === "readDetail" && node.arguments[0]?.getText(file) === "request";
+      if (detail || callee === "request" || callee === "decision.send") {
         const at = name + ":" + (file.getLineAndCharacterOfPosition(node.getStart()).line + 1);
-        const names = node.arguments[0] && finiteActionNames(checker.getTypeAtLocation(node.arguments[0]), checker);
+        const action = node.arguments[detail ? 1 : 0];
+        const names = action && finiteActionNames(checker.getTypeAtLocation(action), checker);
         if (!names) throw new Error(at + " needs a finite action type");
         for (const value of names) (calls[value] ??= []).push(at);
       }

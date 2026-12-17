@@ -163,15 +163,25 @@ def source_locator(name):
 def _source_imports(name, raw):
     """Reuse parsing only for identical source bytes; membership is checked separately."""
     import ast
+    from collections import deque
+
     package = name[:-3].split("/")[:-1]
     tree = ast.parse(raw, filename=name)
     modules = []
-    for node in ast.walk(tree):
+    # Parse all bytes, but only statement suites can contain an import.
+    # Keep handlers and match cases, including unreachable branches. A full
+    # expression walk here delays a cold restart past short wake windows.
+    pending = deque([tree])
+    suites = (ast.stmt, ast.ExceptHandler, ast.match_case)
+    while pending:
+        node = pending.popleft()
         if isinstance(node, ast.Import):
             modules.extend(tuple(alias.name.split(".")) for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             prefix = package[:len(package) - node.level + 1] if node.level else []
             modules.append(tuple(prefix + (node.module.split(".") if node.module else [])))
+        else:
+            pending.extend(child for child in ast.iter_child_nodes(node) if isinstance(child, suites))
     return tuple(modules)
 
 

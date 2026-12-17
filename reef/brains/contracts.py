@@ -82,6 +82,24 @@ class ModelRequestPolicy:
             raise ValueError("Invalid inference retry limit")
 
 
+def provider_diagnostic(value):
+    """Bound original HTTP or terminal stream evidence before writing a receipt."""
+    if type(value) is not dict:
+        return None
+    code, phase, status = value.get("code"), value.get("phase"), value.get("http_status")
+    if (type(status) is not int or not (status == 200 or 400 <= status < 600)
+            or phase != ("response" if status == 200 else "http_admission")
+            or type(code) is not str or code not in {
+                "model_quota_exhausted", "subscription_expired", "model_credential_rejected",
+                "model_rate_limited", "model_access_denied", f"model_http_{status}"}):
+        return None
+    result = {"code": code, "phase": phase, "http_status": status}
+    identifier = value.get("request_id")
+    if type(identifier) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", identifier):
+        result["request_id"] = identifier
+    return result
+
+
 class ModelStepError(Exception):
     """Sanitized model failure, distinguishing rejection from uncertain dispatch."""
 
@@ -243,6 +261,8 @@ class BackendCall:
     memory_input_bytes: int | None = None
     # The harness pins the trusted byte envelope for disclosure checks during this turn.
     request_limit_bytes: int = MODEL_REQUEST_MAX_BYTES
+    # Bound by the original trusted projection, including any combined wake.
+    memory_wake_sources: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -255,12 +275,15 @@ class BackendResult:
     # Controls may fail without stopping the original turn. Only adapter evidence
     # about that original turn may reconcile its state.
     confirms_turn: bool = False
+    provider_observation: dict | None = None
 
     def __post_init__(self):
         if self.state not in STATES:
             raise ValueError("Invalid backend state")
         if type(self.confirms_turn) is not bool:
             raise ValueError("Invalid original-turn evidence")
+        if self.provider_observation is not None and provider_diagnostic(self.provider_observation) != self.provider_observation:
+            raise ValueError("Invalid provider observation")
         for value in (self.session_id, self.turn_id):
             if value is not None and (type(value) is not str or not value or len(value) > 200):
                 raise ValueError("Invalid backend reference")

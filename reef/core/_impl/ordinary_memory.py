@@ -32,6 +32,8 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
     memory has its own independently acquired member-owned source grant.
     """
 
+    clear_terminal_content = True
+
     def __init__(self, core, disclose=None):
         super().__init__(core, disclose or (lambda context, recipient, payload, manifest: True))
 
@@ -139,12 +141,51 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         with self.admission(call, session):
             return self._prepare_chat(call, session, dependencies)
 
+    def _wake_sources(self, call, operation, trigger):
+        """Bind the original invitation once, before a restart or source expiry."""
+        original = getattr(call, "memory_wake_sources", None)
+        if original is not None:
+            return original
+        wake = self.core.startup_wake(call.member_id)
+        sources = ["startup"] if wake and wake["operation_id"] == operation else []
+        if trigger:
+            sources.append("mention" if "mentions" in trigger else "private")
+        else:
+            attempt = self.core._autonomy.lookup(call.member_id, operation)
+            source = (attempt.get("result") or {}).get("source")
+            if source:
+                sources.append(source["kind"])
+            elif attempt.get("reason") != "operation_not_found":
+                raise ValueError("Original wake source unavailable")
+        return tuple(sources or ["manual"])
+
     def _prepare_chat(self, call, session, dependencies):
         if session.context.principal != call.member_id or session.context.scope != call.context.scope:
             raise PermissionError("Conversation context belongs to another member")
         catalog = self._catalog(session)
         catalog["practice"] = {}
         topics = getattr(call, "memory_topics", ())
+        # A directed wake's generic capability instructions are not its
+        # topic. Use only the original trigger within the current admission.
+        operation = call.original_operation_id or call.turn_id or call.operation_id
+        messages = self.core.conversation_context(call.member_id, operation)
+        if type(messages) is not list or len(messages) > 32:
+            raise ValueError("Conversation context must be bounded")
+        trigger_token, automatic = None, set()
+        trigger = next((message for message in messages if message.get("directed_trigger")), None)
+        wake_sources = self._wake_sources(call, operation, trigger)
+        for selector in catalog["resolved_initial"]:
+            required = selector.get("require_on")
+            # Legacy unfinished turns without source evidence must satisfy
+            # every conditional requirement until a fresh task is started.
+            if required and (not wake_sources or set(wake_sources).intersection(required)):
+                selector["requirement"] = "required"
+        if trigger:
+            reference = trigger.get("source", trigger.get("source_ref"))
+            if not self._source_available(call.member_id, reference):
+                raise PermissionError("Chat trigger no longer readable")
+            trigger_token = self.chat_dependency(reference)
+            topics = self.topics(trigger["body"])
         if topics and catalog["head"]:
             matches = self._query(session, "recall", {"topics": list(topics), "limit": 4, "perspectives": True})
             if any(matches[k] != catalog[k] for k in ("head", "source_epoch")):
@@ -153,24 +194,35 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             for ref in matches["records"]:
                 if ref not in catalog["records"]:
                     catalog["records"].append(ref)
+                    automatic.add(ref["revision"])
                     catalog["resolved_initial"].append({**ref, "mode": "exact",
                         "requirement": "optional", "available": True})
         prepared = super()._prepare(call, session, catalog=catalog)
         manifest = prepared["manifest"]
-        # A bounded selection is sufficient for context; older history remains
-        # explicitly retrievable through the participant-scoped capability.
-        messages = self.core.conversation_context(call.member_id, call.turn_id)
-        if type(messages) is not list or len(messages) > 32:
-            raise ValueError("Conversation context must be bounded")
+        if wake_sources:
+            manifest["wake_sources"] = list(wake_sources)
+        if trigger_token:
+            for selected in manifest["selection"]:
+                if selected.get("revision") in automatic:
+                    selected["dependencies"].append(trigger_token)
         eligible = set(manifest["eligible_dependencies"])
         for token in dependencies:
-            guidance = re.fullmatch(r"guidance:([0-9a-f]{32})@([0-9a-f]{64}):[0-9a-f]{64}", token)
-            if guidance and token not in eligible:
-                ref = {"record_id": guidance[1], "revision": guidance[2]}
+            projection = re.fullmatch(r"(guidance|history):([0-9a-f]{32})@([0-9a-f]{64})"
+                                      r"(?::([1-9]|[12][0-9]|3[0-2]))?:[0-9a-f]{64}", token)
+            if projection and token not in eligible:
+                kind, identity, revision, limit = projection.groups()
+                if (kind == "history") != bool(limit):
+                    continue
+                ref = {"record_id": identity, "revision": revision}
+                if limit:
+                    ref["history_limit"] = int(limit)
                 read = session.execute("memories", {"version": 1, "action": "read", "arguments": ref})
-                if read["status"] == "known" and "guidance" in read["result"] and (
-                        self._guidance_dependency(ref, read["result"]["guidance"]) == token):
-                    eligible.add(token)
+                result = read.get("result") or {}
+                if read["status"] == "known" and kind in result and result["source_epoch"] == manifest["source_epoch"]:
+                    current = (self._history_dependency(ref, int(limit), result[kind]) if limit else
+                               self._guidance_dependency(ref, result[kind]))
+                    if current == token:
+                        eligible.add(token)
                 continue
             # Explicit reads and earlier tool results may refer to unpinned
             # records. Revalidate only those references under the same lock.
@@ -209,11 +261,11 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
                 "dependencies": [token]})
             eligible.add(token)
         manifest["eligible_dependencies"] = sorted(eligible)
-        self._prefer_cues(prepared, getattr(call, "memory_input_bytes", None))
+        self.prefer_cues(prepared, getattr(call, "memory_input_bytes", None))
         return prepared
 
     @staticmethod
-    def _prefer_cues(prepared, budget):
+    def prefer_cues(prepared, budget):
         if budget is None:
             return
         items = prepared["items"]
@@ -247,14 +299,14 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             return False
         fresh = self._prepare_chat(call, session, dependencies)
         observed = fresh["manifest"]
-        if (not set(dependencies) <= set(observed["eligible_dependencies"])
+        if (manifest.get("wake_sources") != observed.get("wake_sources")
+                or not set(dependencies) <= set(observed["eligible_dependencies"])
                 or any(manifest.get(name) != observed[name] for name in (
                     "head", "source_epoch", "records", "selection", "required_unavailable"))
                 or observed["required_unavailable"]):
             return False
-        if manifest["purpose"] != "compaction" and any(
-                selected["requirement"] == "required" and item not in payload["input_items"]
-                for selected, item in zip(observed["selection"], fresh["items"])):
+        if manifest["purpose"] != "compaction" and not self._includes_required(
+                payload["input_items"], observed["selection"], fresh["items"]):
             return False
         return self._disclose(call, session, payload, manifest)
 

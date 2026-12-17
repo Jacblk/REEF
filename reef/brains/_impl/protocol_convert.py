@@ -285,7 +285,7 @@ def responses_to_chat(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "content": output if isinstance(output, str) else _plain_text(output),
             })
         elif role in ("developer", "system"):
-            out.append({"role": "user", "content": _plain_text(item.get("content"))})
+            out.append({"role": "system", "content": _plain_text(item.get("content"))})
         elif role == "user":
             content = item.get("content")
             if isinstance(content, str):

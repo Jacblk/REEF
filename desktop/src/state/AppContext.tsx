@@ -29,7 +29,7 @@ export interface PendingOperation {
   operationId: string;
   profileId: string | null;
   action?: string;
-  retry?: { args: Record<string, unknown>; lane: RequestLane };
+  controlAction?: string;
   kind: "decision" | "people" | "admin" | "collaboration" | "identity" | "message" | "group" | "execution" | "power" | "interrupt" | "recovery" | "hardware" | "stop" | "assignment" | "account" | "login" | "registration";
   maintenance?: "account_refresh" | "account_verify" | "account_logout";
   assignment?: ConnectionAssignment;
@@ -41,6 +41,7 @@ export interface PendingOperation {
 }
 
 type ChatChange = "conversation_open" | "group_create" | "group_manage" | "invitation_respond";
+type MemberQuery = { memberCursor?: string; memberItemId?: string; resourceId?: string };
 interface AppContextValue {
   client: ReefDesktopAPI;
   lang: ResolvedLang;
@@ -64,7 +65,8 @@ interface AppContextValue {
   connection: BridgeStateEvent;
   snapshot: SnapshotData | null;
   loadingSnapshot: boolean;
-  refreshSnapshot: (opts?: { memberCursor?: string; memberItemId?: string }) => Promise<void>;
+  refreshSnapshot: (opts?: MemberQuery) => Promise<void>;
+  focusMemberResources: (memberId: string, missing: boolean) => void;
   connectProfile: (profileId: string, credentials?: LoginCredentials) => Promise<BridgeStateEvent>;
   openLocalReef: () => Promise<void>;
   disconnect: () => Promise<void>;
@@ -79,11 +81,10 @@ interface AppContextValue {
   pushToast: (tone: ToastItem["tone"], message: string) => void;
   dismissToast: (id: string) => void;
   uncertainOps: PendingOperation[];
-  beginUncertainOp: (op: PendingOperation) => Promise<void>;
   recordUncertainOp: (op: PendingOperation) => void;
   clearUncertainOp: (operationId: string) => void;
   requestCheck: (operationId: string) => void;
-  noteLookup: (operationId: string, reply: OperationReply) => void;
+  noteLookup: (operationId: string, reply: OperationReply) => boolean;
   trackRequest: <T = Record<string, unknown>>(
     meta: Omit<PendingOperation, "operationId">,
     args: Record<string, unknown>,
@@ -131,10 +132,12 @@ export const AppProvider: React.FC<{
     requestCheck, dueOperations, noteLookup, checkGeneration,
   } = usePendingOperations(connection, client, hostKey);
 
-  const memberPageQueryRef = useRef<{ memberCursor?: string; memberItemId?: string }>({});
+  const memberPageQueryRef = useRef<MemberQuery>({});
+  const memberHistory = useRef<string[]>([]);
 
   const currentConnection = useRef(connection);
   const snapshotRevision = useRef(0);
+  const activeSnapshot = useRef<number | null>(null);
   const connectionAttempt = useRef(0);
   const isCurrent = useCallback(() => {
     const current = currentConnection.current;
@@ -145,7 +148,9 @@ export const AppProvider: React.FC<{
     const previous = currentConnection.current;
     if (previous.profileId !== next.profileId || previous.connected !== next.connected || previous.sessionId !== next.sessionId) {
       snapshotRevision.current++;
+      activeSnapshot.current = null;
       memberPageQueryRef.current = {};
+      memberHistory.current = [];
       setSnapshot(null);
       setLoadingSnapshot(false);
       setSelectedMemberId(null);
@@ -244,18 +249,25 @@ export const AppProvider: React.FC<{
     send: () => Promise<ServiceReply<T>>,
   ): Promise<ServiceReply<T>> => {
     const operationId = typeof args.operation_id === "string" ? args.operation_id : "";
-    await beginUncertainOp({ ...meta, operationId, profileId: connection.profileId });
+    const refused = await beginUncertainOp({ ...meta, operationId, profileId: connection.profileId,
+      ...(meta.action === "lifecycle_control" && typeof args.action === "string" ? { controlAction: args.action } : {}),
+    });
+    if (refused) return { status: "rejected", reason: refused, result: null };
     let reply: ServiceReply<T>;
     try {
       reply = await send();
     } catch {
       reply = { status: "unknown", result: null, reason: "service_reply_unknown" };
     }
-    noteLookup(operationId, {
+    const confirmed = noteLookup(operationId, {
       status: reply.status,
       reason: reply.reason,
       result: reply.result && typeof reply.result === "object" ? reply.result as Record<string, unknown> : null,
     });
+    if (!confirmed && reply.status === "known" &&
+        (meta.action === "login_cancel" || ["decision", "group", "collaboration"].includes(meta.kind))) {
+      return { status: "unknown", result: null, reason: "service_reply_unknown" };
+    }
     return reply;
   }, [beginUncertainOp, connection.profileId, noteLookup]);
 
@@ -274,9 +286,13 @@ export const AppProvider: React.FC<{
       }
       for (const op of due) {
         if (cancelled) return;
-        const reply = await request(lookupAction(op.kind), { operation_id: op.operationId }, "priority");
+        const reply = await request(lookupAction(op.kind, op.action), { operation_id: op.operationId }, "priority")
+          .catch(() => ({ status: "unknown" as const, reason: "service_reply_unknown", result: null }));
         if (cancelled) return;
-        noteLookup(op.operationId, reply);
+        const settled = noteLookup(op.operationId, reply);
+        if (settled && op.kind === "group" && reply.result?.state === "refused") {
+          pushToast("warning", translateReason(String(reply.result.reason ?? "refused"), lang));
+        }
       }
       if (!cancelled) arm(200);
     };
@@ -285,7 +301,7 @@ export const AppProvider: React.FC<{
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [connection.connected, connection.sessionId, checkGeneration, dueOperations, noteLookup, request]);
+  }, [connection.connected, connection.sessionId, checkGeneration, dueOperations, noteLookup, request, lang, pushToast]);
 
   useEffect(() => {
     for (const op of uncertainOps) {
@@ -294,12 +310,24 @@ export const AppProvider: React.FC<{
   }, [uncertainOps, clearUncertainOp]);
 
   const refreshSnapshot = useCallback(
-    async (opts?: { memberCursor?: string; memberItemId?: string }) => {
+    async (opts?: MemberQuery) => {
       if (!connection.connected || !isCurrent()) return;
-      if (opts !== undefined) {
-        memberPageQueryRef.current = opts;
+      const previous = memberPageQueryRef.current;
+      const query = opts?.resourceId ? { ...previous, resourceId: opts.resourceId } : opts;
+      const changed = query && (query.memberCursor !== previous.memberCursor ||
+        query.memberItemId !== previous.memberItemId || query.resourceId !== previous.resourceId);
+      if (!changed && activeSnapshot.current !== null) return;
+      if (query && changed) {
+        const history = memberHistory.current;
+        if (!query.resourceId) {
+          if (query.memberCursor === "") history.length = 0;
+          else if (query.memberCursor !== undefined && query.memberCursor === history.at(-1)) history.pop();
+          else if (!previous.memberItemId) history.push(previous.memberCursor ?? "");
+        }
+        memberPageQueryRef.current = query;
       }
       const revision = ++snapshotRevision.current;
+      activeSnapshot.current = revision;
       setLoadingSnapshot(true);
       try {
         const args: Record<string, unknown> = {};
@@ -309,17 +337,39 @@ export const AppProvider: React.FC<{
         if (memberPageQueryRef.current.memberItemId) {
           args.member_item_id = memberPageQueryRef.current.memberItemId;
         }
-        const reply = await request<Record<string, unknown>>("snapshot_bundle", args, "normal");
+        if (memberPageQueryRef.current.resourceId) args.member_resource_id = memberPageQueryRef.current.resourceId;
+        const reply = await request<Record<string, unknown>>("snapshot_bundle", args, "normal")
+          .catch(() => ({ status: "unknown" as const, result: null }));
         if (revision !== snapshotRevision.current) return;
         const fresh = reply.status === "known" ? normalizeSnapshot(reply.result) : null;
+        if (fresh?.member_page.failed) {
+          memberPageQueryRef.current = {};
+          memberHistory.current = [];
+          setSelectedMemberId(null);
+          setSelectedMemberTab("overview");
+        } else if (fresh) {
+          fresh.member_page.previous_cursor = memberHistory.current.at(-1);
+        }
         identify(fresh?.current_human?.human_id);
         setSnapshot(fresh);
       } finally {
-        if (revision === snapshotRevision.current) setLoadingSnapshot(false);
+        if (revision === snapshotRevision.current) {
+          activeSnapshot.current = null;
+          setLoadingSnapshot(false);
+        }
       }
     },
     [connection.connected, isCurrent, request, identify]
   );
+
+  const focusMemberResources = useCallback((memberId: string, missing: boolean) => {
+    if (!isCurrent()) return;
+    const query = memberPageQueryRef.current;
+    if (query.memberItemId || query.resourceId === memberId) return;
+    // Keep the visible member's activity in subsequent polls even while it fits the global page.
+    if (missing) void refreshSnapshot({ resourceId: memberId });
+    else memberPageQueryRef.current = { ...query, resourceId: memberId };
+  }, [isCurrent, refreshSnapshot]);
 
   // Bootstrap profiles and live connection state.
   useEffect(() => {
@@ -489,6 +539,7 @@ export const AppProvider: React.FC<{
     snapshot,
     loadingSnapshot,
     refreshSnapshot,
+    focusMemberResources,
     connectProfile,
     openLocalReef,
     disconnect,
@@ -499,7 +550,6 @@ export const AppProvider: React.FC<{
     pushToast,
     dismissToast,
     uncertainOps,
-    beginUncertainOp,
     recordUncertainOp,
     clearUncertainOp,
     requestCheck,

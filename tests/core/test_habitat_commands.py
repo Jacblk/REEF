@@ -114,6 +114,110 @@ class HabitatServiceTests(unittest.TestCase):
     member = test_runtime.CoreRuntimeTests.member
     wait_receipt = test_service_recovery.CoreServiceRecoveryTests.wait_receipt
 
+    def test_stop_does_not_wait_for_another_members_installation(self):
+        import threading
+        import time
+
+        first = self.member("First", start=False)
+        second = self.member("Second")
+        entered, release = threading.Event(), threading.Event()
+
+        def hold(point):
+            if point == "allocation_binding":
+                entered.set()
+                release.wait(8)
+
+        self.core.habitats.checkpoint = hold
+        allocate, stop = uuid4().hex, uuid4().hex
+        with CoreService(self.core) as service:
+            try:
+                service.request("allocate", operation_id=allocate, member_id=first)
+                self.assertTrue(entered.wait(3))
+                reply = service.request("stop", operation_id=stop, member_id=second)
+                self.assertEqual(reply["status"], "known", reply)
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    status = service.request("lookup", operation_id=stop)["result"]
+                    if status["state"] not in {"accepted", "running"}:
+                        break
+                    time.sleep(.01)
+                self.assertEqual(status["state"], "settled", status)
+                self.assertEqual(service.request("habitat", member_id=second)["result"]["habitat_state"], "stopped")
+            finally:
+                release.set()
+            self.wait_receipt(service, allocate, "settled")
+
+    def test_restart_recovers_committed_hardware_and_disk_changes_without_redelivery(self):
+        import sqlite3
+        import threading
+        from tests.core.test_habitat_console import HardwareAdvisor
+
+        member = self.member()
+        advisor = HardwareAdvisor()
+        self.factories["decision_model"] = advisor
+        for action in ("stop", "habitat_configure", "habitat_apply_suggestion", "habitat_snapshot", "habitat_restore"):
+            with self.subTest(action=action):
+                op, lost = uuid4().hex, threading.Event()
+                settings = {"append_disk_mb": 32} if action == "habitat_configure" else {}
+                with CoreService(self.reopen()) as service:
+                    update = service._update
+
+                    def lose_final_write(db, key, subject, phase, outcome, now=None):
+                        if key == op and phase == "settled":
+                            lost.set()
+                            raise sqlite3.OperationalError("lost completion")
+                        return update(db, key, subject, phase, outcome, now)
+
+                    with patch.object(service, "_update", side_effect=lose_final_write):
+                        sent = service.request(action, member_id=member, operation_id=op, **settings)
+                        self.assertEqual(sent["status"], "known", sent)
+                        self.assertTrue(lost.wait(5))
+                with CoreService(self.reopen()) as service:
+                    original = service.request("lookup", operation_id=op)["result"]
+                    self.assertEqual(original["state"], "settled", original)
+                    self.assertEqual(original["outcome"]["operation_state"], "completed")
+                    self.assertEqual(service.request(action, member_id=member, operation_id=op,
+                                                     **settings)["result"], original)
+        self.assertEqual(len(advisor.requests), 1)
+        self.assertEqual(len(self.core.habitats.allocation(self.core.context, member).data_disks), 2)
+
+    def test_pinned_exit_settles_launch_but_does_not_repeat_it(self):
+        member, op = self.member(start=False), uuid4().hex
+        self.core.execute("habitats", "allocate", {"member_id": member}, uuid4().hex)
+        launch = self.driver.launch
+
+        def exit_early(*args, **kwargs):
+            identity = launch(*args, **kwargs)
+            self.driver.runtimes[self.driver.launches[-1].start_id] = {"state": "stopped"}
+            return identity
+
+        with CoreService(self.core) as service, patch.object(self.driver, "launch", side_effect=exit_early):
+            service.request("start", member_id=member, operation_id=op)
+            original = self.wait_receipt(service, op, "settled")
+            self.assertEqual(original["outcome"]["operation_state"], "failed")
+            self.assertEqual(original["outcome"]["reason"], "original_runtime_stopped")
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("start", member_id=member, operation_id=op)["result"], original)
+            self.assertEqual(len(self.driver.launches), 1)
+            fresh = uuid4().hex
+            service.request("start", member_id=member, operation_id=fresh)
+            self.assertEqual(self.wait_receipt(service, fresh, "settled")["outcome"]["operation_state"], "completed")
+            self.assertEqual(len(self.driver.launches), 2)
+
+    def test_busy_configuration_is_a_definitive_refusal_before_dispatch(self):
+        from reef.core._impl.runtime import _configuration_lock
+
+        member, op = self.member(), uuid4().hex
+        with CoreService(self.core) as service:
+            with _configuration_lock(self.core.root):
+                service.request("stop", member_id=member, operation_id=op)
+                refused = self.wait_receipt(service, op, "settled")
+                self.assertEqual(refused["outcome"]["reason"], "configuration_busy")
+            self.assertEqual(self.core.habitats.lookup(self.core.context, op).reason, "operation_not_found")
+            fresh = uuid4().hex
+            service.request("stop", member_id=member, operation_id=fresh)
+            self.assertEqual(self.wait_receipt(service, fresh, "settled")["outcome"]["operation_state"], "completed")
+
     def test_guest_snapshot_is_a_detached_mutation_and_desktop_snapshot_stays_read_only(self):
         member = self.member()
         with CoreService(self.core) as service:

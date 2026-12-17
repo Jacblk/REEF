@@ -20,6 +20,15 @@ def terms(member, topics):
 
 
 def _events(records):
+    # Matching revisions arrive newest first. A corrected event replaces
+    # earlier associations of the same record, including legacy edits that
+    # omitted the link. The revisions themselves stay independently readable.
+    latest = {}
+    for item in records:
+        identity = item["record_id"]
+        if identity not in latest or "event_id" not in latest[identity]:
+            latest[identity] = item
+    records = latest.values()
     # Uncertain events contribute only once with the event they may repeat.
     groups = {}
     def root(event):
@@ -80,8 +89,9 @@ def find(store, db, member, topics, limit, *, perspectives=False):
                         adjustments[key] = practice.adjustment(practice_by_key[key])
                     if perspectives:
                         categories[key] = standing
-                event = events.setdefault(key, {name: item[name] for name in
-                    ("record_id", "event_id", "possible_repeat_of") if name in item})
+                association = view.assignment(item) or item
+                event = events.setdefault(key, {"record_id": record_id, **{name: association[name] for name in
+                    ("event_id", "possible_repeat_of") if name in association}})
                 groups[term].append(event)
                 matches[key].append(term)
     counts = {term: _events(group)[0] for term, group in groups.items()}

@@ -130,6 +130,16 @@ does not send, so an input-method commit stays in the draft. Escape closes the
 picker. Later keys leave it closed until `@` is typed again. Closing or
 refreshing a picker never sends a message.
 
+The visible desktop independently refreshes the conversation directory,
+pending invitations and selected roster every five seconds while idle.
+A slow refresh finishes before the next round. For a directory with
+several pages open, each background tick reads at most one page. The
+desktop follows fresh cursors to the previous depth and replaces the
+loaded window together. Loading another page manually takes precedence.
+A membership change invalidates stale mention selections. Review the draft and select the
+intended identities again after a rejoin. Transcript scrolling stays
+independent of roster changes.
+
 Core checks each target's membership and retained copy before admitting its wake,
 then rechecks the original trigger at final dispatch. Each target receives its
 own original wake operation and outcome. A saved message is distinct from
@@ -150,6 +160,23 @@ for overlapping turns. Reef does not add a request-count or request-concurrency
 limit inside the admitted member's turn. Group closure or membership loss can
 deny further dispatch, but cannot retroactively cancel a request already sent or
 settle its unknown effects.
+
+## Original replies after interruption
+
+The conversation lookup binds the actor and operation ID. A rejected group
+change can have a durable `refused` receipt without a conversation ID. A
+partial upload with `publication_requested=false` leaves a draft editable.
+A missing publication outcome requires a check of the original ID. The
+desktop retains a compact summary of up to 32 returned wakes, prioritizing
+failures, and reports when the total exceeds it. Use **More delivery
+records** in receipt lookup for additional pages.
+
+Group removal clears bodies and delivery details. A minimal receipt can
+still identify a duplicate and report its terminal outcome. A claimed wake
+keeps its link to the invalidated source until settlement. Group and
+collaboration invitations share a persistent sequence number, so deleting
+an earlier invitation cannot cause a later one to disappear behind a
+saved activity cursor.
 
 ## History, memory and working context
 

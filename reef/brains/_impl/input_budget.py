@@ -35,7 +35,8 @@ def fits(items, tools, policy, max_request_bytes, *, request_bytes=None, byte_ov
             and measured["input_tokens"] + token_overhead <= measured["usable_tokens"])
 
 
-def select_memory(segments, tools, policy, max_request_bytes, *, byte_overhead=0, token_overhead=0):
+def select_memory(segments, tools, policy, max_request_bytes, *, byte_overhead=0, token_overhead=0,
+                  within_window=None):
     """Keep required data, then try optional selections in declared order.
 
     A large optional entry does not prevent a later small one from fitting.
@@ -52,9 +53,13 @@ def select_memory(segments, tools, policy, max_request_bytes, *, byte_overhead=0
         candidate = selected | {index}
         items = [item for position, value in enumerate(segments) if position in candidate
                  for item in value["items"]]
-        measured = measure(items, tools, policy)
-        if (measured["request_bytes"] + byte_overhead <= max_request_bytes
-                and measured["input_tokens"] + token_overhead <= policy.usable_tokens):
+        if policy is None:
+            admitted = (envelope_bytes(items, tools) + byte_overhead <= max_request_bytes
+                        and (within_window is None or within_window(items)))
+        else:
+            admitted = fits(items, tools, policy, max_request_bytes,
+                            byte_overhead=byte_overhead, token_overhead=token_overhead)
+        if admitted:
             selected = candidate
         else:
             omitted.append(segment)

@@ -2,6 +2,7 @@
 
 import json
 import socket
+import sqlite3
 import struct
 
 from reef._foundation import digest
@@ -110,6 +111,17 @@ class ManagedAccounts:
             return self._cancel(op, result["result"])
         return result
 
+    def _confirm(self, operation_id, action, *, status=None, reason=None):
+        try:
+            if action == "human_reset_password":
+                self.humans.finish_account_change(operation_id, action, status, reason)
+            else:
+                self.humans.confirm_host_change(operation_id, action)
+        except (OSError, ValueError, sqlite3.Error):
+            # The host has completed the command. Preserve the one-time
+            # reply even if only the service index can record that fact.
+            pass
+
     def manage(self, actor, action, operation_id, *, human_id=None, login_name=None, display_name=None):
         if not self.humans.is_admin(actor):
             return _reject("admin_required")
@@ -138,14 +150,17 @@ class ManagedAccounts:
             if synced and synced["status"] != "known":
                 return {"status": "unknown", "reason": "account_sync_pending",
                         "result": {"human": human, "operation_id": operation_id}}
+            self._confirm(operation_id, action)
             return result
         human = self.humans.get(human_id)
         if not human or not human.get("login_name") or human["state"] != "active":
             return _reject("managed_account_required")
         reply = self._account("issue" if action == "human_provision" else "reset", human, operation_id)
         if action == "human_reset_password" and reply["status"] != "unknown":
-            self.humans.finish_account_change(operation_id, action, reply["status"], reply["reason"])
+            self._confirm(operation_id, action, status=reply["status"], reason=reply["reason"])
         if reply["status"] != "known":
             return {**reply, "result": {"human": human, "operation_id": operation_id}}
+        if action == "human_provision":
+            self._confirm(operation_id, action)
         # Never put this single response into an operation journal or profile.
         return {**reply, "result": {**reply["result"], "human": human, "operation_id": operation_id}}

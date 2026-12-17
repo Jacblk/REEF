@@ -34,15 +34,23 @@ class GroupInvitationRetentionTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         return json.loads(rows[0][0])
 
+    def last_active(self):
+        # Observe the original deadline before output settlement clears the
+        # transient journal. No later cleanup pass should still have work.
+        self.after_model = lambda request: setattr(self, "working", self.document())
+
     def run_invitations(self, member, final_step, *later_steps):
+        self.last_active()
         self.steps.extend((self.choose("tools.connect", {"capability": "conversations"}, "connect-groups"),
             self.choose("conversations.invitations", {}, "read-invitations"), final_step, *later_steps))
         operation = uuid4().hex
         outcome = self.core.brain(member, "run", operation_id=operation,
             objective="Consider your current group invitations.", wait_seconds=10)
+        self.after_model = lambda request: None
         return operation, outcome
 
     def test_formal_offer_expires_from_sending_turn_without_a_status_read(self):
+        self.last_active()
         first, second = self.member(), self.member("Second")
         self.core.enable_conversations()
         receiver = self.core.workspace(second, discover=False)
@@ -56,9 +64,11 @@ class GroupInvitationRetentionTests(unittest.TestCase):
                            self.choose("collaboration.invite", args, "offer"), self.final("Offer sent")))
         result = self.core.brain(first, "run", operation_id=uuid4().hex, objective="Send an offer", wait_seconds=10)
         self.assertEqual(result["result"]["operation_state"], "completed", result)
-        self.assertEqual(self.document()["transcript_expires"], expiry / 10**9)
+        self.assertEqual(self.working["transcript_expires"], expiry / 10**9)
+        self.assertTrue(self.document()["content_cleared"])
+        self.assertNotIn(args["terms"], json.dumps(self.document()))
         store(self.core).clock = lambda: expiry
-        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 1)
+        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 0)
         self.assertNotIn(args["terms"], json.dumps(self.document()))
 
     def test_completed_invitation_work_expires_but_original_operation_does_not_repeat(self):
@@ -67,15 +77,15 @@ class GroupInvitationRetentionTests(unittest.TestCase):
         operation, outcome = self.run_invitations(member,
             self.final("Derived invitation judgment that is not lasting memory."))
         self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
-        before = self.document()
+        before = self.working
         self.assertIn("Transient invitation payload", json.dumps(before))
         self.assertEqual(before.get("transcript_expires"), invitation["expires_ns"] / 1_000_000_000)
         self.assertTrue(any(token.startswith("invitation:") for token in before["transcript_sources"]))
 
         store(self.core).clock = lambda: invitation["expires_ns"]
         maintained = self.core.maintain_conversations()
-        self.assertEqual(maintained["expired_turns"], 1, maintained)
-        self.assertTrue(self.document()["transcript_expired"])
+        self.assertEqual(maintained["expired_turns"], 0, maintained)
+        self.assertTrue(self.document()["content_cleared"])
         for name in ("harness/harness.sqlite", "brains/brains.sqlite"):
             raw = (self.root / name).read_bytes()
             self.assertNotIn(b"Transient invitation payload", raw)
@@ -102,7 +112,8 @@ class GroupInvitationRetentionTests(unittest.TestCase):
         operation, outcome = self.run_invitations(member, decide,
             self.final("I processed the invitation without retaining its payload."))
         self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
-        document = self.document()
+        document = self.working
+        self.assertTrue(self.document()["content_cleared"])
         self.assertFalse(document.get("transcript_expired", False))
         self.assertEqual(document["transcript_expires"], invitation["expires_ns"] / 1_000_000_000)
         observed = json.loads(next(item["output"] for item in self.model_requests[-1]["input_items"]
@@ -112,8 +123,8 @@ class GroupInvitationRetentionTests(unittest.TestCase):
         self.assertEqual(self.core.maintain_conversations()["expired_turns"], 0)
 
         conversations.clock = lambda: invitation["expires_ns"]
-        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 1)
-        self.assertTrue(self.document()["transcript_expired"])
+        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 0)
+        self.assertTrue(self.document()["content_cleared"])
         receipt = conversations.lookup(member, observed["operation"]["operation_id"])
         self.assertEqual(receipt["status"], "known", receipt)
         self.assertEqual(receipt["result"]["state"], observed["result"]["state"])
@@ -125,7 +136,7 @@ class GroupInvitationRetentionTests(unittest.TestCase):
     def test_accepting_does_not_invalidate_the_turn_or_extend_its_invitation_deadline(self):
         self.assert_decision_keeps_original_expiry("accept")
 
-    def test_independent_successor_cannot_reclaim_an_invitation_before_its_deadline(self):
+    def test_independent_successor_cannot_recover_a_finished_invitation_transcript(self):
         member = self.member()
         invitation = self.invite(member)
         _, outcome = self.run_invitations(member, self.final("Retain until invitation expiry."))
@@ -133,13 +144,12 @@ class GroupInvitationRetentionTests(unittest.TestCase):
         self.steps.append(self.final("New independent activity."))
         self.core.brain(member, "run", operation_id=uuid4().hex, objective="Consider something else.")
         events = self.core.brain(member, "events")["result"]["events"]
-        self.assertEqual([event["text"] for event in events],
-                         ["Retain until invitation expiry.", "New independent activity."])
+        self.assertEqual(len(events), 2)
+        self.assertTrue(all(event["content_cleared"] and "text" not in event for event in events))
+        self.assertNotIn("Retain until invitation expiry.", str(self.model_requests[-1]["input_items"]))
         store(self.core).clock = lambda: invitation["expires_ns"]
-        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 1)
-        expired, latest = self.core.brain(member, "events")["result"]["events"]
-        self.assertTrue(expired["transcript_expired"])
-        self.assertEqual(latest["text"], "New independent activity.")
+        self.assertEqual(self.core.maintain_conversations()["expired_turns"], 0)
+        self.assertEqual(self.core.brain(member, "events")["result"]["events"], events)
 
     def test_declining_does_not_invalidate_the_turn_or_extend_its_invitation_deadline(self):
         self.assert_decision_keeps_original_expiry("decline")

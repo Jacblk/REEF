@@ -225,16 +225,24 @@ class ProviderRoutingTests(unittest.TestCase):
             {"type": "output_text", "text": text}]}], output_tokens=output_tokens)
 
     @staticmethod
-    def choose(action, arguments, call_id, *, input_tokens=6):
+    def choose(action, arguments, call_id, *, input_tokens=6, observation=""):
         def response(payload):
             catalog = [function for tool in payload["tools"]
                        for function in (tool["tools"] if tool["type"] == "namespace" else [tool])]
             tool = next(tool for tool in catalog if tool["description"].startswith(action + ":"))
-            return completed([{"type": "reasoning", "content": [
+            output = [{"type": "reasoning", "content": [
                 {"type": "reasoning_text", "text": "Fixture reasoning for delegated work."}]},
                 {"type": "function_call", "call_id": call_id, "name": tool["name"],
-                 "arguments": json.dumps(arguments), "status": "completed"}], input_tokens=input_tokens)
+                 "arguments": json.dumps(arguments), "status": "completed"}]
+            if observation:
+                output.append({"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": observation}]})
+            return completed(output, input_tokens=input_tokens, output_tokens=len(observation) // 4 or 3)
         return response
+
+    def large_observation(self, text, *, input_tokens=6):
+        """Drive compaction with work that belongs to this activity."""
+        return self.choose("tools.discover", {}, "observation", input_tokens=input_tokens, observation=text)
 
     def run_member(self, member, objective, operation_id=None):
         return self.core.brain(member, "run", objective=objective,
@@ -780,6 +788,14 @@ class ProviderRoutingTests(unittest.TestCase):
         unknown = self.run_member(member, "Preserve this unknown outcome")
         self.assertEqual(unknown["result"]["operation_state"], "unknown")
         old_brain, old_events = self.read(member), self.core.brain(member, "events", generation=1)
+        # Outstanding foreground ownership survives the worker. Isolate the
+        # exact lost model send before retirement, preserving that unknown ID.
+        self.assertEqual(self.core.remove_member(member, remove_id)["reason"], "member_activity_unresolved")
+        self.steps["OpenAI"].append(self.final("Independent final task"))
+        fresh = self.run_member(member, "A separate last activity")
+        self.assertEqual(fresh["result"]["operation_state"], "completed", fresh)
+        self.assertEqual(self.read(member)["generation"], old_brain["generation"] + 1)
+        old_brain = self.read(member)
         other_brain = self.read(other)
         other_habitat = self.core.habitats.allocation(self.core.context, other)
         own_habitat = self.core.habitats.allocation(self.core.context, member)
@@ -878,8 +894,8 @@ class ProviderRoutingTests(unittest.TestCase):
             pending = pool.submit(self.core.remove_member, member, uuid4().hex)
             try:
                 self.assertTrue(inspected.wait(2))
-                with self.assertRaises(OSError):
-                    other.execute("habitats", "start", {"member_id": member}, uuid4().hex)
+                denied = other.execute("habitats", "start", {"member_id": member}, uuid4().hex)
+                self.assertEqual((denied["status"], denied["reason"]), ("rejected", "configuration_busy"))
                 self.assertEqual(len(self.driver.launches), 1)
             finally:
                 release.set()
@@ -1150,7 +1166,7 @@ class ProviderRoutingTests(unittest.TestCase):
 
         def expand_window(payload):
             self.reopen().configure_compaction(context_window_overrides={"gpt-6-astra": 872000})
-            return self.choose("tools.discover", {}, "original-discover", input_tokens=300000)(payload)
+            return self.large_observation("Current observations. " * 3000, input_tokens=300000)(payload)
 
         self.steps["OpenAI"].extend((expand_window, self.final("The user requested a capability listing."),
                                     self.final("Original task completed")))
@@ -1272,7 +1288,7 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
         self.assertEqual(self.driver.launches, [])
 
-    def test_both_providers_compact_existing_history_and_continue_in_the_same_generation(self):
+    def test_both_providers_compact_current_work_and_continue_in_the_same_generation(self):
         from reef.brains import ContextCompactionPolicy
 
         self.core.register_openai("astra-xhigh", model="gpt-6-astra", reasoning_effort="xhigh")
@@ -1285,15 +1301,16 @@ class ProviderRoutingTests(unittest.TestCase):
                 ("DeepSeek", "deepseek-flash", "deepseek-flash", "max")):
             member = self.create(provider, connection=connection)
             self.start(member)
-            self.steps[provider].append(self.final(filler, output_tokens=len(filler) // 4))
-            original = self.run_member(member, "Remember the check word BLUEBIRD-73 for the next task.")
+            self.steps[provider].append(self.final("Unrelated last answer 522."))
+            original = self.run_member(member, "An unrelated task.")
             self.assertEqual(original["result"]["operation_state"], "completed", original)
             members.append((member, provider, model, effort, self.read(member)))
         self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=32768,
             auto_compact_token_limit=4096, retained_history_tokens=512))
         self.core = self.reopen()
         for member, provider, model, effort, original in members:
-            self.steps[provider].extend((self.final("The user asked to retain the check word BLUEBIRD-73."),
+            self.steps[provider].extend((self.large_observation("New task key BLUEBIRD-73. " + filler),
+                                        self.final("The user asked to retain the check word BLUEBIRD-73."),
                                         self.final("BLUEBIRD-73")))
             outcome = self.run_member(member, "Give the retained check word now.")
             self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
@@ -1306,11 +1323,14 @@ class ProviderRoutingTests(unittest.TestCase):
             self.assertIn("BLUEBIRD-73", json.dumps(continued["input"]))
             self.assertIn("Give the retained check word now.", json.dumps(continued["input"]))
             self.assertNotIn(filler, json.dumps(continued["input"]))
+            self.assertNotIn("Unrelated last answer 522.", json.dumps([compact, continued]))
             for payload in (compact, continued):
                 self.assertEqual(payload["model"], model)
                 self.assertEqual(payload["reasoning"], {"effort": effort})
             self.assertFalse(self.steps[provider])
-        self.assertEqual(len(self.requests), 6)
+        for name in ("harness/harness.sqlite", "brains/brains.sqlite"):
+            self.assertFalse(b"BLUEBIRD-73" in (self.root / name).read_bytes(), name)
+        self.assertEqual(len(self.requests), 8)
         self.assertEqual(len(self.driver.launches), 2)
 
     def test_compaction_updates_do_not_revoke_running_turns_and_apply_to_later_turns(self):
@@ -1351,7 +1371,8 @@ class ProviderRoutingTests(unittest.TestCase):
             for fresh in (False, True):
                 if fresh:
                     self.core = self.reopen()
-                self.steps[provider].extend((self.final("The check word is BLUEBIRD-73; the file was written."),
+                self.steps[provider].extend((self.large_observation("New work, BLUEBIRD-73. " + filler),
+                                            self.final("The check word is BLUEBIRD-73 and the file was written."),
                                             self.final(filler, output_tokens=len(filler) // 4)))
                 outcome = self.run_member(member, "Retain the check word and report the completed work.")
                 self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
@@ -1361,7 +1382,7 @@ class ProviderRoutingTests(unittest.TestCase):
                 self.assertTrue(continued.get("tools"))
                 self.assertIn("BLUEBIRD-73", json.dumps(continued["input"]))
                 self.assertFalse(self.steps[provider])
-        self.assertEqual(len(self.requests), 16)
+        self.assertEqual(len(self.requests), 20)
         self.assertEqual(len(self.driver.launches), 2)
 
     def test_removal_commit_with_lost_reply_replays_only_the_original_tombstone(self):

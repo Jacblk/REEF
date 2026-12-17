@@ -15,6 +15,10 @@ files:
   - "!node_modules/ssh2/lib/protocol/crypto/build/**/*"
 npmRebuild: false
 extraResources:
+  - from: build/desktop.cdx.json
+    to: desktop.cdx.json
+  - from: build/DEPENDENCY_LICENSES.txt
+    to: DEPENDENCY_LICENSES.txt
   - from: ../LICENSE
     to: LICENSE
   - from: ../THIRD_PARTY_NOTICES.md

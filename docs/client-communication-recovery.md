@@ -4,6 +4,12 @@ Research note, 17 December 2026, read against `9cefdef`. It records how a
 desktop or CLI call waits for Core, and what remains when that wait ends.
 No timeout, receipt, or desktop behavior was changed for this note.
 
+For the current implementation see [local startup](desktop-service.md#cross-platform-electron-desktop)
+and [original-operation recovery](desktop-service.md#recover-desktop-operations).
+The current service shares one deadline across receipt reads and distinguishes
+a busy journal from a lost reply. [Model request settings](model-authentication.md#inference-timeouts-and-retry)
+are independent of the desktop connection.
+
 **Core can accept an operation, store its receipt, and keep working after the
 client has stopped waiting. The Electron desktop now records each operation
 ID before the call returns, checks that same ID after a lost reply, and

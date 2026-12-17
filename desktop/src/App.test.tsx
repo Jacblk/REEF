@@ -24,7 +24,7 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     const client: ReefDesktopAPI = {
       ...backend, platform: "linux", createLocalReef,
       onConnectionState(listener) { notify = listener; return () => {}; },
-      request: vi.fn().mockResolvedValue({ status: "known", result: { members: [], births: { requests: [] }, conversations: [], invitations: [] }, reason: null }),
+      request: vi.fn().mockResolvedValue({ status: "known", result: { registered_members: 0, members: [], births: { requests: [] }, conversations: [], invitations: [] }, reason: null }),
     };
     render(<App clientOverride={client} />);
     expect(createLocalReef).not.toHaveBeenCalled();
@@ -40,7 +40,7 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     expect(createLocalReef).toHaveBeenCalledTimes(2);
   });
 
-  it("reopens the saved local Reef and points an empty workspace to new members", async () => {
+  it.each([0, null])("reopens a saved Reef and checks registered count %s before suggesting a first member", async registered => {
     const user = userEvent.setup();
     const backend = createBrowserClient();
     await backend.disconnect();
@@ -51,13 +51,17 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     const client: ReefDesktopAPI = {
       ...backend, platform: "linux", createLocalReef: vi.fn(),
       connectProfile: vi.fn().mockResolvedValue({ connected: true, profileId: LOCAL_REEF_ID, mode: "local", detail: null }),
-      request: vi.fn().mockResolvedValue({ status: "known", result: { members: [], births: { requests: [] }, conversations: [], invitations: [] }, reason: null }),
+      request: vi.fn().mockResolvedValue({ status: "known", result: { registered_members: registered, members: [], births: { requests: [] }, conversations: [], invitations: [] }, reason: null }),
     };
     render(<App clientOverride={client} />);
     await user.click(await screen.findByRole("button", { name: "Open local Reef" }));
     expect(client.connectProfile).toHaveBeenCalledWith(LOCAL_REEF_ID);
     expect(client.createLocalReef).not.toHaveBeenCalled();
-    expect(await screen.findByText(MESSAGES.en.local.next)).toBeInTheDocument();
+    if (registered === 0) expect(await screen.findByText(MESSAGES.en.local.next)).toBeInTheDocument();
+    else {
+      expect(await screen.findByText(MESSAGES.en.chat.emptyTitle)).toBeInTheDocument();
+      expect(screen.queryByText(MESSAGES.en.local.next)).toBeNull();
+    }
   });
 
   it("keeps the browser preview separate from local setup", async () => {

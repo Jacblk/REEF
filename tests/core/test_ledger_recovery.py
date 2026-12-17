@@ -244,8 +244,15 @@ class ServiceLedgerRecoveryTests(unittest.TestCase):
             db.execute("UPDATE receipts SET action='account_bind' WHERE operation_id=?", (identity(104),))
             db.commit()
         recovered = self.core.recover_ledger_capacity("service", actor=human)
-        self.assertEqual(recovered["result"]["archived"], 1)
+        # The actor-bound human registration acknowledgement is also
+        # a settled receipt. No ambiguous or incomplete evidence may move.
+        self.assertEqual(recovered["result"]["archived"], 2)
+        with closing(sqlite3.connect(path)) as db:
+            archived = dict(db.execute("SELECT operation_id,action FROM receipt_archive"))
+            self.assertEqual(archived, {identity(50): "interrupt", identity(501): "human_add"})
         with CoreService(self.reopen(), auto_isolate_models=False) as service:
+            self.assertEqual(service.request("lookup", operation_id=identity(501))["status"], "known")
+            self.assertEqual(service.request_as(alice, "lookup", operation_id=identity(501))["status"], "unknown")
             self.assertEqual(service.request("interrupt", **args), original)
             self.assertEqual(service.request_as(alice, "lookup", operation_id=identity(50))["status"], "unknown")
             for n in range(100, 103):

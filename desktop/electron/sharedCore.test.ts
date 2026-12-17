@@ -110,6 +110,25 @@ it.runIf(process.platform === "linux")("shares Core between independent SSH clie
     expect(acceptance.state).toBe("accepted");
     expect((await bob.known("collaboration_lookup", { operation_id: acceptance.operation_id })).state).toBe("accepted");
 
+    const ownerId = (await owner.snapshot()).current_human!.human_id;
+    expect((await alice.known("collaboration_inbox", { view: "commitments" })).invitations)
+      .toContainEqual(expect.objectContaining({ ...address, responsible_id: bob.human_id }));
+    await bob.change("collaboration_decide", { ...address, decision: "negotiate", terms_hash: offer.terms_hash });
+    await owner.change("collaboration_publish", { decision: "publish" });
+    const handoff = await alice.change("collaboration_invite", { member_id: bob.human_id,
+      change_kind: "handoff", parent_id: offer.invitation_id, parent_terms_hash: offer.terms_hash, successor_id: ownerId,
+      terms: "Finish the last section", expires_at_ns: (Date.now() + 86400000) * 1e6,
+      evidence_until_ns: (Date.now() + 172800000) * 1e6, withdrawal_seconds: 3600 });
+    const sent = await bob.change("collaboration_decide", { invitation_id: handoff.invitation_id,
+      decision: "forward", terms_hash: handoff.terms_hash });
+    const forwarded = await owner.known("collaboration_status", { invitation_id: sent.replacement_id });
+    expect(forwarded).not.toHaveProperty("parent_id");
+    expect(forwarded.terms).toBe("Finish the last section");
+    await owner.change("collaboration_decide", { invitation_id: sent.replacement_id, decision: "accept",
+      terms_hash: forwarded.terms_hash });
+    expect((await bob.known("collaboration_status", address)).state).toBe("handed_off");
+    expect((await owner.request("collaboration_status", address)).status).toBe("rejected");
+
     const reset = await owner.change("human_reset_password", target);
     expect((await alice.request("snapshot")).reason).toBe("session_revoked");
     expect((await alice.login(alice.ownPassword)).connected).toBe(false);

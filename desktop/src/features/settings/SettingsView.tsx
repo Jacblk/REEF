@@ -26,6 +26,34 @@ import { ReceiptLookup, ServiceHistory } from "./ServiceHistory";
 import { HumansPanel } from "./HumansPanel";
 import { ProvidersPanel } from "./ProvidersPanel";
 
+function BuildInformation() {
+  const { lang, client, snapshot, connection } = useApp();
+  const zh = lang === "zh";
+  const remote = connection.connected && connection.mode !== "demo";
+  const builds = [
+    [zh ? "桌面客户端" : "Desktop", client.build],
+    ...(remote ? [[zh ? "主机桥接程序" : "Host bridge", snapshot?.bridge_build],
+      ["Core", snapshot?.core_build]] as const : []),
+  ] as const;
+  const matched = builds.every(([, b]) => b?.commit && !b.modified &&
+    b.version === client.build?.version && b.commit === client.build.commit);
+  return <Card className="p-5 space-y-3 text-xs">
+    <h3 className="font-semibold">{zh ? "软件版本" : "Software versions"}</h3>
+    <dl className="space-y-1">
+      {builds.map(([label, b]) => <div className="flex justify-between gap-3" key={label}>
+        <dt>{label}</dt>
+        <dd className="font-mono break-all">{b ?
+          [b.version, b.commit ?? (zh ? "源码" : "source"), b.modified ? (zh ? "含本地修改" : "modified") : ""]
+            .filter(Boolean).join(" ") : zh ? "未知" : "Unknown"}</dd>
+      </div>)}
+    </dl>
+    {remote && snapshot && !matched && <p role="status" className="text-amber-700 dark:text-amber-300">
+      {zh ? "无法确认三个版本一致。请管理员核对 Core 版本并更新主机桥接程序，重启服务后用配套客户端重新连接。"
+        : "Matching builds could not be verified. Ask the administrator to check Core, refresh the host bridge and restart the service. Reconnect with the matching client."}
+    </p>}
+  </Card>;
+}
+
 export const SettingsView: React.FC = () => {
   const {
     t,
@@ -420,6 +448,7 @@ export const SettingsView: React.FC = () => {
                 <p className="text-xs text-[var(--text-muted)] mt-0.5">{t.settings.prefsSubtitle}</p>
               </div>
               <DesktopSetup />
+              {client.platform !== "web-preview" && <BuildInformation />}
               <Card className="p-5 space-y-5">
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-[var(--text-secondary)]">

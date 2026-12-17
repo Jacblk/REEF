@@ -99,6 +99,30 @@ class SourceLayoutTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unsealed local import"):
                 source_inventory(source)
 
+    def test_cold_import_scan_checks_nested_suites_and_still_parses_expressions(self):
+        inventory = source_inventory()
+        with tempfile.TemporaryDirectory() as folder:
+            proof = Path(folder) / "proof"
+            Evidence(proof).freeze(inventory)
+            source = proof / "source"
+            probe = source / "reef/nested_probe.py"
+            for suite in (
+                "class C:\n    async def method(self):\n        import reef.absent",
+                "if False:\n    from .absent import missing",
+                "for item in ():\n    pass\nelse:\n    import reef.absent",
+                "try:\n    pass\nexcept Exception:\n    import reef.absent",
+                "try:\n    pass\nexcept* Exception:\n    import reef.absent",
+                "try:\n    pass\nfinally:\n    import reef.absent",
+                "match 1:\n    case 1:\n        import reef.absent",
+            ):
+                with self.subTest(suite=suite):
+                    probe.write_text(suite + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "Unsealed local import.*reef/absent"):
+                        source_inventory(source)
+            probe.write_bytes(b"items = [1 for in values]\n")
+            with self.assertRaises(SyntaxError):
+                source_inventory(source)
+
     def test_missing_public_initializer_or_foundation_is_not_a_complete_seal(self):
         inventory = source_inventory()
         for name in ("reef/_foundation.py", "reef/capabilities/__init__.py", "reef/brains/_impl/acp.py"):

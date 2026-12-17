@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { validId } from "../../types/reef";
+import { translateReason } from "../../i18n/translations";
 import { Search } from "lucide-react";
 import { useApp } from "../../state/AppContext";
 import type { ServiceReply } from "../../../electron/shared";
@@ -7,10 +8,10 @@ import { Button, Card } from "../../components/ui/Primitives";
 import { OperationReport } from "../../components/ui/OperationReport";
 import { Field, Label, control } from "../../components/ui/Field";
 
-type Source = "lookup" | "conversation_lookup" | "collaboration_lookup" | "recovery_lookup";
+import { lookupAction, type LookupAction as Source } from "../../../electron/operationLedger";
 
 export function ReceiptLookup() {
-  const { t, lang, request, snapshot, uncertainOps, clearUncertainOp, connection, requestCheck } = useApp();
+  const { t, lang, request, snapshot, uncertainOps, clearUncertainOp, connection, requestCheck, noteLookup } = useApp();
   const [source, setSource] = useState<Source>("lookup");
   const [id, setId] = useState("");
   const [reply, setReply] = useState<ServiceReply>();
@@ -22,21 +23,22 @@ export function ReceiptLookup() {
     try {
       const answer = await request(source, { operation_id: id, ...(cursor ? { cursor } : {}) }, "priority");
       setReply(answer);
-      if (answer.status === "known" && answer.result?.operation_id === id && source === "conversation_lookup" &&
-          uncertainOps.some(op => op.kind === "group" && op.operationId === id)) clearUncertainOp(id);
-      if (answer.status === "known" && answer.result?.operation_id === id && source === "collaboration_lookup" &&
-          uncertainOps.some(op => op.kind === "collaboration" && op.operationId === id)) clearUncertainOp(id);
+      const op = uncertainOps.find(row => row.operationId === id);
+      if (op && !cursor && source === lookupAction(op.kind, op.action)) noteLookup(id, answer);
     } finally { setBusy(false); }
   };
   const next = reply?.result?.next_cursor;
   return <Card className="space-y-3 p-5">
     <h3 className="text-sm font-semibold">{t.settings.receiptLookupTitle}</h3>
-    {uncertainOps.filter(op => op.profileId === connection.profileId && !["decision", "people", "admin"].includes(op.kind)).map(op =>
+    {uncertainOps.filter(op => op.profileId === connection.profileId && op.phase !== "settled").map(op =>
       <div key={op.operationId} className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={busy} onClick={() => {
-          setId(op.operationId); setSource(op.kind === "collaboration" ? "collaboration_lookup" : ["message", "group"].includes(op.kind) ? "conversation_lookup" : "lookup"); setReply(undefined);
+          setId(op.operationId); setSource(lookupAction(op.kind, op.action)); setReply(undefined);
           requestCheck(op.operationId);
         }}>{op.kind}{op.phase === "needs_decision" ? ` · ${t.app.needsDecision}` : ""}</Button>
+        {op.reason === "status_read_busy" && <span role="status" className="text-xs">
+          {translateReason(op.reason, lang)}
+        </span>}
         {op.phase === "needs_decision" && <Button size="sm" variant="ghost" disabled={busy}
           onClick={() => clearUncertainOp(op.operationId)}>{t.app.stopTracking}</Button>}
       </div>)}
@@ -44,6 +46,7 @@ export function ReceiptLookup() {
       <select className={control} disabled={busy} value={source}
         onChange={event => { setSource(event.target.value as Source); setReply(undefined); }}>
         <option value="lookup">{zh ? "服务操作" : "Service operations"}</option>
+        <option value="login_status">{zh ? "账户登录" : "Sign-ins"}</option>
         <option value="conversation_lookup">{zh ? "聊天和群组" : "Chats and groups"}</option>
         <option value="collaboration_lookup">{zh ? "正式协作" : "Collaboration"}</option>
         {snapshot?.current_human?.role === "admin" && <option value="recovery_lookup">{zh ? "恢复导出" : "Recovery exports"}</option>}

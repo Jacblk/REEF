@@ -5,16 +5,18 @@ import re
 import shutil
 
 from reef._foundation import canonical
+from . import recovery_lifecycle
 
 
 MAX_PART_BYTES = 1024**2
 CHAT_FORMAT = "reef-critical-recovery-v2"
-FORMAT = "reef-critical-recovery-v3"
+V3_FORMAT = "reef-critical-recovery-v3"
+FORMAT = "reef-critical-recovery-v4"
 SECTIONS = frozenset(("private", "groups", "memberships", "invitations", "operations", "wakes",
                       "group_delivery", "peer_chats", "offers", "offer_receipts", "closed_contacts", "published_contacts"))
 
 
-TABLES = {
+V3_TABLES = {
     "configuration": ("connection_manifest",),
     "members": ("members", "operations", "display_names", "capacity_operations"),
     "brains": ("bindings", "operations", "permissions"),
@@ -25,6 +27,13 @@ TABLES = {
     "core.autonomy": ("policies", "streams", "operations"),
     "core.resources": ("grants", "dispatches", "operations", "rotation"),
     "core.service": ("operations",),
+}
+TABLES = {
+    **V3_TABLES,
+    "configuration": ("connection_manifest", "human_defaults", "member_connections"),
+    "core.resources": (*V3_TABLES["core.resources"], "retained_obligations"),
+    "core.humans": tuple(recovery_lifecycle.HUMANS),
+    "core.lifecycle": tuple(recovery_lifecycle.LIFECYCLE),
 }
 
 
@@ -133,10 +142,11 @@ class Capture:
             write(folder / name(index), data)
 
 
-def _counts(payload):
+def _counts(payload, version):
     """Only fixed table names can select rows. Counts live in the signed sections."""
     remaining = {}
-    for domain, tables in TABLES.items():
+    domains = V3_TABLES if version == V3_FORMAT else TABLES
+    for domain, tables in domains.items():
         block = payload
         for key in domain.split("."):
             block = block.get(key)
@@ -271,7 +281,7 @@ def verify(manifest, payload, read, decode, *, visit=None):
             raise ValueError("Invalid chat recovery counts")
         remaining = dict(counts)
     else:
-        remaining = _counts(payload)
+        remaining = _counts(payload, manifest["format"])
     observed = Inventory()
     for index in range(inventory["count"]):
         encoded = read(index)

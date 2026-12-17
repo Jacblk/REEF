@@ -32,7 +32,7 @@ LIFECYCLE_CONTROL_ACTIONS = ("emergency_stop", "suspend", "isolate")
 BASELINE_RESOURCE_DISCLOSURE = (
     "Default v1 baseline (core_default_baseline_v1): finite shared host resources; "
     "no promise of unlimited growth or permanent free storage; zero implicit inheritance (B61); "
-    "creator rights end permanently upon birth commit (B38). "
+    "birth application rights end on commit (B38). The creator keeps model, task and VM controls. "
     "Manual byte/duration quotas, fixed personality or lifelong goals, model/API credentials, "
     "and copy/fork options are excluded in v1."
 )
@@ -46,6 +46,46 @@ def core_client(root):
     from reef.core import CoreServiceClient
 
     return CoreServiceClient(root, timeout_seconds=REQUEST_TIMEOUT_SECONDS)
+
+
+def _read_detail(client, action, arguments, closed):
+    """Accumulate one consistent revision and never replay a mutation."""
+    changed = {"status": "unknown", "reason": "snapshot_changed", "result": None}
+    for _ in range(2):
+        first = client.request(action, **arguments)
+        base = first.get("result") or {}
+        if first["status"] != "known" or "next_cursor" not in base:
+            return first
+        version, sizes = base["version"], base["available"]
+        if base["offset"] != 0 or any(type(n) is not int or n < 0 for n in sizes.values()):
+            return changed
+        rows = {field: list(base[field]) for field in sizes}
+        cursor, offset = base["next_cursor"], 0
+        while cursor and not closed():
+            end = max(map(len, rows.values()), default=0)
+            if end <= offset or cursor != f"{version}:{end}":
+                return changed
+            offset = end
+            page = client.request(action, **arguments, cursor=cursor)
+            if page.get("reason") == "snapshot_changed":
+                break
+            if page["status"] != "known":
+                return page
+            data = page["result"]
+            if data["version"] != version or data["offset"] != offset or data["available"] != sizes:
+                return changed
+            for field, total in sizes.items():
+                if len(rows[field]) != min(offset, total) or type(data[field]) is not list:
+                    return changed
+                rows[field].extend(data[field])
+            cursor = data["next_cursor"]
+        if closed():
+            return changed
+        if not cursor:
+            if any(len(rows[field]) != total for field, total in sizes.items()):
+                return changed
+            return {**first, "result": {**base, **rows, "next_cursor": ""}}
+    return changed
 
 
 class AccountActions:
@@ -68,7 +108,11 @@ class AccountActions:
 
     def _run(self, action, arguments):
         try:
-            reply = self.client_factory(self.root).request(action, **arguments)
+            client = self.client_factory(self.root)
+            if action in {"birth_status", "lifecycle_status", "private_state_inspect", "state_loss_disclosures"}:
+                reply = _read_detail(client, action, arguments, lambda: self._closed)
+            else:
+                reply = client.request(action, **arguments)
         except Exception:
             reply = {"status": "unknown", "reason": "service_reply_unknown", "result": None}
         # The worker consumes private notes and bodies. Only identifiers enter receipts.
@@ -703,6 +747,8 @@ def resource_view(value):
             continue
         observations.append({**{key: label(item.get(key)) for key in
             ("account_ref", "route_id", "source", "authorization", "availability", "included_only")},
+            "admission_reason": (reason if type(reason := item.get("admission_reason")) is str
+                                 and re.fullmatch(r"[a-z_]{1,80}", reason) else ""),
             "observed_at_ns": _number(item.get("observed_at_ns")),
             "expires_at_ns": _number(item.get("expires_at_ns")),
             "renewal_due": item.get("renewal_due") is True})
@@ -1267,6 +1313,23 @@ def _chat_problem(snapshot):
     return "Chat unavailable. Check Core diagnostics. Other controls remain connected."
 
 
+def _renewal_hint(routes, provider):
+    if type(routes) is not list:
+        return ""
+    matches = [row for row in routes if type(row) is dict and row.get("provider") == provider]
+    if len(matches) != 1 or type(matches[0].get("version")) is not int or matches[0]["version"] != 1:
+        return ""
+    owner, method = matches[0].get("renewal_owner"), matches[0].get("method")
+    if provider == "OpenAI" and owner == "core_service" and method == "codex_cli":
+        return "Core refreshes access through the linked Codex CLI."
+    if provider in ("GitHub-Copilot", "Grok", "Kimi-Code") and owner == "host_operator":
+        if method == "private_feed":
+            return "The host operator publishes fresh evidence to the private feed."
+        if method == "offline_import":
+            return "The host operator must import fresh evidence offline or configure a private feed."
+    return ""
+
+
 def snapshot_view(response):
     """Keep only the public fields this desktop renders, never credential or note data."""
     if not isinstance(response, dict) or response.get("status") != "known":
@@ -1309,6 +1372,7 @@ def snapshot_view(response):
                  if isinstance(sample, dict) else {})
         accounts.append({"account_id": item["account_id"], "alias": label(item.get("alias")),
                          "provider": label(item.get("provider", "OpenAI")), "subscription": check,
+                         "renewal": _renewal_hint(result["service"].get("subscription_routes"), item.get("provider")),
                          "state": label(item.get("state")), "account_ref": label(item.get("account_ref"))})
     for item in result.get("account_bindings", []):
         if (type(item) is not dict or type(item.get("member_id")) is not str
@@ -2478,7 +2542,7 @@ class LifecycleController:
                     fb = " (deterministic fallback re-check)" if result.get("fallback_used") else ""
                     self.birth_notice = (
                         f"Birth committed (member {member_id[:8] if isinstance(member_id, str) else 'created'}). "
-                        f"Creator rights ended (B38){fb}."
+                        f"Birth application closed (B38){fb}."
                     )
                 elif action == "birth_clock_stop":
                     self.birth_notice = "7-day birth clock stopped in Reef (does not commit)."
@@ -2571,7 +2635,10 @@ class LifecycleController:
                     self.lifecycle_notice = "Deletion scope scheduled (no bytes deleted automatically)."
                 elif action == "state_loss_continue":
                     if isinstance(member_id, str):
-                        if isinstance(result.get("disclosures"), list):
+                        if result.get("disclosure_count", 0) > 1:
+                            self.member_disclosures_by_id.pop(member_id, None)
+                            self.fetch_member_disclosures(member_id)
+                        elif isinstance(result.get("disclosures"), list):
                             self.member_disclosures_by_id[member_id] = list(result["disclosures"])
                         self.member_inspection_by_id.pop(member_id, None)
                     self.lifecycle_notice = (
@@ -4906,15 +4973,20 @@ class ReefDesktop:
             "An account remains owned during tool work and model pauses.",
             "New activities have no total deadline; individual requests retain timeouts.", ""])
         accounts = (self.last_snapshot or {}).get("accounts", [])
-        aliases = {item["account_id"]: item["alias"] for item in accounts}
+        by_route = {(item["account_id"], item["account_ref"]): item for item in accounts}
         for observation in sorted(resources["observations"], key=lambda item: not item["renewal_due"]):
-            name = aliases.get(observation["route_id"], observation["account_ref"])
+            account = by_route.get((observation["route_id"], observation["account_ref"]), {})
+            name = account.get("alias", observation["account_ref"])
             lines.extend([name, f"Provider availability: {observation['availability']}",
                 f"Authorization: {observation['authorization']}",
                 f"Observation source: {observation['source']}",
                 "Observation age: " + elapsed_label(observation['observed_at_ns']),
                 "Valid until: " + (chat_time_label(observation["expires_at_ns"])
                                   if observation.get("expires_at_ns") else "Unknown")])
+            if observation.get("admission_reason"):
+                lines.append("On hold. " + observation["admission_reason"].replace("_", " ").capitalize() + ".")
+            if account.get("renewal"):
+                lines.append(account["renewal"])
             if observation.get("renewal_due"):
                 lines.append("Renewal due. New subscription requests require current evidence.")
             lines.append("")
@@ -5134,7 +5206,7 @@ class ReefDesktop:
         if item["member_id"]:
             lines.append(
                 f"Committed member ID: {item['member_id']}   ·   "
-                f"Creator rights ended (B38): {'Yes' if item['creator_rights_ended'] else 'No'}"
+                f"Birth application closed (B38): {'Yes' if item['creator_rights_ended'] else 'No'}"
             )
         if item["terminal_reason"]:
             lines.append("Terminal reason: " + item["terminal_reason"].replace("_", " "))
@@ -5185,7 +5257,7 @@ class ReefDesktop:
             "Confirm final birth commit",
             "Commit this birth request now?\n\n"
             "• A new member identity will be created under the default v1 baseline.\n"
-            "• Creator rights terminate permanently upon commit (B38).\n"
+            "• Approval ends the application (B38). The creator keeps model, task and VM controls.\n"
             "• This action cannot be undone.",
             parent=self.window,
         ):
@@ -5787,6 +5859,8 @@ class ReefDesktop:
             message = "Run codex login on the Core host as the Core user, then choose Link Codex CLI."
             if check.get("reason"):
                 message += "  " + check["reason"]
+        if current.get("state") == "verified" and current.get("renewal"):
+            message += "  " + current["renewal"]
         self.login_message.set(message)
         self.update_account_controls()
 

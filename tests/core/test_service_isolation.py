@@ -125,6 +125,8 @@ class ServiceIsolationTests(unittest.TestCase):
             with patch("time.time_ns", return_value=2_000_000_000_000_000_000 - 1):
                 snap = service.request("snapshot")["result"]
                 self.assertEqual(snap["expiring_members"], 1)
+                from reef import build_identity
+                self.assertEqual(snap["service"]["build"], build_identity())
                 self.assertEqual(snap["members"][0]["member_id"], member)
                 self.assertEqual(snap["members"][0]["availability"], "expiring")
                 self.assertEqual(snap["members"][1]["availability"], "available")

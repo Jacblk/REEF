@@ -65,6 +65,25 @@ npm run build
 npx --no-install electron . --root "$REEF_CORE_ROOT"
 ```
 
+The Linux development client offers first-time setup only when the
+manifest and archive are present under `desktop/build/guest/`. Installed
+combined packages use `guest/` under their resources folder. The helper
+verifies the digest before using an archive. A saved local profile can
+reopen without the installer files. Remote-only builds omit local setup.
+
+Local startup checks the authenticated service with `snapshot` and
+`health_only=true`. It falls back to the earlier snapshot protocol for
+older hosts, sharing the remaining 20-second startup budget with that
+request. The launcher reuses a full inventory returned by an older host.
+This check establishes service responsiveness. Guest status can still be
+pending. Shared status reads use a bounded pool and coalesce requests for
+the same guest. One status view waits up to 250 ms across all guests.
+The observations continue in the background. An unverified guest remains
+charged in the status view. Admission and power operations independently
+recheck the actual runtime. Background chat maintenance yields to an
+active database writer and tries again later. Explicit cleanup follows
+the normal transaction ordering.
+
 ### Manage a connected Core
 
 Use matching desktop, bridge and Core versions. Open **Settings**.
@@ -148,6 +167,16 @@ login and a completed first password change. The Core owner and root remain
 trusted operators. See the
 [Linux Unix socket contract](https://man7.org/linux/man-pages/man7/unix.7.html)
 and [Python socket interface](https://docs.python.org/3.11/library/socket.html).
+
+The listener runs at most 16 control exchanges per Linux UID. Other UIDs
+together can occupy 64 workers, leaving 16 for the service owner. A client
+can read a complete reply before the server thread returns from sending it.
+At capacity, each reply being sent allows one more socket from the same
+UID to wait for a free worker. A stalled reader or active command adds no
+waiting places. A worker checks the peer again when it takes that socket.
+An expired wait closes the socket before dispatch. The same three-second
+control budget includes waiting for the worker and any receipt-store
+contention. A lost response still calls for the original-ID check below.
 
 Only explicit allowlisted commands are accepted. Messages have a bounded JSON
 frame, an envelope request ID and separate durable mutation IDs. The service
@@ -324,8 +353,10 @@ service and resource stores have independent transactions and gates.
 The [mailbox](reminder-mailbox.md) preserves formal events and backs off
 repeated delivery failures.
 
-After an interrupted service process, accepted or running receipts become
-`unknown`. Core reconciles provably unused or completed activities and can
+After an interrupted service process, Core distinguishes a queued operation
+that provably never reached a worker from an uncertain dispatch. The former
+can settle as not started. The latter remains `unknown` until reconciled.
+Core reconciles provably unused or completed activities and can
 [resume an interrupted original turn](autonomous-activity.md#interrupted-activities-at-startup)
 from its journal. Laya can review the remaining cases.
 The recovery path never boots guests or replays an uncertain request.
@@ -347,6 +378,88 @@ blocked local exports and unconfirmed export receipts. These warnings contain
 no message text. An unused chat store need not exist. Estimated headroom
 does not reserve hardware.
 
+### Recover desktop operations
+
+The desktop records a tracked operation ID before dispatch. It serializes
+changes to `reef-desktop-operations.json` in Electron's user data directory.
+Writes use a private temporary file, file synchronization, atomic replacement
+and directory synchronization on Unix. One primary process owns this directory.
+A second launch focuses the existing window and leaves the current connection
+unchanged. A failed read, a changed file, an invalid or incomplete save or
+a full tracker prevents dispatch. Preserve the file and review the original
+IDs with the same person, profile and host before retrying.
+
+Each scope holds up to 200 records for 30 days. Expired records and settled
+results are reclaimed first. A fresh unresolved ID in another scope keeps its
+place. A lost submission starts the original-ID query schedule. Six failed
+queries require a manual decision. A timeout preserves any prior evidence of
+acceptance or activity. **Stop tracking** forgets a local record only. A
+running operation can still finish on Core.
+
+An original-ID lookup or event poll waits for the service index outside the
+control lock. The service acquires one SQLite read snapshot for sign-in,
+ownership and receipt evidence. If a writer wins that opening race, only
+snapshot acquisition repeats within the remaining wait. A conflict when
+updating the index can still return a busy response. Background compaction
+yields to a busy index until its next tick.
+Lookup releases the control lock before checking the human, decision and
+resource journals. Waiting for the index and these journals shares one
+deadline from the existing three-second control wait, reserving 100 ms
+to return the result. A longer wait in the caller does not extend this local
+contention budget. An earlier client deadline can still end the call.
+An explicit `status_read_busy` answer preserves the last verified receipt
+and backs off only the read, with jitter. It does not spend a lost-reply
+attempt. Repeated contention increases the interval up to the existing cap.
+No retry sends another mutation.
+
+| Original request | Read-only check |
+| --- | --- |
+| Chat publication, group or invitation | `conversation_lookup` |
+| Formal collaboration | `collaboration_lookup` |
+| Sign-in attempt | `login_status` |
+| Sign-in cancellation | `lookup` with the cancellation ID |
+| Metadata capture | `recovery_lookup` |
+| Service work, account operations, people and lifecycle acknowledgements | `lookup` |
+
+A service acknowledgement records completion of the submitted command.
+A deferred decision, pending invitation or departing person can require
+further work. Inspect the current domain state. The secondary index omits
+private arguments and one-time credentials. If the service index is
+missing, an ID-only `lookup` can still use the original human, lifecycle
+or resource receipt. New lifecycle and storage decisions record the
+authenticated request origin in the same transaction as the original
+entry. The lookup checks the actor, action, original fingerprint and
+settlement. An account reservation alone cannot confirm a host change.
+No fallback read dispatches work, checks a password or issues a new one.
+
+Only a refusal saved in the original transaction can prove a refused
+decision after a lost reply. The recovered `refused` receipt includes the
+reason. A Stage B deferral instead acknowledges that the decision was
+recorded, with `domain_state=deferred` and the original reason when
+available. Neither response confirms termination. Lookup checks the
+source journals for conflicting IDs even when the service index has a hit.
+
+Treat competing, unreadable or unconfirmed evidence as unresolved. Older
+profiles may lack the original service binding. Retry the lookup after a
+busy journal becomes available. Never replace an unknown mutation with a
+new ID. If a provisioned account exists and the initial credential was
+lost, follow the administrator's [password reset procedure](managed-ssh.md).
+
+A pending model change can continue only after matching the original
+operation, member, account, connection, binding version and generation
+against the server's pending selection. A completed assignment requires
+the expected generation and binding version increments. A conflicting
+response leaves the selection unresolved.
+
+Only one refresh of a given member query runs at a time. A new selection
+or session invalidates an older reply. Use **Previous** to step back
+through member pages. Changed cursors reset the directory. Unavailable
+counts remain unknown. When a global activity window is partial, an
+the bridge can fetch activity for the selected member separately. The
+desktop retains this selection on later polls, including when a filter
+chooses the visible member. Review any missing activity or guest
+observation before acting.
+
 ## Continue a paused activity
 
 Core watches eligible service turns even with every desktop closed. When a
@@ -355,10 +468,14 @@ Core can resume the original turn if the journal proves no input was handed
 off. It checks the member, original operation, generation, connection, account
 binding, permissions, host capacity and outstanding effects again. A temporary
 Codex availability failure can trigger a fresh check of the linked account.
+Core wakes its account reader and combines pending requests for the same
+route. A positive result can bring the next check forward to the next scheduler
+pass. Core still checks the original pause and current permissions before it
+resumes. An inconclusive check leaves the retry delay in place.
 An explicit authorization denial or provider restriction still requires
 [access recovery](model-authentication.md#model-access-interruptions).
 
-The first check is due after two seconds. Repeated failures double the delay
+The first scheduled check is due after two seconds. Repeated failures double the delay
 up to five minutes. Core checks one due member per scheduler pass. It
 rediscovers paused turns on restart and derives the retry schedule from the
 latest worker receipt. If Core exits while handling a resume, it checks the
@@ -491,6 +608,39 @@ always use `channel="in_reef"` (stopping the clock without committing).
 | Two-step birth (`B56`–`B61`) | `birth_submit`, `birth_precheck`, `birth_approve`, `birth_withdraw`, `birth_reject`, `birth_clock_stop`, `birth_reorder`, `birth_status`, `birth_reviewer_note_read`, `birth_reviewer_note_delete`, `birth_record_delete` |
 | Containment, termination & deletion (`B39`–`B44`, `B49`–`B55`, `B62`–`B66`) | `lifecycle_status`, `lifecycle_control` (`--control-action emergency_stop\|suspend\|isolate`), `termination_stage_a`, `termination_stage_b`, `termination_withdraw`, `termination_clock_stop`, `deletion_authorize`, `deletion_schedule` |
 | Retained storage, governance & `B46` state loss (`B17`, `B46`, `B62`, `B64`, `B67`) | `retained_storage_configure`, `retained_storage_release`, `resource_admissions_restore`, `governance_change` (`--governance-action`), `private_state_inspect`, `state_loss_disclosures`, `state_loss_continue` |
+
+### Reading complete histories
+
+The service actions `birth_status`, `lifecycle_status`, `private_state_inspect`
+and `state_loss_disclosures` accept `cursor` and `limit` (1–32, default 32).
+Use the returned `next_cursor` unchanged until it is empty. Each page
+includes the shared `offset`, a `version` and `available` counts per list.
+Append each list separately. A short list can be empty while other lists
+still have entries. The 128 KiB frame includes JSON escaping, the request
+ID and the final newline, so a full page can contain fewer than 32 rows.
+
+```sh
+python -m reef.core --root "$REEF_CORE_ROOT" service lifecycle_status --member "$MEMBER_ID" --limit 16
+python -m reef.core --root "$REEF_CORE_ROOT" service lifecycle_status --member "$MEMBER_ID" --cursor "$NEXT_CURSOR"
+```
+
+Core reapplies access checks on every page. A changed view, caller,
+target or service epoch invalidates the cursor. On `snapshot_changed`
+discard the partial result and start the read again. The desktop retries
+that read once. `status_item_too_large` identifies an individual item that
+cannot fit. A `state_loss_continue` receipt includes at most the disclosure
+from that operation and its original `disclosure_count`. Use
+`state_loss_disclosures` for history. Internal continuity checks and the
+trusted Core Python interface still use the complete record.
+
+A birth queue decision with up to 32 visible requests can return their
+ordered IDs directly. Larger queues use `queue_count`, `first_request_id`
+and `queue_sha256` over the ordered visible IDs. The `queue_action` value
+`birth_status` identifies the paged read for the current queue. The
+decision receipt describes the original order. Later changes can give
+the current queue a different digest.
+
+### Confirming a termination request
 
 Stage A returns its operation ID as `stage_a_id`. Supply it as `--stage-a-id`
 along with a separate `--operation-id` for `termination_stage_b`,
@@ -648,7 +798,7 @@ wrapping:
     presence flags, reminder/clock status, deterministic `fallback_used`
     indicator, and a read-only append-only stage event log. Provides
     `birth_precheck`, **Final approve & commit** (with explicit confirmation
-    disclosing permanent end of creator rights under `B38`), `birth_withdraw`
+    explaining the end of the application and [ongoing creator controls](managed-ssh.md#lifecycle-authority)), `birth_withdraw`
     (`human_cancelled`), `birth_reject`, in-Reef `birth_clock_stop` (stopping
     the seven-day clock without committing), `birth_reorder`, post-commit
     `birth_reviewer_note_delete`, and terminal `birth_record_delete`.
@@ -702,8 +852,10 @@ the existing checkout, Python executable, private Core root, Debian disk image a
 credentials are accessible before interactive login. Verify the owner's KVM
 permissions and required mounts. Provision the [shared port catalog](habitat-operations.md#prepare-the-host-and-upgrade-existing-profiles)
 on persistent storage for the service account and inspect every existing
-profile before making a new assignment. Each QEMU needs 2048 forwarding sockets plus
-descriptors for storage, control channels and client connections. The example
+profile before making a new assignment. A new QEMU assignment needs 256
+forwarding sockets (128 TCP and 128 UDP). An older 1,024-port assignment
+needs 2,048. Allow additional descriptors for storage, control channels
+and client connections. The example
 sets a soft open-file limit of 4096. For a foreground launch, check `ulimit -Sn`
 and raise it to at least 4096 with `ulimit -Sn 4096` if needed. Choose a higher
 limit for busy guests. Do not relocate or copy credentials to make

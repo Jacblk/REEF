@@ -20,6 +20,7 @@ import threading
 from urllib.parse import urlsplit
 
 from reef.brains._impl import inference
+from reef.brains._impl.input_budget import envelope_bytes
 from reef.brains._impl.request_clock import RequestClock
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains.contracts import BackendResult, MODEL_REQUEST_MAX_BYTES, ModelStepError
@@ -40,6 +41,9 @@ def _allowed(guard, arguments):
 def _payload_guard(guard, *, model, endpoint, input_items, tools,
                    request_bytes=None, max_output_tokens=None, max_bytes=MODEL_REQUEST_MAX_BYTES):
     """Opt in to exact serializer output without changing legacy callables."""
+    size = max(request_bytes or 0, envelope_bytes(input_items, tools))
+    if size > max_bytes:
+        raise inference.SerializedOverflow(size)
     try:
         bind = getattr(guard, "for_request", None)
         complete = bind is not None
@@ -162,26 +166,46 @@ def _resolve(host, port, clock):
         raise addresses
     if not addresses:
         raise socket.gaierror("Endpoint resolution failed")
-    return addresses[0]
+    return addresses
+
+
+def _connect(endpoint, clock, interrupted):
+    """Follow getaddrinfo order like socket.create_connection, under one watchdog."""
+    addresses = _resolve(endpoint.hostname, endpoint.port or (443 if endpoint.scheme == "https" else 80), clock)
+    local = endpoint.scheme == "http" or _loopback(endpoint.hostname)
+    candidates = [row for row in addresses if row[0] in (socket.AF_INET, socket.AF_INET6)
+                  and (not local or ipaddress.ip_address(row[4][0]).is_loopback)]
+    if not candidates:
+        raise ValueError("No eligible endpoint address")
+    for index, (family, kind, protocol, _, address) in enumerate(candidates):
+        remaining = clock.remaining()
+        if interrupted is not None and interrupted():
+            raise InterruptedError()
+        transport = None
+        try:
+            transport = clock.track(socket.socket(family, kind, protocol))
+            # Leave time for the next family even when the first SYN stalls.
+            transport.settimeout(max(.001, remaining / (len(candidates) - index)))
+            transport.connect(address)
+            transport.settimeout(max(.001, clock.remaining()))
+            return transport
+        except OSError:
+            if transport is not None:
+                transport.close()
+            if index + 1 == len(candidates):
+                raise
 
 
 def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, method="POST", interrupted=None,
               read_error_body=False, response_info=None, stop_body=None):
-    """Exactly one socket. Only a live inference harness may act on a transient failure."""
+    """At most one HTTP handoff. Address fallback ends at TCP connection."""
     attempt = settings.get("attempt") if method == "POST" else None
     clock = RequestClock(settings["timeout_seconds"], attempt, interrupted)
     sent, status, total = False, None, 0
     stream = inference.StreamProgress() if attempt and stop_body is not None else None
     try:
         with clock:
-            family, kind, protocol, _, address = _resolve(endpoint.hostname, endpoint.port or
-                                                          (443 if endpoint.scheme == "https" else 80), clock)
-            if ((endpoint.scheme == "http" or _loopback(endpoint.hostname))
-                    and not ipaddress.ip_address(address[0]).is_loopback):
-                raise ValueError("Local endpoint resolved outside loopback")
-            transport = clock.track(socket.socket(family, kind, protocol))
-            transport.settimeout(max(.001, clock.remaining()))
-            transport.connect(address)
+            transport = _connect(endpoint, clock, interrupted)
             if endpoint.scheme == "https":
                 transport = clock.track(ssl.create_default_context().wrap_socket(
                     transport, server_hostname=endpoint.hostname, do_handshake_on_connect=False))
@@ -199,7 +223,8 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 response = connection.getresponse()
                 status = response.status
                 if response_info is not None:
-                    response_info.update(status=status, request_id=response.getheader("x-request-id"))
+                    response_info.update(status=status, request_id=(
+                        response.getheader("x-request-id") or response.getheader("request-id")))
                 if status != 200 and not read_error_body:
                     return status, b""
                 if response.getheader("Content-Encoding", "identity").lower() != "identity":

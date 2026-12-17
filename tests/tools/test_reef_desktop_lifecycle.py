@@ -699,6 +699,29 @@ class LifecycleControllerAndPrivacyTests(unittest.TestCase):
         self.assertIn("deferred", ctrl.lifecycle_notice)
         self.assertNotIn("committed", ctrl.lifecycle_notice)
 
+    def test_detail_reload_after_change_does_not_merge_old_rows_or_resend_continuation(self):
+        def page(version, offset, disclosure):
+            return {"status": "known", "reason": None, "result": {
+                "available": {"disclosures": 2}, "disclosures": [disclosure], "offset": offset,
+                "version": version, "next_cursor": "" if offset else f"{version}:1"}}
+
+        client = mock.Mock()
+        client.request.side_effect = [
+            page("a", 0, "old"), {"status": "unknown", "reason": "snapshot_changed", "result": None},
+            page("b", 0, "start"), page("b", 1, "end")]
+        worker = desktop.AccountActions(Path("unused"), client_factory=lambda root: client)
+        self.addCleanup(worker.close)
+        ctrl = desktop.LifecycleController(worker)
+        ctrl.set_connected(True)
+        ctrl.apply_result({"action": "state_loss_continue", "arguments": {"member_id": MEMBER_A},
+                           "reply": {"status": "known", "result": {"disclosures": ["end"], "disclosure_count": 2}}})
+        ctrl.apply_result(worker.results.get(timeout=2))
+        self.assertEqual(ctrl.member_disclosures_by_id[MEMBER_A], ["start", "end"])
+        self.assertEqual(client.request.call_count, 4)
+        for call in client.request.call_args_list:
+            self.assertEqual(call.args, ("state_loss_disclosures",))
+            self.assertEqual(call.kwargs["member_id"], MEMBER_A)
+
     def test_account_actions_forwards_lifecycle_control_action_argument_to_client(self):
         received = []
 

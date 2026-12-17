@@ -5,6 +5,10 @@ from reef.habitats.contracts import PORTS_PER_MEMBER
 
 
 _MEMBER = {"member_id": Field(str, pattern="[0-9a-f]{32}")}
+_REVIEW = {**_MEMBER, "review": Field(str, required=False, choices=("snapshot", "restore"))}
+_CONFIRM = {**_MEMBER, "confirmation": Field(str, required=False, pattern="[0-9a-f]{64}"),
+            "accept_disk_loss": Field(bool, required=False)}
+_FIELDS = {"read": _REVIEW, "snapshot": _CONFIRM, "restore": _CONFIRM}
 _HARDWARE = {**_MEMBER, "memory_mb": Field(int, required=False, minimum=128, maximum=16384),
              "vcpus": Field(int, required=False, minimum=1, maximum=16)}
 _DISK_MB = Field(int, required=False, minimum=32, maximum=1048576)
@@ -12,8 +16,8 @@ _DISK_MB = Field(int, required=False, minimum=32, maximum=1048576)
 
 class HabitatsAdapter:
     name, version = "habitats", 1
-    commands = {action: CommandSpec(description, _MEMBER,
-                                   mutating=action != "read", effects=effects)
+    commands = {action: CommandSpec(description, _FIELDS.get(action, _MEMBER),
+                                    mutating=action != "read", effects=effects)
                 for action, description, effects in (
                     ("start", "Core launch of the original member KVM habitat.", ("qemu_process_start",)),
                     ("stop", "Core termination of the identity-verified original habitat.", ("qmp_quit",)),

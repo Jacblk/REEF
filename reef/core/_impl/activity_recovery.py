@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import sqlite3
+import threading
 import time
 
 from reef.brains import BackendCall, ReefAgentBackend
@@ -39,8 +40,13 @@ class _Pause:
     attempt: int
     due_ns: int
     delay: int
+    refresh: threading.Event | None = None
+
+    def ready(self, now):
+        return self.due_ns <= now or self.refresh is not None and self.refresh.is_set()
 
     def defer(self):
+        self.refresh = None
         self.delay = min(self.delay * 2, 300)
         self.due_ns = time.time_ns() + self.delay * 1_000_000_000
 
@@ -89,14 +95,22 @@ class PausedActivities:
         if (not self.service._auto_isolate_models or not (unsent or lookup) or grant["worker"]
                 or grant["stop_state"] != "none" or grant["turn_id"] != original):
             return
+        # The durable grant is the watch intent, including across restart.
+        # Keep one provisional timer until the receipt can be read. It never
+        # authorizes a resume by itself or advances the saved retry count.
+        self.pending[member] = _Pause(original, grant["state"], grant["reason"], 0,
+                                      time.time_ns() + 2_000_000_000, 2)
         try:
             receipt = self._receipt(grant, verify_step=False)
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
             return
-        if receipt is None:
-            return
-        previous = receipt["outcome"].get("recovery_attempt", 0)
+        self._schedule(grant, receipt)
+
+    def _schedule(self, grant, receipt):
+        member, original = grant["member_id"], grant["operation_id"]
+        previous = receipt["outcome"].get("recovery_attempt", 0) if receipt else None
         if type(previous) is not int or previous < 0:
+            self.forget(member, original)
             return
         delay = min(2 ** min(9, previous + 1), 300)
         due_ns = min(time.time_ns(), receipt["updated_at_ns"]) + delay * 1_000_000_000
@@ -105,7 +119,7 @@ class PausedActivities:
     def status(self, member):
         pause = self.pending.get(member)
         if pause:
-            return {"operation_id": pause.original, "attempt": pause.attempt,
+            return {"operation_id": pause.original, "attempt": max(1, pause.attempt),
                     "next_check_ns": pause.due_ns}
         startup = self.service._restart_recovery.get(member)
         if startup and startup["state"] == "pending" and startup.get("next_check_ns"):
@@ -187,7 +201,7 @@ class PausedActivities:
             if service._closing:
                 return
             now = time.time_ns()
-            member = next((m for m, p in self.pending.items() if p.due_ns <= now
+            member = next((m for m, p in self.pending.items() if p.ready(now)
                            and m not in service._active and m not in service._controls), None)
             if member is None:
                 return
@@ -199,10 +213,16 @@ class PausedActivities:
             if (not grant or grant["operation_id"] != pause.original or grant["turn_id"] != pause.original
                     or grant["stop_state"] != "none" or grant["worker"]
                     or grant["state"] != pause.state
-                    or grant["reason"] != pause.reason or not self._receipt(grant, verify_step=True)):
+                    or grant["reason"] != pause.reason):
                 with service._lock:
                     if self.pending.get(member) is pause:
                         del self.pending[member]
+                return
+            receipt = self._receipt(grant, verify_step=True)
+            if not receipt or not pause.attempt:
+                with service._lock:
+                    if self.pending.get(member) is pause:
+                        self._schedule(grant, receipt)
                 return
             if admission_delay(service, member) or not core._member_available(member):
                 return
@@ -216,7 +236,12 @@ class PausedActivities:
                 if issue:
                     if (issue in {"provider_availability_unknown", "provider_observation_expired", "authorization_unknown"}
                             and evidence and evidence.get("source") == "codex_cli"):
-                        service._subscriptions.request_refresh(grant["route_id"])
+                        # Eligibility can advance one recheck, never grant
+                        # permission to bypass the original admission checks.
+                        refresh = service._subscriptions.request_refresh(grant["route_id"])
+                        with service._lock:
+                            if self.pending.get(member) is pause:
+                                pause.refresh = refresh
                     return
             with service._lock:
                 if (self.pending.get(member) is not pause or service._closing or service._autonomy_stop.is_set()

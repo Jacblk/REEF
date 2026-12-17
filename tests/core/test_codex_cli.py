@@ -75,7 +75,7 @@ class CodexSubscriptionTests(unittest.TestCase):
     def mode(self, value):
         (self.control / "mode").write_text(value, encoding="ascii")
 
-    def test_link_reads_included_permission_and_keeps_login_on_the_core_host(self):
+    def test_link_checks_identity_and_catalog_and_keeps_login_on_the_core_host(self):
         sentinel = self.native / "sentinel"
         sentinel.write_text("owned by CLI")
         with CoreService(self.core) as service:
@@ -123,7 +123,7 @@ class CodexSubscriptionTests(unittest.TestCase):
         return service.request("connection_assign", member_id=member, operation_id=uuid4().hex, account_id=account,
                                connection_id=connection, expected_generation=0, expected_version=0)
 
-    def test_binding_rejects_unknown_permission_charges_wrong_identity_and_unavailable_models(self):
+    def test_binding_ignores_usage_windows_and_rejects_wrong_identity_or_unavailable_models(self):
         member = self.member(start=False, bind_account=False)
         with CoreService(self.core) as service:
             account = self.register(service)
@@ -173,7 +173,10 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(result["result"]["operation_state"], "completed", result)
             self.assertEqual(result["result"]["brain"]["usage"], {"input_tokens": 22, "output_tokens": 10})
             events = self.core.brain(member, "events")["result"]["events"]
-            self.assertEqual([event["text"] for event in events], ["Verified REEF tools."])
+            self.assertEqual([event["kind"] for event in events], ["output"])
+            self.assertTrue(events[0]["content_cleared"])
+            self.assertNotIn("text", events[0])
+            self.assertNotIn("Verified REEF tools.", json.dumps(events))
             self.assertNotIn("private thinking", json.dumps(events))
             self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
             self.assertFalse((self.root / "accounts" / account).exists())
@@ -213,6 +216,10 @@ class CodexSubscriptionTests(unittest.TestCase):
         with CoreService(self.core) as service:
             account = self.register(service)
             verified = self.maintain(service, account)["result"]["account"]
+            status = service.request("snapshot")["result"]["service"]
+            row = next(p for p in status["subscription_routes"] if p["provider"] == "OpenAI")
+            self.assertEqual((row["version"], row["method"], row["renewal_owner"]),
+                             (1, "codex_cli", "core_service"))
             first = verified["subscription"]
             self.assertEqual(service.request("snapshot")["result"]["service"]["subscription_evidence"],
                              {"state": "checked", "checked": 1, "unavailable": 0})
@@ -420,6 +427,27 @@ class CodexSubscriptionTests(unittest.TestCase):
         with CoreService(self.native_core()) as service:
             self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "cancelled")
             self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+
+    def test_a_refreshed_subscription_rechecks_the_original_pause_and_current_authority(self):
+        # Drive the normal scheduler explicitly so the passage of wall time
+        # cannot make a stale refresh look like a successful wakeup.
+        with patch.object(CoreService, "_autonomy_loop", return_value=None), CoreService(self.core) as service:
+            member, account, conversation, original = self.paused_chat(service, failure="failure")
+            self.mode("")
+            pause = service._pauses.pending[member]
+            pause.due_ns = 0
+            service._pauses.poll()
+            self.assertIsNotNone(pause.refresh)
+            self.assertTrue(pause.refresh.wait(5))
+            self.assertTrue(service.request("accounts")["result"]["accounts"][0]["subscription"]["eligible"])
+            pause.due_ns = time.time_ns() + 60_000_000_000
+            with patch.object(self.core.humans, "activity_paused", return_value=True) as held:
+                service._pauses.poll()
+                held.assert_called_once_with(member)
+            self.assertIsNone(pause.refresh)
+            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertEqual(self.chat_wake(service, conversation)["operation_id"], original)
+            self.assertIs(service._pauses.pending[member], pause)
 
     def test_a_temporary_subscription_check_failure_refreshes_access_before_continuing(self):
         with CoreService(self.core) as service:

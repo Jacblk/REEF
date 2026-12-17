@@ -1,0 +1,279 @@
+{
+  "format": "reef-implementation-sources-v1",
+  "repository": "https://github.com/Jacblk/REEF",
+  "sources": [
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/electron/bridge.ts",
+      "git_blob": "d62d5312cc855c07109de9e0f23bf7cf9129a0ce",
+      "bytes": 13491,
+      "sha256": "db5763bcca6c8de12cea4f2049229fc52594d965f93143c49b974a460dae7563"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/electron/main.ts",
+      "git_blob": "bbf421fa6ecb9e7a091dc7c9a8c51b96962459b8",
+      "bytes": 9307,
+      "sha256": "cdaa77eae5b5534a54f809d6ddd52d78e90738ed6fbc513130b477d5f8c5670b"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/electron/preload.ts",
+      "git_blob": "8a8bf38533ad931a08b6b775dbc7dff00cac4587",
+      "bytes": 2907,
+      "sha256": "5d2dcd4ba5f86865d0adb73778375bb68282a655abf55578bad388b38b58e9bc"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/App.tsx",
+      "git_blob": "8a71c0c15ab6df0e6ccf9d0c7e6633bab7d5cad3",
+      "bytes": 4350,
+      "sha256": "85b2c9174dd1d0c5e96fdc8fa9f63207c8e8e7c1ceaeeb4cd0409f3bc0fa3fc9"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/api/demoBackend.ts",
+      "git_blob": "45e375ca208a4cee263a946a3c9c106c18d460f3",
+      "bytes": 55712,
+      "sha256": "752e258ba1014fb074814d24067347012addd28df5a74dc3ff3e6f84b1ec076f"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/chat/ChatView.tsx",
+      "git_blob": "5b0f52ba93d912c1a0ef226662841d49f3e2c6b0",
+      "bytes": 49789,
+      "sha256": "b75e05b63e792b1ef07fec42779798c6110b7aad65b8a1c22e361343814f7ac9"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/members/MemberConnection.tsx",
+      "git_blob": "8a91160b6db4993fd6fbd3585200ec07283a2f22",
+      "bytes": 11811,
+      "sha256": "2214b556b1e65f145e18c102f60ea24c2517c05b1d598c53827c06ae0bcac750"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/members/MemberEnvironmentTab.tsx",
+      "git_blob": "39ead928f8e1f0af0ca2e57871c8060a5b361b9b",
+      "bytes": 16261,
+      "sha256": "7dece5117288ec0861b654204d8a8b9adf3779cae4c91d174c9f165684803949"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/members/MemberSafetyTab.tsx",
+      "git_blob": "25435d2b9e8ed455a1fa001d55f0116fcddf6c45",
+      "bytes": 25104,
+      "sha256": "a39f780c99b5ff136bafe20b93cd33adbbfcd871d74282d6cd55fe5ae23176f0"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/members/MembersView.tsx",
+      "git_blob": "6bac329104d51d6c69b71b6708f950485d373d23",
+      "bytes": 19581,
+      "sha256": "f41e199d21b2bbbb9d63fae4bf2328ad85225b1d179ecb7ce15bf173edbeb567"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/members/ModelRecovery.tsx",
+      "git_blob": "fc43763f8676c9dc2a95033db670b46c4b99e549",
+      "bytes": 6101,
+      "sha256": "f2d5657995d88c003596b736f232d32ee6d5d97b6016c48df2b57e6d7af71ee5"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/onboarding/OnboardingView.tsx",
+      "git_blob": "c1419b7149ca0b4b37dcb4c350a682f0b2dad12e",
+      "bytes": 23192,
+      "sha256": "3538b8c139c3609a7874a75e3afdab678dbe091c80408515fc18498c0989013d"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/settings/AccountActions.tsx",
+      "git_blob": "efb72c8c4bd104207b2ad62955fd07e6adf6b6ec",
+      "bytes": 17987,
+      "sha256": "9e68b476402000ddf3241fd6f4b759051814791a85330b8b8dfe1fcbbfa5d1f0"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/settings/AuthorizationPanel.tsx",
+      "git_blob": "e39fd9bfa39946076b4868e78804839b76094b15",
+      "bytes": 14031,
+      "sha256": "75eec6b2251f9f127252541b8e7d88b8c734f4a78b472dde47180b3cd868d470"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/settings/MailboxPanel.tsx",
+      "git_blob": "db6da61737f8af86bfca5587598e2c0f242221e0",
+      "bytes": 12788,
+      "sha256": "7035ef30631329b0a2fdd7c2aba9a8c1204b4534de5fb0135c84cc3f2f26568e"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/settings/ProviderKey.tsx",
+      "git_blob": "fd54bf89ec02f950982a9c359c649726488fda71",
+      "bytes": 5779,
+      "sha256": "33c56d085df95c12979d673657cf41e71ddf5923c92f07010ecbd412b02e9da3"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/settings/ProvidersPanel.tsx",
+      "git_blob": "3f76bf71331baae21e17e0c433f590c2bf966e31",
+      "bytes": 21537,
+      "sha256": "94d1122f060c2278974e132b823d64f8c16e0f290cebc87be86211510059de90"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/features/settings/SettingsView.tsx",
+      "git_blob": "1d321c9bacc9b13d207236d964c1b41905f67e13",
+      "bytes": 31565,
+      "sha256": "10db9d6e2f38fa1b31accbf76d2b8a3588e1c71bda7142ca5be053e949eb61ed"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/state/AppContext.tsx",
+      "git_blob": "f3933c4c03c330ddc109d01a56735be9245322e9",
+      "bytes": 14050,
+      "sha256": "fd3926655c67c26aa4cdf9a4a029e47284a6f688b18eb2066c8969d95997726b"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "desktop/src/types/reef.ts",
+      "git_blob": "821af7c62ccbd97495a264fbf5205450597d64bb",
+      "bytes": 30885,
+      "sha256": "1312ef8f882531f246d5fdaf6e63d3776a089bb7000fae7328f99bd5a687c1eb"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/brains/agent.py",
+      "git_blob": "130d82ed4f6967d857e55ce46da187637c6e4a8c",
+      "bytes": 14928,
+      "sha256": "f1e9ae6e1713ea232d2f806decd5bdfb44b385f2191622e830ebffd038898bfd"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/__main__.py",
+      "git_blob": "b534e1321b8eac1791a7aedb344e0a17a006bd7c",
+      "bytes": 53304,
+      "sha256": "19831a6a3ec1e41135b9972133a22da61e12f7cf3e2ef0bbaf725c784dc8e1d4"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/birth_requests.py",
+      "git_blob": "44b063d8470de717c6bf0b1cad07877eccd9606f",
+      "bytes": 117051,
+      "sha256": "481477de6e93df435005152e14562f33362260baf494d28b968814ef0b309262"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/chat.py",
+      "git_blob": "874bb38a310a0909f4cd364bb28eb1abc6208f5d",
+      "bytes": 20856,
+      "sha256": "f0bd70babd803f782f73199113bc8c7b7925d23a059761edcea7e0c6280cff55"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/conversations.py",
+      "git_blob": "1dd2f2f473d4c4e93dede0cc77047b130483f4c8",
+      "bytes": 98005,
+      "sha256": "16512f1af8521aec45fccb4820a43dbe16e06034ba5f4245a451b9fb1a53f1cd"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/decision_execution.py",
+      "git_blob": "fafef14681b25a98a292f9d237684081a4c3d008",
+      "bytes": 81508,
+      "sha256": "f2ca3e0ea4bf5eaee6fef28eb48e4968e2b8a5ad1345804232e863c191a54f12"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/humans.py",
+      "git_blob": "2d104321c3b4854467cae1970cee8567f11b8fd8",
+      "bytes": 29325,
+      "sha256": "22b6ead5b892a3215a756f2e3e0a57bc7603983cdeb2bffa4eea18c6664720a3"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/local.py",
+      "git_blob": "1ac27665731324448cb1eef5ea2cabce7a0e5d66",
+      "bytes": 12407,
+      "sha256": "eeafab18dd5756d8fa00ef518d5546d30a2c6e1e9169da9b7ef262f0ae9878f4"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/ownership.py",
+      "git_blob": "c105c4a1d7b5c1ddc05d6008968b7742f3716894",
+      "bytes": 6150,
+      "sha256": "0ce5e4aff77a7b858508bff985ddcd2df4c61a6eacee92995049c4e14ed6387a"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/runtime.py",
+      "git_blob": "4635ec1eba874b76770a8dc6ad951b7c241aace4",
+      "bytes": 223757,
+      "sha256": "48cbb11393fb7b665db57e0209026d37f37a2078f7c7768942cf199c4b216023"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/service.py",
+      "git_blob": "9380d916376588f784276b228a42c51548b44bc8",
+      "bytes": 187787,
+      "sha256": "fb1687fed02f928f866bbeeaeae38654555f7927c33fd3ee51536ff347350d5d"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/core/_impl/status_pages.py",
+      "git_blob": "a7e92a87e6a83e6ff57912b1b67b62096fe87d2d",
+      "bytes": 4428,
+      "sha256": "c16678c29e302428acd18b01ed402b4eea3fbe4deb237622c94cce8a91c24537"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "reef/members/__main__.py",
+      "git_blob": "ff12916cdb2f993f0e2fae9f1b1a5ac30c5622a6",
+      "bytes": 6026,
+      "sha256": "1495df14a49ff2e9811711c135796d1d5b97f6dc71ff85082319a34f10ee1378"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "tests/core/test_multi_human_service.py",
+      "git_blob": "44525ba0246f16657ac56df69725bc01e072a59b",
+      "bytes": 29259,
+      "sha256": "5ebbc852f04ffb1de33eb522ec7c1c07b9ac9d039a7d015ed5ca7c7618d496da"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "tests/core/test_service_lifecycle.py",
+      "git_blob": "e011e56ed3edac4f79620276a6f99d1f876ca0f9",
+      "bytes": 55750,
+      "sha256": "bc179e36be2fd8f5f08d4c088d2fb1519bcc5157266c72f6793a7717180021d4"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "tests/core/test_total_state_loss.py",
+      "git_blob": "ef3eabf76e96e2a7ca590088cec66c2d7b98225d",
+      "bytes": 26379,
+      "sha256": "3076cc5fa9a12566652fdf5fdb2d323030342677fe21d86f21d97e8a18cddfd2"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "tools/reef_desktop.py",
+      "git_blob": "6cfe470e33737bbe651c5125f849d43a9da600f6",
+      "bytes": 312188,
+      "sha256": "9e6649e3870b1256045f8fc0dbe6cc1d43d8c7b076f6a7af7191c17cdf3f91fa"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "tools/reef_desktop_bridge.py",
+      "git_blob": "c784e0d618284d6aaf34c4588295df025dd3bfda",
+      "bytes": 17808,
+      "sha256": "248f2b8809d6cd5bb38e12dbebcbae0350b03e1760b2e1fa993879e7b2ae316a"
+    },
+    {
+      "source_commit": "2a859c08df3a40aa531ab316104ecc53571cd1cd",
+      "source_path": "tools/reef_habitat_console.py",
+      "git_blob": "fbc985ea47c9dc19229be3e0b02da3996dec37ca",
+      "bytes": 13272,
+      "sha256": "e51a83ef1c7ad0a448af7914c7213412eb6602e2179bb35d7a81a82e58cd38a6"
+    }
+  ]
+}

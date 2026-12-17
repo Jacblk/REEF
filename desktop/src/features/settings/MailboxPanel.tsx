@@ -53,9 +53,11 @@ function ServerFields({ type }: { type: "smtp" | "imap" }) {
 function MailboxForm({ busy, error, onSave, onClose }: {
   busy: boolean; error: string; onSave: (configuration: Record<string, unknown>) => void; onClose: () => void;
 }) {
-  const { t, lang, connection } = useApp();
+  const { t, lang, connection, snapshot } = useApp();
   const zh = lang === "zh";
-  const [imap, setImap] = useState(false);
+  const required = snapshot?.current_human?.role !== "admin";
+  const [optionalInbox, setImap] = useState(false);
+  const imap = required || optionalInbox;
   const [confirmed, setConfirmed] = useState(false);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -94,10 +96,13 @@ function MailboxForm({ busy, error, onSave, onClose }: {
       </div>
       <ServerFields type="smtp" />
       <div className="space-y-3 border-y border-[var(--border-subtle)] py-3">
-        <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-1" checked={imap} onChange={(e) => setImap(e.target.checked)} />
-          {zh ? "通过 IMAP 只读检查回信，允许本人回复停止计时" : "Check replies via read-only IMAP to stop a countdown"}
-        </label>
+        {required ? <p className="text-sm">{zh
+          ? "个人邮箱必须启用只读 IMAP。收发服务器均需使用公共地址。匹配的回信可停止倒计时。"
+          : "Read-only IMAP is required for personal mailboxes. Use public SMTP and IMAP hosts. A matching reply can stop a countdown."}</p>
+          : <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={imap} onChange={(e) => setImap(e.target.checked)} />
+            {zh ? "通过 IMAP 只读检查回信，允许本人回复停止计时" : "Check replies via read-only IMAP to stop a countdown"}
+          </label>}
         {imap && <ServerFields type="imap" />}
       </div>
       <label className="flex items-start gap-2 text-xs leading-relaxed text-[var(--text-secondary)]">
@@ -117,7 +122,8 @@ function MailboxForm({ busy, error, onSave, onClose }: {
 }
 
 export function MailboxPanel() {
-  const { t, lang, connection, request, refreshSnapshot } = useApp();
+  const { t, lang, connection, request, refreshSnapshot, snapshot } = useApp();
+  const uncertain = snapshot?.delivery_uncertain_count ?? 0;
   const zh = lang === "zh";
   const [status, setStatus] = useState<MailboxStatus | null>(null);
   const [error, setError] = useState("");
@@ -176,6 +182,11 @@ export function MailboxPanel() {
             : "Receive reminders for new member approvals and Stage A terminations. Final decisions stay in REEF."}
         </p>
       </div>
+      {uncertain > 0 && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+        {zh ? uncertain + " 封提醒的投递结果尚未确认，请在 REEF 中检查待处理的申请。"
+          : uncertain + (uncertain === 1 ? " reminder" : " reminders") +
+            " awaiting delivery confirmation. Review the pending decisions in REEF."}
+      </p>}
       {error && !modal && <div role="alert" className="space-y-2">
         <p className="reef-error">{error}</p>
         <Button size="sm" onClick={() => void load()}>{zh ? "刷新状态" : "Reload status"}</Button>

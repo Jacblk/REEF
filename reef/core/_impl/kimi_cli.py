@@ -238,6 +238,9 @@ class KimiClient(ClientProcess):
                 break
         if state["session"].get("last_turn_outcome") != "completed" or state["session"]["activity"] != "idle":
             raise ValueError("Kimi Code step incomplete")
+        # Repeated wait acknowledgements contain no model output. Only
+        # confirmed completion starts the idle wait for the result page.
+        self.progress()
         # Charge the entire turn, including the echoed prompt, reasoning
         # and KAP framing. Filtering for the user comes after the byte cap.
         result = self._call(path + "/agents/main/turns?page_size=2", limit=limit)

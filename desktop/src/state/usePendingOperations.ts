@@ -20,10 +20,9 @@ import {
 } from "../../electron/operationLedger";
 import type { PendingOperation } from "./AppContext";
 
-type SessionDraft = PendingOperation;
-
 function draftOf(op: PendingOperation): OperationDraft {
   return {
+    ...(op.controlAction ? { controlAction: op.controlAction } : {}),
     operationId: op.operationId,
     kind: op.kind,
     targetId: op.targetId,
@@ -34,7 +33,7 @@ function draftOf(op: PendingOperation): OperationDraft {
   };
 }
 
-function project(op: TrackedOperation, retry: PendingOperation["retry"]): PendingOperation {
+function project(op: TrackedOperation): PendingOperation {
   return {
     operationId: op.operationId,
     profileId: op.profileId,
@@ -44,7 +43,6 @@ function project(op: TrackedOperation, retry: PendingOperation["retry"]): Pendin
     ...(op.maintenance ? { maintenance: op.maintenance } : {}),
     ...(op.assignment ? { assignment: op.assignment } : {}),
     ...(op.recoveryTarget ? { recoveryTarget: op.recoveryTarget } : {}),
-    ...(retry ? { retry } : {}),
     phase: op.phase,
     reason: op.reason,
     ...(op.receipt ? { receipt: op.receipt } : {}),
@@ -56,8 +54,8 @@ function project(op: TrackedOperation, retry: PendingOperation["retry"]): Pendin
 export function usePendingOperations(connection: BridgeStateEvent, client: ReefDesktopAPI, hostKey: string) {
   const ledgerRef = useRef<OperationLedger>(emptyLedger());
   const humanRef = useRef<string | undefined>(undefined);
-  const unboundRef = useRef<SessionDraft[]>([]);
-  const retries = useRef(new Map<string, PendingOperation["retry"]>());
+  const loaded = useRef(Promise.resolve(false));
+  const writes = useRef(Promise.resolve(false));
   const connectionRef = useRef(connection);
   const hostKeyRef = useRef(hostKey);
   connectionRef.current = connection;
@@ -72,113 +70,91 @@ export function usePendingOperations(connection: BridgeStateEvent, client: ReefD
     return { hostKey: hostKeyRef.current, profileId, humanId };
   }, []);
 
-  const persist = useCallback(async () => {
-    if (!client.saveOperations) return;
-    try {
-      ledgerRef.current = sanitizeLedger(await client.saveOperations(ledgerRef.current));
-    } catch {
-      // The in-memory ledger still tracks this session when the disk write fails.
-    }
+  // Serialize complete snapshots. An older IPC reply never replaces newer
+  // in-memory edits. Persisted rows contain no retry payloads.
+  const persist = useCallback(() => {
+    const snapshot = sanitizeLedger(ledgerRef.current);
+    writes.current = writes.current.then(async () => {
+      if (!await loaded.current || !client.saveOperations) return false;
+      const saved = sanitizeLedger(await client.saveOperations(snapshot));
+      return JSON.stringify(saved) === JSON.stringify(snapshot);
+    }).catch(() => false);
+    return writes.current;
   }, [client]);
 
   const publish = useCallback(() => {
-    const profileId = connectionRef.current.profileId;
-    const humanId = humanRef.current;
-    if (!profileId) {
-      setVisible([]);
-      return;
-    }
     const current = scope();
-    const saved = current ? visibleOperations(ledgerRef.current, current, Date.now()) : [];
-    const seen = new Set(saved.map((op) => op.operationId));
-    const drafts = humanId ? [] : unboundRef.current.filter((op) => !op.profileId || op.profileId === profileId);
-    setVisible([
-      ...saved.map((op) => project(op, retries.current.get(op.operationId))),
-      ...drafts.filter((op) => !seen.has(op.operationId)).map((op) => ({ ...op, phase: op.phase ?? "submitting" as const })),
-    ]);
+    setVisible(current ? visibleOperations(ledgerRef.current, current, Date.now()).map(project) : []);
   }, [scope]);
 
   useEffect(() => {
-    let cancel = false;
-    void (async () => {
-      if (!client.loadOperations) return;
+    let cancelled = false;
+    loaded.current = (async () => {
+      if (!client.loadOperations) return false;
       try {
-        const loaded = awaken(sanitizeLedger(await client.loadOperations()), Date.now());
-        if (cancel) return;
-        const local = ledgerRef.current.operations;
-        const merged = sanitizeLedger({
-          version: 1,
-          operations: [...loaded.operations.filter((op) => !local.some((row) => row.operationId === op.operationId)), ...local],
-        });
-        ledgerRef.current = merged;
+        const raw = await client.loadOperations();
+        const ledger = sanitizeLedger(raw);
+        if (cancelled || raw.version !== ledger.version || raw.operations.length !== ledger.operations.length) return false;
+        ledgerRef.current = awaken(ledger, Date.now());
         publish();
+        return true;
       } catch {
-        // Keep operations recorded in this process.
+        return false;
       }
     })();
-    return () => { cancel = true; };
+    return () => { cancelled = true; };
   }, [client, publish]);
 
   useEffect(() => { publish(); }, [connection.profileId, connection.connected, connection.sessionId, hostKey, publish]);
 
   const identify = useCallback((humanId?: string) => {
-    const profileId = connectionRef.current.profileId;
-    if (!connectionRef.current.connected || !profileId || !humanId) return;
-    const previous = humanRef.current;
+    if (!connectionRef.current.connected || !connectionRef.current.profileId) return;
     humanRef.current = humanId;
-    if (previous && previous !== humanId) unboundRef.current = [];
-    const current = { hostKey: hostKeyRef.current, profileId, humanId };
-    if (unboundRef.current.length) {
-      let ledger = ledgerRef.current;
-      for (const op of unboundRef.current) {
-        ledger = beginOperation(ledger, current, draftOf(op), Date.now());
-        if (op.retry) retries.current.set(op.operationId, op.retry);
-      }
-      unboundRef.current = [];
-      ledgerRef.current = ledger;
-      void persist();
-    }
     publish();
-  }, [persist, publish]);
+  }, [publish]);
 
   const resetPending = useCallback(() => {
+    humanRef.current = undefined;
     setVisible([]);
   }, []);
 
+  // Capture the originating scope for late replies, even if the same profile
+  // has reconnected as a different person.
   const boundHuman = humanRef.current;
   const beginUncertainOp = useCallback(async (op: PendingOperation) => {
-    const profileId = connectionRef.current.profileId;
-    if (!profileId || (op.profileId && op.profileId !== profileId)) return;
-    const humanId = boundHuman;
-    if (!humanId) {
-      unboundRef.current = [...unboundRef.current.filter((row) => row.operationId !== op.operationId), op];
-      publish();
-      return;
-    }
-    ledgerRef.current = beginOperation(ledgerRef.current, { hostKey: hostKeyRef.current, profileId, humanId }, draftOf(op), Date.now());
+    if (!await loaded.current || !client.saveOperations) return "operation_store_unavailable";
+    const current = scope();
+    if (!current || !connection.connected || current.profileId !== connection.profileId ||
+        op.profileId !== current.profileId || current.hostKey !== hostKey || boundHuman !== current.humanId ||
+        connection.sessionId !== connectionRef.current.sessionId) return "session_revoked";
+    const next = beginOperation(ledgerRef.current, current, draftOf(op), Date.now());
+    if (next === ledgerRef.current) return "operation_store_full";
+    ledgerRef.current = next;
     publish();
-    await persist();
-  }, [boundHuman, persist, publish]);
-
-  const recordUncertainOp = useCallback((op: PendingOperation) => {
-    if (op.retry) retries.current.set(op.operationId, op.retry);
-    const profileId = connectionRef.current.profileId ?? op.profileId;
-    if (!profileId) return;
-    const humanId = boundHuman;
-    if (!humanId) {
-      unboundRef.current = [...unboundRef.current.filter((row) => row.operationId !== op.operationId), op];
-      publish();
-      return;
+    const saved = await persist();
+    const latest = scope();
+    if (saved && latest?.hostKey === hostKey && latest.humanId === boundHuman &&
+        latest.profileId === connection.profileId && connection.sessionId === connectionRef.current.sessionId &&
+        ledgerRef.current.operations.some(row => row.operationId === op.operationId && row.phase === "submitting")) {
+      return null;
     }
-    ledgerRef.current = rememberOperation(
-      ledgerRef.current, { hostKey: hostKeyRef.current, profileId, humanId }, draftOf(op), Date.now());
+    // No mutation was sent. Undo this reservation without reverting concurrent work.
+    ledgerRef.current = stopTracking(ledgerRef.current, op.operationId);
     publish();
     void persist();
-  }, [boundHuman, persist, publish]);
+    return saved ? "session_revoked" : "operation_store_unavailable";
+  }, [boundHuman, client, connection, hostKey, persist, publish, scope]);
+
+  const recordUncertainOp = useCallback((op: PendingOperation) => {
+    const profileId = connection.profileId;
+    if (!profileId || !boundHuman || op.profileId !== profileId) return;
+    ledgerRef.current = rememberOperation(
+      ledgerRef.current, { hostKey, profileId, humanId: boundHuman }, draftOf(op), Date.now());
+    publish();
+    void persist();
+  }, [boundHuman, connection.profileId, hostKey, persist, publish]);
 
   const clearUncertainOp = useCallback((operationId: string) => {
-    retries.current.delete(operationId);
-    unboundRef.current = unboundRef.current.filter((op) => op.operationId !== operationId);
     ledgerRef.current = stopTracking(ledgerRef.current, operationId);
     publish();
     void persist();
@@ -200,6 +176,7 @@ export function usePendingOperations(connection: BridgeStateEvent, client: ReefD
     ledgerRef.current = observeReply(ledgerRef.current, operationId, reply, Date.now(), Math.random());
     publish();
     void persist();
+    return ledgerRef.current.operations.some(op => op.operationId === operationId && op.phase === "settled");
   }, [persist, publish]);
 
   return {

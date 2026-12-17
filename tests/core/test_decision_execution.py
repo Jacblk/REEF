@@ -112,6 +112,8 @@ class DecisionExecutionTests(unittest.TestCase):
                                             member_id=member, reason="Inspect the queue")
             self.assertEqual(ordered["result"]["state"], "executed", ordered)
             self.assertIs(ordered["result"]["human_review"], False)
+            self.assertFalse(ordered["result"]["dispatched"])
+            self.assertEqual(ordered["result"]["effect"], "work_order_recorded")
         self.assertEqual(vendor.calls, ["birth_precheck", "birth_recheck", "order_work"])
         self.assertIsInstance(LocalDecisionAdapter("http://127.0.0.1:9"), DecisionModel)
 
@@ -427,6 +429,31 @@ class DecisionExecutionTests(unittest.TestCase):
         self.assertEqual(status["termination"]["stage"], "stage_a")
         self.assertEqual([stop["actor_kind"] for stop in status["controls"]], ["core", "human"])
 
+    def test_member_control_requires_timely_approval_of_the_supplied_grounds(self):
+        def choose(purpose, candidates):
+            if purpose == "member_control":
+                self.now += 5_000_000_000
+                return "approve"
+            return candidates[0]["id"]
+
+        backend = ScriptedBackend(choose)
+        core = self.core(backend, clock=lambda: self.now)
+        member, target = self.birth(core), self.birth(core)
+        expiry = self.now + 1_000_000_000
+        operation = self.op()
+        fields = dict(actor={"kind": "member", "member_id": member}, member_id=target,
+                      reason="Wait for the workspace to recover", scope="member_execution", expires_at_ns=expiry)
+        late = core.execute_decision("suspend", operation, **fields)
+        self.assertEqual(late["reason"], "control_expired", late)
+        self.assertFalse(late["result"]["executed"])
+        self.assertEqual(core.execute_decision("suspend", operation, **fields), late)
+        self.assertEqual(core.decision_status(target)["result"]["controls"], [])
+        facts = backend.calls[-1]["projection"]
+        self.assertEqual(facts["reason"], fields["reason"])
+        self.assertEqual(facts["expires_at_ns"], expiry)
+        self.assertEqual(facts["remaining_ns"], 1_000_000_000)
+        self.assertFalse(facts["self_request"])
+
     def test_three_stop_paths_and_the_closed_automatic_catalog(self):
         backend = ScriptedBackend(lambda purpose, candidates: "approve" if purpose == "member_control" else "pass")
         core = self.core(backend)
@@ -443,7 +470,13 @@ class DecisionExecutionTests(unittest.TestCase):
         self.assertEqual(len(backend.calls), calls)
         declined = ScriptedBackend(lambda purpose, candidates: "decline")
         quiet = self.core(declined)
-        refused = quiet.execute_decision("suspend", self.op(), actor={"kind": "member", "member_id": member},
+        invalidated = quiet.execute_decision("suspend", self.op(), actor={"kind": "member", "member_id": member},
+                                             member_id=other, reason="pause the other member",
+                                             scope="member_execution", expires_at_ns=expiry)
+        self.assertEqual(invalidated["reason"], "requester_invalidated")
+        self.assertEqual(declined.calls, [])
+        requester = self.birth(core)
+        refused = quiet.execute_decision("suspend", self.op(), actor={"kind": "member", "member_id": requester},
                                          member_id=other, reason="pause the other member",
                                          scope="member_execution", expires_at_ns=expiry)
         self.assertEqual(refused["result"]["state"], "deferred", refused)
@@ -456,7 +489,6 @@ class DecisionExecutionTests(unittest.TestCase):
             reason="isolate me", scope="member_execution", expires_at_ns=expiry)["reason"],
             "decision_model_not_configured")
         self.assertEqual(absent.decision_status(member)["result"]["controls"], before)
-        requester = self.birth(core)
         with patch("shutil.disk_usage") as usage:
             usage.return_value.free = 1
             approved = core.execute_decision("isolate", self.op(), actor={"kind": "member", "member_id": requester},
@@ -562,6 +594,7 @@ class DecisionExecutionTests(unittest.TestCase):
                                           member_id=member, scope="chat")
         self.assertEqual(scheduled["result"]["state"], "executed", scheduled)
         self.assertFalse(scheduled["result"]["deleted"])
+        self.assertEqual(scheduled["result"]["effect"], "deletion_scheduled")
         copied = core.execute_decision("fork_member", self.op(), actor={"kind": "member", "member_id": member})
         self.assertEqual(copied["reason"], "decision_excluded")
         self.assertEqual(len(self.members(core)), 1)

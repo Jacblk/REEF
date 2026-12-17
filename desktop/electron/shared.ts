@@ -3,6 +3,8 @@
  * strict validation helpers used across Electron main, preload, and renderer.
  */
 
+export type BuildIdentity = { version: string; commit: string | null; modified: boolean | null };
+
 export const INSTALLED_SSH_BRIDGE = "/usr/local/bin/reef-ssh";
 export const LOCAL_REEF_ID = "reef-local";
 export const LOCAL_STAGES = ["checking", "preparing", "verifying", "configuring", "starting", "connecting"] as const;

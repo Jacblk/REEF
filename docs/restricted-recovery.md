@@ -113,11 +113,42 @@ the private spool and the finished parts must coexist. Allow separately
 for filesystem overhead, receipts, external verification and restoration.
 A capacity refusal cannot truncate the inventory or advance coverage.
 
+## Lifecycle coverage
+
+New captures use `reef-critical-recovery-v4`. The manifest's `coverage`
+declaration identifies additional facts, exclusions and prerequisites for
+any future recovery that could enable execution. The following data shares
+the same capture barriers and ordered part inventory as member registration.
+
+| Source | Evidence | Kept outside the checkpoint |
+| --- | --- | --- |
+| Human registry | Stable human IDs, access revisions, roles, suspension, creator links, departure phases and per-member tasks | Linux account names, UIDs, credentials and operator reasons |
+| Lifecycle journal | Birth stages and receipt references, controls with expiry and resolution, termination stage and original events, work and deletion states | Notes, decision text, notification payloads and work contents |
+| State loss | Disclosure IDs, affected identities, timestamps and pending continuation identifiers | Contents of the missing state, baseline files and private descriptions |
+| Resource ledger | Retained kind, reference, charged bytes, state and last update | Physical deletion evidence and independent measurements of released space |
+| Model configuration | Route ownership, personal defaults and per-member assignments | Credentials, live sign-in and fresh provider permission |
+
+A never-initialized domain is `not_enabled`. A lifecycle store with only a
+subset of the known tables reports `partial` and names its missing tables.
+Once a store is open, loss of its file blocks capture. Losing an unopened
+source before its first observation cannot be distinguished from absence
+by the bundle alone.
+
+A registered identity may already be sealed or its creator may have left.
+`RecoveryView.member` preserves the registry observation and returns separate
+`checkpoint` facts including termination stage, departure task, creator,
+disclosure count and continuation state. A missing fact remains unknown.
+Legacy v1 through v3 views report `legacy_incomplete`. Every version leaves
+execution disabled. Any future activation requires fresh independent rights,
+a verified fence against the old owner, complete current custody and deletion
+facts, compatible verified private state and disks, provider reauthorization
+and reconciliation of all original effects. This view supplies no such path.
+
 ## Publication and original receipts
 
 Readers accept v1 with `critical.json` and `manifest.json` and v2 with
 ordered `chat-00000000.json` parts. The old 64 MiB payload read budget
-applies to those formats. New v3 bundles use `part-00000000.json` and
+applies to those formats. Both v3 and v4 bundles use `part-00000000.json` and
 subsequent ordinals across all covered domains. Each plaintext part has a
 1 MiB budget. Individual metadata rows must fit. Aggregate bytes, rows
 and receipt counts have no lifetime ceiling. The domain APIs preserve the
@@ -308,7 +339,9 @@ Restore materializes files. Neither command renews Reef authority or starts
 Core. [`forget` and `prune`](https://restic.readthedocs.io/en/stable/060_forget.html)
 delete snapshots and unreferenced data. Restic's own append-only guidance is
 that a hostile or merely careless forget policy can cause good snapshots to
-be dropped. This slice does not install restic, schedule it, or invoke it.
+be dropped. Core never installs, schedules or invokes restic. The optional
+[operator tool](restricted-recovery-runbook.md#verify-an-encrypted-repository)
+uses restic on a separate custody host and leaves all snapshots intact.
 
 If you opt in to off-host backup, prepare a destination and human key custody
 outside the checkout.
@@ -512,5 +545,7 @@ rollbacks, sealed publication, refused secret material, incomplete retries,
 corrupt and missing sealed dependencies, retention selection, prospective
 rotation, the separate manual handoff, refusal without authority or a
 preserving copy, and the absence of dispatch.
-They do not establish restic encryption, off-host durability, real owner
-fencing, physical disposal, or the one-hour/four-hour operational targets.
+A separate optional restic fixture exercises encrypted publication, retry,
+wrong-key refusal, data checks and restricted retrieval in a temporary
+repository. It cannot establish off-host durability, real owner fencing,
+physical disposal or the one-hour and four-hour operational targets.

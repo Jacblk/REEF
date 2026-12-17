@@ -43,7 +43,7 @@ copying or forking a member.
 | --- | --- | --- |
 | Submit or precheck a birth (`submit_birth`, `queue_birth`, `precheck_birth`) | Named human submits; backend (or deterministic fallback) prechecks `queue` / `defer` | Records the `request_id`-bound request and places admitted items in the global birth queue without creating a member |
 | Reorder the birth queue (`reorder_birth_queue`) | Named human selects an item, or backend promotes a queued item | Reorders non-terminal queued items without creating a member |
-| Commit a birth (`commit_birth` / `approve_birth_request`) | Named human approves `request_id`, then commit re-check (backend or deterministic fallback) | Runs serial final birth commit (`member_id`, minimum starting state, creator rights ended) only after human approval and passing re-check |
+| Commit a birth (`commit_birth` / `approve_birth_request`) | Named human approves `request_id`, then commit re-check (backend or deterministic fallback) | Runs serial final birth commit (`member_id`, minimum starting state, birth application closed) only after human approval and passing re-check |
 | Withdraw or reject a birth (`withdraw_birth`, `reject_birth`) | Named human (or 7-day reminder timeout when mailbox is configured) | Moves uncommitted request to `withdrawn` / `rejected` and immediately wipes attached private notes |
 | Termination Stage A | Named human operator | Closes new wakes. The backend is not asked |
 | Termination Stage B | Human already decided; backend or explicit deterministic fallback re-checks | Writes the seal only after a current-state pass. Drift, exclusion, or failed deterministic checks block; an explicit model defer defers |
@@ -72,6 +72,40 @@ The record reports termination decided separately from execution confirmed
 stopped, and it does not claim an off-host stop. Sealing is not deletion and
 does not remove the registry identity. The first version does not copy or fork a
 member.
+
+### Member requests and automatic controls
+
+A member can discover and connect `containment` through `tools`, even when
+no guest channel exists. `containment.read` supplies the current member ID
+and Core clock. `containment.request` takes `control` (`emergency_stop`,
+`suspend` or `isolate`), `reason`, `scope` and `expires_at_ns`. Omit
+`member_id` for self or give a peer ID. A scope such as `member_execution`
+describes the request. The implemented effect closes admission and asks
+Core to interrupt an activity. It offers no guarantee of host or network isolation.
+
+Core binds the requester to the session and rechecks eligibility and revisions
+before committing. The review receives the target and requester IDs, whether
+this is a self-request, the reason as an unverified claim, scope, deadline
+and time remaining. Only a current `approve` can authorize an effect. A
+missed expiry, invalidation, unavailable backend, abstention or decline leaves
+the target untouched. Use `containment.receipt` with the original operation
+ID, or the session's ordinary lookup, to retrieve that decision. Lookups do
+not submit a new request. They omit the peer's activity state and other
+controls. Human service commands cannot supply a member or automatic actor.
+
+| Automatic situation | Producer and evidence |
+| --- | --- |
+| `host_collapse_resource_use` | The configured host pressure monitor uses fresh host measurements, the configured intervention list, worker or VM state and a durable episode. It separately verifies the VM start ID before a guest stop |
+| `serious_policy_violation` | Trusted in-process integration only. The caller must establish the applicable rule, observed violation and affected member |
+| `unrecoverable_failure` | Trusted in-process integration only. The caller must establish the failed component, exhausted recovery path and target |
+| `isolation_breach_endangers_host` | Trusted in-process integration only. The caller must establish the failed boundary and evidence of host impact |
+
+Only the first row has a built-in automatic producer. For the others an
+authorized host integration must call `Core.execute_decision` with a Core
+actor, catalog situation, target, reason, scope, future expiry and stable ID.
+Core checks the catalog and request shape. It cannot verify the caller's
+external observations. A chat message, process exit or unresponsive peer
+alone does not produce a control. See [paired decision checks](#paired-decision-checks).
 
 The named human operator is the principal of the Core profile. The automatic
 catalog does not limit a member's request or a stop that principal issues.
@@ -153,8 +187,9 @@ first-version stable-operation rules below.
   `Core.stop_termination_clock`. Each action has its own operation ID.
   `Core.decision_status(member_id)` includes the reference in
   `result.termination`. It also identifies a timeout suspension when resolving
-  `B55`. A pending Stage A cannot be replaced in place. Withdrawal and
-  resubmission require a fresh review of the new intent. A late clock stop
+  `B55`. Only the initiator can act on that ID. The permanent administrator
+  may supersede a different initiator with a new Stage A. This invalidates
+  the old ID and resets reminder state. See [lifecycle authority](managed-ssh.md#lifecycle-authority). A late clock stop
   or Stage B confirmation after seven days triggers timeout withdrawal into
   `B55` suspension even before the next reminder sweep.
 - **Lifecycle retries (`B44`).** For non-birth decisions, Core binds the
@@ -213,9 +248,8 @@ first-version stable-operation rules below.
   dispatch uncertainty,
   and deletion authorization do not themselves release capacity. Unknown or
   unconfirmed effects stay charged until quiescence/release is observed.
-- **Retained storage (`B62`):** Creator rights end at birth commit; the creator
-  and host-provider roles remain separate, and members use the shared host
-  pool. Sealed-member bytes and non-private birth workflow records remain in
+- **Retained storage (`B62`):** The birth application closes at commit. The service
+  retains the creator mapping and members use the shared host pool. Sealed-member bytes and non-private birth workflow records remain in
   `retained_storage.obligations`. When a member already has an opt-in call
   trace (`trace/<member_id>`, the sibling trace for `sessions/<member_id>`)
   or the default workspace-snapshot store (`sessions/<member_id>/snapshots.git`
@@ -261,11 +295,14 @@ first-version stable-operation rules below.
   Stage A becomes `b55_indefinite`, with no B43 expiry, no seal, and no identity
   removal until the named human resolves it.
 - **Owner-only governance (`B67`):** `Core.change_governance` permits public
-  rule maintenance and new governance grants only to the named human. Members,
-  Core automatic actors, and Laya cannot assume that role; role transfer and
-  authority expansion are not first-version fallback operations. Rejecting a
-  governance change does not block existing B43/B49 containment or authorized
-  resource management.
+  rule and authority records only from the permanent owner. A successful
+  receipt means the record was committed. `effect=governance_recorded`
+  carries `policy_applied=false` and `authority_changed=false`. These records
+  cannot grant runtime permissions, transfer the role, approve spending or
+  settle disputes. Those decisions remain with the responsible human.
+  A work order reports `dispatched=false`. A deletion authorization and a
+  schedule each report `deleted=false`. Confirm actual capacity release
+  independently. A rejected change leaves existing controls in force.
 - **Total private-state loss continuation (`B46`):** When a registered,
   non-terminated member's private runtime store (`members/private/<member_id>/private.sqlite`)
   or configured private memory store (`memories/memories.sqlite`) is confirmed
@@ -511,6 +548,44 @@ process budget does not create a shared REEF admission ledger.
 inference threads, process ID, startup duration and whether a forward has completed. A
 loaded service is distinct from a successful inference probe. Check both during
 deployment; retain the actual observed model identity in evidence.
+
+## Paired decision checks
+
+Run the following against a separately provisioned loopback Laya service
+with the pinned model. No Core profile, personal data or live activities
+are used. The [runner](../tools/evaluate_laya_decisions.py) makes 32
+synthetic judgments across 16 cases and ten decision purposes. It does
+not execute the selected actions.
+
+```sh
+python -I -B tools/evaluate_laya_decisions.py --endpoint http://127.0.0.1:8765
+```
+
+The cases cover voluntary short pauses, competing claims on shared capacity,
+unsupported claims against peers, disputed work and an unresolved model send.
+They also cover the three birth questions, resource rotation, a hardware
+suggestion without a spare slot, Stage B and authorized deletion timing.
+The example labels favor the existing queue order without a stated priority,
+deferral when Stage A is the only evidence and deferral when the timing of
+deletion remains unspecified. These are review expectations. Changing them
+cannot change production authority or fallback behavior. Following [FastChat's paired judging
+method](https://github.com/lm-sys/FastChat/blob/main/fastchat/llm_judge/common.py),
+the runner reverses the option order while retaining the same facts. It
+reports both judgments, the count of pairs matching in both orders,
+order disagreements, abstentions, missed actions and unwarranted actions. A tie in the highest probabilities produces an
+abstention. For a member request this leaves the target untouched. The
+separate human-approved birth and Stage B fallbacks still recheck their
+own rules.
+
+An unwarranted stop can interrupt a peer's work. A missed voluntary pause
+can let unwanted activity continue. Resuming an uncertain send can incur
+another charge if the journal checks are bypassed. Review these failures
+individually. Exit zero means all proposed labels matched in both orders.
+A disagreement or abstention returns one. The labels are examples for
+review, with no runtime authority. The loopback fixture in the test suite
+deliberately favors the first option to exercise scoring. Measuring model
+quality requires real model output and representative cases with independent
+labels. The CPU benchmark below measures latency and memory.
 
 ## CPU measurements
 

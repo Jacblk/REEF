@@ -3,6 +3,8 @@
  * Raw wire fields stay typed and normalized here so UI components remain clean.
  */
 
+import type { BuildIdentity } from "../../electron/shared";
+
 export interface MemberLifecycleSummary {
   admissions_closed: boolean;
   active_control_count: number;
@@ -37,6 +39,7 @@ export interface MemberSummary {
   brain_state: string;
   brain_generation: number | null;
   habitat_state: string;
+  habitat_observation?: "pending" | "observed" | "unavailable";
   autonomy_state: string;
   autonomy_reason: string | null;
   model_hold_reason: string | null;
@@ -83,6 +86,7 @@ export interface BirthRequestSummary {
   created_at_ns: number | null;
   updated_at_ns: number | null;
   reminder_state: string | null;
+  delivery_uncertain?: boolean;
   clock_started: boolean;
   clock_stopped: boolean;
   clock_deadline_ns: number | null;
@@ -96,6 +100,7 @@ export interface BirthRequestSummary {
 }
 
 export interface CodexSubscription {
+  renewal_due?: boolean;
   eligible: boolean;
   linked: boolean;
   plan: string | null;
@@ -103,11 +108,10 @@ export interface CodexSubscription {
   observed_at_ns: number | null;
   expires_at_ns: number | null;
   models: Record<string, string[]>;
-  primary?: { used_percent: number; minutes: number | null };
-  secondary?: { used_percent: number; minutes: number | null };
 }
 
 export interface AccountRegistration {
+  renewal?: "codex_cli" | "private_feed" | "offline_import";
   subscription?: CodexSubscription;
   provider: string;
   account_id: string;
@@ -150,6 +154,7 @@ export interface ConnectionEntry {
   auth_method: string;
   endpoint: string | null;
   reasoning_effort?: string;
+  legacy_effort_ignored?: boolean;
   credential_state: string;
   ready: boolean;
   protocol: string;
@@ -169,6 +174,7 @@ export interface ProviderPreset {
   suggested_model: string | null;
   api_key_env: string;
   reasoning_efforts?: string[];
+  efforts_by_protocol?: Record<string, string[]>;
 }
 
 export interface RetainedStorageInfo {
@@ -206,6 +212,8 @@ export interface RecoverySummary {
 
 export interface SnapshotData {
   current_human: Human | null;
+  core_build?: BuildIdentity | null;
+  bridge_build?: BuildIdentity | null;
   instance_epoch: string | null;
   resource_revision: number | null;
   event_cursor: number | null;
@@ -216,6 +224,7 @@ export interface SnapshotData {
   host_pressure_reason: string | null;
   decision_model_configured: boolean;
   mailbox_configured: boolean;
+  delivery_uncertain_count: number | null;
   members: MemberSummary[];
   member_page: {
     supported: boolean;
@@ -225,6 +234,7 @@ export interface SnapshotData {
     next_cursor: string;
     version: string | null;
     selected_single: boolean;
+    previous_cursor?: string;
     failed: boolean;
   };
   births: BirthRequestSummary[];
@@ -243,6 +253,7 @@ export interface SnapshotData {
     host_memory_available_mb: number | null;
     host_storage_free_mb: number | null;
     observations: Array<{
+      renewal_due?: boolean;
       route_id: string;
       account_ref: string | null;
       status: string;
@@ -439,20 +450,24 @@ export function codexCheck(raw: unknown, id: unknown): CodexSubscription | undef
   if (!id || check.account_id !== id) return undefined;
   const models = Object.fromEntries(Object.entries(record(check.models)).flatMap(([model, efforts]) =>
     Array.isArray(efforts) && efforts.every((s) => typeof s === "string") ? [[model, efforts]] : []));
-  const window = (raw: unknown) => {
-    const data = record(raw);
-    const percent = numberOrNull(data.used_percent);
-    return percent !== null && percent >= 0 && percent <= 100
-      ? { used_percent: percent, minutes: numberOrNull(data.minutes) } : undefined;
-  };
   return {
     eligible: check.eligible === true && check.reason === null && check.linked === true,
     linked: check.linked === true, models,
+    renewal_due: check.renewal_due === true,
     plan: typeof check.plan === "string" ? check.plan : null,
     reason: typeof check.reason === "string" ? check.reason : null,
     observed_at_ns: numberOrNull(check.observed_at_ns), expires_at_ns: numberOrNull(check.expires_at_ns),
-    primary: window(check.primary), secondary: window(check.secondary),
   };
+}
+
+function renewalMethod(routes: unknown, provider: unknown): AccountRegistration["renewal"] {
+  if (!Array.isArray(routes) || typeof provider !== "string") return;
+  const matches = routes.map(record).filter(row => row.provider === provider);
+  if (matches.length !== 1 || matches[0].version !== 1) return;
+  const { method, renewal_owner } = matches[0];
+  if (provider === "OpenAI" && renewal_owner === "core_service" && method === "codex_cli") return method;
+  if (["GitHub-Copilot", "Grok", "Kimi-Code"].includes(provider) && renewal_owner === "host_operator"
+      && (method === "private_feed" || method === "offline_import")) return method;
 }
 
 function subscriptionObservation(o: Record<string, unknown>) {
@@ -466,11 +481,21 @@ function subscriptionObservation(o: Record<string, unknown>) {
     : reason && raw === "available" ? "unknown" : raw;
   return {
     route_id: String(o.route_id ?? ""),
+    renewal_due: o.renewal_due === true,
     account_ref: typeof o.account_ref === "string" ? o.account_ref : null,
     status, reason,
     observed_at_ns: numberOrNull(o.observed_at_ns),
     expires_at_ns: numberOrNull(o.expires_at_ns),
   };
+}
+
+function buildIdentity(value: unknown): BuildIdentity | null {
+  const { version, commit, modified } = record(value);
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version) || version.length > 64)
+    return null;
+  if (commit === null && modified === null) return { version, commit, modified };
+  if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit) || typeof modified !== "boolean") return null;
+  return { version, commit, modified };
 }
 
 /** Normalize raw CoreService `snapshot_bundle` JSON into clean strongly-typed UI data. */
@@ -480,6 +505,8 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
   const rawRes = raw.resources && typeof raw.resources === "object" ? record(raw.resources) : null;
   const activities = Array.isArray(rawRes?.activities) ? rawRes.activities.map(record) : [];
   const rawMembers = Array.isArray(raw.members) ? raw.members : [];
+  const memberUnavailable = Array.isArray(raw.snapshot_unavailable) && raw.snapshot_unavailable.includes("members");
+  const activityGap = !!record(rawRes?.snapshot_truncated).activities;
   const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];
   const connById = new Map<string, Record<string, unknown>>();
   for (const item of rawConnections) {
@@ -502,6 +529,10 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       const connMeta = connId ? connById.get(connId) : undefined;
       const current = activities.filter((item) => item.member_id === m.member_id && item.state !== "ended");
       const activity = current.length === 1 ? current[0] : {};
+      const unavailable = new Set(Array.isArray(m.unavailable) ? m.unavailable.map(String) : []);
+      if (current.length > 1 || (!current.length && activityGap && rawRes?.activity_member_id !== m.member_id)) {
+        unavailable.add("activities");
+      }
       const recovery = m.activity_recovery as Record<string, unknown> | null;
       const autonomy = (m.autonomy && typeof m.autonomy === "object" ? m.autonomy : {}) as Record<string, unknown>;
 
@@ -515,6 +546,8 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
         brain_generation: typeof m.brain_generation === "number" && Number.isSafeInteger(m.brain_generation)
           && m.brain_generation >= 0 ? m.brain_generation : null,
         habitat_state: String(m.habitat_state || "unavailable"),
+        habitat_observation: m.habitat_observation === "pending" || m.habitat_observation === "observed" ||
+          m.habitat_observation === "unavailable" ? m.habitat_observation : undefined,
         autonomy_state: String(autonomy.state || m.autonomy_state || "unavailable"),
         autonomy_reason: typeof autonomy.reason === "string" ? autonomy.reason : null,
         model_hold_reason: typeof m.model_hold_reason === "string" ? m.model_hold_reason : null,
@@ -571,7 +604,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
               typeof sl.latest_detected_at_ns === "number" ? sl.latest_detected_at_ns : null,
           },
         },
-        unavailable: Array.isArray(m.unavailable) ? m.unavailable.map(String) : [],
+        unavailable: [...unavailable],
       };
     });
 
@@ -601,6 +634,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
         created_at_ns: numberOrNull(b.submitted_at_ns ?? b.created_at_ns),
         updated_at_ns: typeof b.updated_at_ns === "number" ? b.updated_at_ns : null,
         reminder_state: typeof rem.state === "string" ? rem.state : null,
+        delivery_uncertain: rem.delivery_uncertain === true,
         clock_started: Boolean(rem.clock_active || rem.timeout_clock_started || b.clock_started),
         clock_stopped: Boolean(rem.clock_stopped_at_ns || rem.clock_stopped || b.clock_stopped),
         clock_deadline_ns: numberOrNull(rem.timeout_due_at_ns ?? rem.deadline_at_ns),
@@ -659,6 +693,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       alias: String(a.alias ?? a.account_id ?? "Account"),
       provider: String(a.provider ?? "OpenAI"),
       subscription: codexCheck(a.subscription, a.account_id),
+      renewal: renewalMethod(serviceBlock.subscription_routes, a.provider),
       state: String(a.state ?? "unverified"),
       account_ref: typeof a.account_ref === "string" ? a.account_ref : null,
       canonical_account_id: typeof a.canonical_account_id === "string" ? a.canonical_account_id : null,
@@ -686,6 +721,7 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
       auth_method: c.auth_method === "api_key" ? "api_credentials" : String(c.auth_method ?? ""),
       endpoint: typeof c.endpoint === "string" ? c.endpoint : null,
       reasoning_effort: typeof c.reasoning_effort === "string" ? c.reasoning_effort : undefined,
+      legacy_effort_ignored: c.legacy_effort_ignored === true,
       credential_state: String(record(c.credential).state ?? ""),
       ready: record(c.credential).ready === true,
       protocol: String(c.protocol ?? ""),
@@ -715,9 +751,12 @@ export function normalizeSnapshot(raw: Record<string, unknown> | null): Snapshot
     current_human: raw.current_human && typeof raw.current_human === "object" ? raw.current_human as Human : null,
     resource_revision: numberOrNull(rawRes?.revision),
     event_cursor: numberOrNull(record(raw.cursor).after),
+    core_build: buildIdentity(serviceBlock.build),
+    bridge_build: buildIdentity(raw.bridge_build),
     instance_epoch: typeof serviceBlock.epoch === "string" ? serviceBlock.epoch : null,
-    registered_members: typeof raw.registered_members === "number" ? raw.registered_members : members.length,
-    total_members: typeof totals.members === "number" ? totals.members : members.length,
+    registered_members: memberUnavailable ? null : numberOrNull(raw.registered_members),
+    total_members: memberUnavailable ? null : numberOrNull(totals.members),
+    delivery_uncertain_count: numberOrNull(record(serviceBlock.reminders).delivery_uncertain_count),
     default_connection: typeof raw.default_connection === "string" ? raw.default_connection : null,
     host_pressure_state: String(pressure.state || "unknown"),
     host_pressure_reason: typeof pressure.reason === "string" ? pressure.reason : null,

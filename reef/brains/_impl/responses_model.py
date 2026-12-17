@@ -176,8 +176,6 @@ class OpenAIResponsesModel:
                 payload["tools"] = [{"type": "namespace", "name": "reef",
                     "description": "Tools authorized and executed by this Reef member.", "tools": catalog}]
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-            if len(body) > inference.request_limit(attempt):
-                raise ValueError()
         except (ValueError, TypeError, RecursionError):
             raise ModelError("model_request_invalid", delivery="local") from None
         if interrupted():
@@ -193,15 +191,15 @@ class OpenAIResponsesModel:
         except Exception:
             raise ModelError("model_permission_revoked", delivery="local") from None
         headers = self._headers(credential_ref)
+        response_info = {}
         try:
             status, stream = self.transport(urlsplit(self.endpoint), body,
                 headers, inference.settings(timeout_seconds, max_response_bytes, attempt),
                 guard, {"model": model}, interrupted=interrupted, read_error_body=True,
-                stop_body=_StreamTerminal())
+                response_info=response_info, stop_body=_StreamTerminal())
             if interrupted():
                 raise ModelError("model_interrupted", uncertain=True, delivery="response_received")
-            _check_direct_status(status, stream)
-            return direct_result(parse_responses_sse, stream, headers["Authorization"][7:])
+            return direct_result(parse_responses_sse, stream, headers["Authorization"][7:], status, response_info)
         except (AuthRequired, RefreshUnknown, ModelError):
             raise
         except _Denied:

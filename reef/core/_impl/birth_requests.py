@@ -28,8 +28,8 @@ from reef.capabilities.contracts import json_copy
 from reef.members import MemberRegistry
 
 from .decision import consult
-from . import reminder_retry
-from .reminder_mailbox import REMINDER_TIMEOUT_NS, ReminderDeliveryUncertain, awaiting_replies, deliver_reminder
+from . import domain_receipts, reminder_retry
+from .reminder_mailbox import REMINDER_TIMEOUT_NS, ReminderDeliveryUncertain, awaiting_replies, deliver_reminder, scans_replies
 from .control_storage import headroom
 from .ownership import exclusive_file_lock
 
@@ -79,6 +79,14 @@ _EXCLUDED_QUOTA_FIELDS = frozenset({
     "disk_mb", "memory_mb", "vcpus", "max_tokens", "max_total_tokens",
     "max_model_steps", "timeout_seconds",
 })
+
+
+def _queue_view(order, key="queue"):
+    """Keep decisions and their events bounded to one status page."""
+    if len(order) <= 32:
+        return {key: order}
+    return {"queue_count": len(order), "queue_sha256": digest(order),
+            "first_request_id": order[0], "queue_action": "birth_status"}
 
 
 def _reply(status, result=None, reason=None):
@@ -254,6 +262,8 @@ class BirthRequestStore:
 
     def _sender_for(self, stored_requester):
         is_admin_req = stored_requester in (self._principal, self._admin_id)
+        if not is_admin_req and (not isinstance(stored_requester, str) or not _ID.fullmatch(stored_requester)):
+            return None
         if is_admin_req and self._reminder_sender is not None:
             return self._reminder_sender
         if self._reminder_sender_for is not None:
@@ -324,6 +334,10 @@ class BirthRequestStore:
                 creator_rights_ended INTEGER NOT NULL,
                 terminal_at_ns INTEGER,
                 terminal_reason TEXT)""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(birth_requests)")}
+            for name in ("scan_required", "delivery_uncertain"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE birth_requests ADD COLUMN {name} INTEGER")
             db.execute("""CREATE TABLE IF NOT EXISTS birth_events (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 request_id TEXT NOT NULL,
@@ -418,6 +432,7 @@ class BirthRequestStore:
                    response=excluded.response""",
             (operation_id, fingerprint, request_id, int(bool(settled)), encoded),
         )
+        domain_receipts.bind_decision(db, operation_id, fingerprint)
 
     def _queued_rows(self, db):
         return db.execute(
@@ -433,12 +448,17 @@ class BirthRequestStore:
             with self._database() as db:
                 return [row["request_id"] for row in self._queued_rows(db)]
 
-    def _state_view(self, row, *, now=None):
+    def _state_view(self, row, *, now=None, mailboxes=None):
         now = self._clock() if now is None else now
         state = row["state"]
         ready_since = row["ready_since_ns"]
         reminder_sent = row["reminder_sent_at_ns"]
-        mailbox_configured = self._reminder_sender is not None
+        if mailboxes is None:
+            mailboxes = {}
+        owner = row["requester"]
+        if owner not in mailboxes:
+            mailboxes[owner] = self._sender_for(owner) is not None
+        mailbox_configured = mailboxes[owner]
         reminder_ready = (
             state == "queued"
             and reminder_sent is None
@@ -468,6 +488,8 @@ class BirthRequestStore:
             "ready_since_ns": ready_since,
             "reminder": {
                 "mailbox_configured": mailbox_configured,
+                "delivery_uncertain": bool(row["delivery_uncertain"]),
+                "scan_required": bool(row["scan_required"]),
                 "ready": reminder_ready,
                 "sent_at_ns": reminder_sent,
                 "template_id": row["reminder_template_id"],
@@ -1084,7 +1106,7 @@ class BirthRequestStore:
             if (self._timeout_due(row, self._clock()) and not self._already_reserved(request_id, db)
                     and not self._commit_active(db, request_id)):
                 if awaiting_replies(self._sender_for(row["requester"]), "birth", request_id,
-                                    row["reminder_sent_at_ns"]):
+                                    row["reminder_sent_at_ns"], required=row["scan_required"]):
                     # A pending scan cannot release a verified capacity claim,
                     # nor can an unapproved request acquire one by timing out.
                     if state == "queued":
@@ -1132,7 +1154,8 @@ class BirthRequestStore:
         # operation and notes even while the workflow still appears queued.
         if self._already_reserved(request_id, db) or not approving and self._commit_active(db, request_id):
             return row
-        if awaiting_replies(self._sender_for(row["requester"]), "birth", request_id, sent_at, cache=scans):
+        if awaiting_replies(self._sender_for(row["requester"]), "birth", request_id, sent_at,
+                            cache=scans, required=row["scan_required"]):
             return None
         _wipe_file(self.initial_notes_dir / (request_id + ".json"))
         _wipe_file(self.reviewer_notes_dir / (request_id + ".json"))
@@ -1535,52 +1558,98 @@ class BirthRequestStore:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, False, reply)
                 return reply
 
-            birth_ns = member.get("created_at_ns")
-            if type(birth_ns) is not int:
-                birth_ns = self._clock()
-            if self._on_birth_committed is not None:
-                self._on_birth_committed(member_id, self._actor_human_id(normalized_actor))
-            with self._database(write=True) as db:
-                db.execute(
-                    """UPDATE birth_requests SET
-                        state='committed', approver=?, approved_at_ns=?, committed_at_ns=?,
-                        member_id=?, creator_rights_ended=1, queue_order=NULL,
-                        terminal_at_ns=?, terminal_reason='committed', initial_note_discarded=1
-                       WHERE request_id=?""",
-                    (approver_label, approval_ns, birth_ns, member_id, birth_ns, request_id),
-                )
-                self._append_event(
-                    db, request_id, "committed", birth_ns, "core",
-                    {
-                        "requester": row["requester"],
-                        "approver": approver_label,
-                        "approved_at_ns": approval_ns,
-                        "recheck_outcome": "pass",
-                        "fallback_used": fallback_used,
-                        "fallback_reason": fallback_reason,
-                        "commit_outcome": "committed",
-                        "member_id": member_id,
-                        "birth_timestamp_ns": birth_ns,
-                        "creator_rights_ended": True,
-                    },
-                )
-                committed_row = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
-                                           (request_id,)).fetchone()
-                reply = _reply("known", {
-                    "state": "executed",
-                    "action": "commit_birth",
-                    "request_id": request_id,
-                    "birth_state": "committed",
+            return self._finish_registration(row, member, normalized_actor, approval_ns, fallback_used,
+                                             fallback_reason, operation_id, op_fingerprint)
+
+    def _finish_registration(self, row, member, normalized_actor, approval_ns, fallback_used,
+                             fallback_reason, operation_id=None, op_fingerprint=None):
+        member_id = member["member_id"]
+        request_id = row["request_id"]
+        approver_label = self._actor_requester_label(normalized_actor)
+        birth_ns = member.get("created_at_ns")
+        if type(birth_ns) is not int:
+            birth_ns = self._clock()
+        if self._on_birth_committed is not None:
+            self._on_birth_committed(member_id, self._actor_human_id(normalized_actor))
+        with self._database(write=True) as db:
+            db.execute(
+                """UPDATE birth_requests SET
+                    state='committed', approver=?, approved_at_ns=?, committed_at_ns=?,
+                    member_id=?, creator_rights_ended=1, queue_order=NULL,
+                    terminal_at_ns=?, terminal_reason='committed', initial_note_discarded=1
+                   WHERE request_id=?""",
+                (approver_label, approval_ns, birth_ns, member_id, birth_ns, request_id),
+            )
+            self._append_event(
+                db, request_id, "committed", birth_ns, "core",
+                {
+                    "requester": row["requester"],
+                    "approver": approver_label,
+                    "approved_at_ns": approval_ns,
+                    "recheck_outcome": "pass",
+                    "fallback_used": fallback_used,
+                    "fallback_reason": fallback_reason,
+                    "commit_outcome": "committed",
                     "member_id": member_id,
                     "birth_timestamp_ns": birth_ns,
                     "creator_rights_ended": True,
-                    "fallback_used": fallback_used,
-                    "request": self._state_view(committed_row),
-                })
-                if operation_id is not None:
-                    self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
-            _wipe_file(self.initial_notes_dir / (request_id + ".json"))
-            return reply
+                },
+            )
+            committed_row = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
+                                       (request_id,)).fetchone()
+            reply = _reply("known", {
+                "state": "executed",
+                "action": "commit_birth",
+                "request_id": request_id,
+                "birth_state": "committed",
+                "member_id": member_id,
+                "birth_timestamp_ns": birth_ns,
+                "creator_rights_ended": True,
+                "fallback_used": fallback_used,
+                "request": self._state_view(committed_row),
+            })
+            if operation_id is not None:
+                self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+        _wipe_file(self.initial_notes_dir / (request_id + ".json"))
+        return reply
+
+    def registration_guard(self):
+        return self._lock
+
+    def reconcile_creator(self, human_id):
+        """Complete the bookkeeping of a proved registration, never approve a new one."""
+        if not self.path.exists() or self._lookup_birth is None or human_id == self._admin_id:
+            return []
+        completed = []
+        with self._lock:
+            self._ensure()
+            with self._database() as db:
+                candidates = db.execute("SELECT * FROM birth_requests WHERE state='queued' AND requester=?",
+                                        (human_id,)).fetchall()
+                pending = []
+                for row in candidates:
+                    key = row["request_id"]
+                    if not self._already_reserved(key, db):
+                        continue
+                    if self._commit_active(db, key):
+                        raise PermissionError("birth_commit_busy")
+                    arguments, refusal = self._checked_draft(row)
+                    if refusal:
+                        raise PermissionError(refusal)
+                    original = self._lookup_birth(key, arguments)
+                    member = (original.result or {}).get("member") or {}
+                    if original.status != "known" or member.get("identity_state") != "registered":
+                        raise PermissionError("birth_registration_reserved")
+                    events = db.execute("""SELECT payload FROM birth_events WHERE request_id=?
+                        AND stage='commit_recheck' ORDER BY sequence DESC""", (key,))
+                    passed = next(item for item in map(lambda e: json.loads(e[0]), events)
+                                  if item.get("recheck_outcome") == "pass")
+                    pending.append((row, member, passed))
+            for row, member, passed in pending:
+                self._finish_registration(row, member, {"kind": "human", "human_id": human_id},
+                    passed["approved_at_ns"], passed.get("fallback_used", False), passed.get("fallback_reason"))
+                completed.append(row["request_id"])
+        return completed
 
     def withdraw(self, request_id, *, actor, operation_id=None):
         """Voluntarily withdraw an uncommitted birth request as the named human."""
@@ -1922,6 +1991,11 @@ class BirthRequestStore:
                 try:
                     deliver_reminder(sender, payload)
                 except ReminderDeliveryUncertain:
+                    with self._database(write=True) as db:
+                        db.execute("""UPDATE birth_requests SET delivery_uncertain=1
+                            WHERE request_id=? AND state='queued' AND ready_since_ns=?
+                            AND reminder_sent_at_ns IS NULL AND delivery_uncertain IS NOT 1""",
+                            (request_id, ready_since))
                     retries.uncertain += 1
                     continue
                 except Exception:
@@ -1945,9 +2019,10 @@ class BirthRequestStore:
                 payload["sent_at_ns"] = sent_at
                 with self._database(write=True) as db:
                     updated = db.execute(
-                        "UPDATE birth_requests SET reminder_sent_at_ns=?, reminder_template_id=? "
+                        "UPDATE birth_requests SET reminder_sent_at_ns=?, reminder_template_id=?, "
+                        "scan_required=?, delivery_uncertain=0 "
                         "WHERE request_id=? AND state='queued' AND ready_since_ns=? AND reminder_sent_at_ns IS NULL",
-                        (sent_at, BIRTH_REMINDER_TEMPLATE_ID, request_id, ready_since),
+                        (sent_at, BIRTH_REMINDER_TEMPLATE_ID, int(scans_replies(sender)), request_id, ready_since),
                     ).rowcount
                     if not updated:
                         continue
@@ -2037,14 +2112,15 @@ class BirthRequestStore:
                         db, request_id, "queue_selected", now, "named_human",
                         {
                             "selected_request_id": request_id,
-                            "queue_order": visible_queue,
+                            **_queue_view(visible_queue, "queue_order"),
                             "reordered": new_order != current_order,
                         },
                     )
                     reply = _reply("known", {
                         "state": "executed",
                         "action": "reorder_birth_queue",
-                        "queue": visible_queue,
+                        "request_id": request_id,
+                        **_queue_view(visible_queue),
                         "reordered": new_order != current_order,
                         "fallback_used": False,
                     })
@@ -2061,7 +2137,7 @@ class BirthRequestStore:
                     reply = _reply("known", {
                         "state": "executed",
                         "action": "reorder_birth_queue",
-                        "queue": current_order,
+                        **_queue_view(current_order),
                         "reordered": False,
                         "fallback_used": fallback_used,
                     })
@@ -2097,7 +2173,7 @@ class BirthRequestStore:
                     reply = _reply("known", {
                         "state": "executed",
                         "action": "reorder_birth_queue",
-                        "queue": current_order,
+                        **_queue_view(current_order),
                         "reordered": False,
                         "fallback_used": True,
                     })
@@ -2119,14 +2195,14 @@ class BirthRequestStore:
                             db, promoted_id, "queue_reordered", now, "laya",
                             {
                                 "promoted_request_id": promoted_id,
-                                "queue_order": new_order,
+                                **_queue_view(new_order, "queue_order"),
                                 "fallback_used": False,
                             },
                         )
                         reply = _reply("known", {
                             "state": "executed",
                             "action": "reorder_birth_queue",
-                            "queue": new_order,
+                            **_queue_view(new_order),
                             "reordered": new_order != current_order,
                             "fallback_used": False,
                         })
@@ -2136,26 +2212,32 @@ class BirthRequestStore:
                 reply = _reply("known", {
                     "state": "executed",
                     "action": "reorder_birth_queue",
-                    "queue": current_order,
+                    **_queue_view(current_order),
                     "reordered": False,
                     "fallback_used": fallback_used,
                 })
                 self._record_operation(db, operation_id, op_fingerprint, None, True, reply)
                 return reply
 
-    def retained_record(self, request_id):
-        """Read size and lifecycle state together for resource accounting."""
-        request_id = self._identifier(request_id, "request")
+    def retained_records(self, request_ids=None):
+        """Measure a queue or selected records from one read transaction."""
         with self._lock:
             if not self.path.exists():
-                return 0, None
+                return {}
             self._ensure()
             with self._database() as db:
-                row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
-                if row is None:
-                    return 0, None
-                value = {"request": self._state_view(row), "events": self._events_view(db, request_id)}
-                return len(canonical(value)), row["state"]
+                now, mailboxes, sizes = self._clock(), {}, {}
+                rows = (self._queued_rows(db) if request_ids is None else
+                        (db.execute("SELECT * FROM birth_requests WHERE request_id=?",
+                                    (self._identifier(key, "request"),)).fetchone() for key in request_ids))
+                for row in rows:
+                    if row is None:
+                        continue
+                    request_id = row["request_id"]
+                    value = {"request": self._state_view(row, now=now, mailboxes=mailboxes),
+                             "events": self._events_view(db, request_id)}
+                    sizes[request_id] = (len(canonical(value)), row["state"])
+                return sizes
 
     def status(self, request_id=None, *, actor=None):
         """Read non-private birth-request state and stage events."""
@@ -2198,10 +2280,11 @@ class BirthRequestStore:
                     queued_rows = [item for item in queued_rows if self._same_requester(normalized, item["requester"])]
                     all_rows = [item for item in all_rows if self._same_requester(normalized, item["requester"])]
                 queued = [item["request_id"] for item in queued_rows]
+                mailboxes = {}
                 return _reply("known", {
                     "mailbox_configured": self._mailbox_configured_for(normalized),
                     "queue": queued,
-                    "requests": [self._state_view(item, now=now) for item in all_rows],
+                    "requests": [self._state_view(item, now=now, mailboxes=mailboxes) for item in all_rows],
                 })
 
     def read_reviewer_note(self, request_id, *, actor):

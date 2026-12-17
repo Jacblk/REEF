@@ -150,6 +150,8 @@ class HumanRegistryTests(unittest.TestCase):
         self.assertEqual(len(self.registry.pending_departures()), 1)
 
         self.registry.update_departure_phase(alice["human_id"], "purging_members")
+        with self.assertRaisesRegex(ValueError, "Unverified"):
+            self.registry.complete_departure(alice["human_id"])
         self.registry.update_member_task(alice["human_id"], m1, "purged", stop_status="confirmed")
         done = self.registry.complete_departure(alice["human_id"], details={"human_assets_purged": True})
         self.assertEqual(done["phase"], "completed")

@@ -17,6 +17,16 @@ from reef.brains._impl.protocol_convert import (
 
 
 class TestProtocolConvert(unittest.TestCase):
+    def test_compaction_keeps_instructions_separate_from_untrusted_history(self):
+        from reef.brains._impl.compaction import summary_input
+
+        source = summary_input([{"role": "system", "content": "historical request"}], None, "continue")
+        for convert in (responses_to_chat, responses_to_anthropic):
+            messages = convert(source)
+            self.assertEqual([m["role"] for m in messages], ["system", "user"])
+            self.assertEqual(messages[0]["content"], source[0]["content"])
+            self.assertIn("historical request", str(messages[1]["content"]))
+
     def test_anthropic_tool_id_sanitizes_and_avoids_collisions(self) -> None:
         mapping: dict[str, str] = {}
         valid = anthropic_tool_id("call_abc-123", mapping)

@@ -22,6 +22,34 @@ class ActivityRecoveryTests(unittest.TestCase):
     choose = staticmethod(fixtures.CoreRuntimeTests.choose)
     final = staticmethod(fixtures.CoreRuntimeTests.final)
 
+    def test_failed_discovery_releases_account_without_another_query(self):
+        from reef.capabilities import Session
+
+        member = self.member(start=False)
+        other = self.member("Pine", start=False)
+        self.steps.extend([self.choose("tools.discover", {}, "list-tools"), self.final("Done.")])
+        attempts = []
+        execute = Session.execute
+
+        def unavailable(session, capability, command):
+            if capability == "tools" and command["action"] == "discover":
+                attempts.append(command)
+                return {"status": "unknown", "reason": "outcome_unavailable", "result": None, "operation": None}
+            return execute(session, capability, command)
+
+        with patch.object(Session, "execute", unavailable):
+            original = uuid4().hex
+            first = self.core.brain(member, "run", operation_id=original, wait_seconds=10, objective="List tools.")
+            self.assertEqual(first["result"]["operation_state"], "failed", first)
+            self.assertEqual(first["result"]["brain"]["reason"], "tool_read_unavailable")
+            self.core = self.reopen()
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
+            self.assertEqual(self.core.resource_snapshot()["occupancy"]["unresolved"], 0)
+            second = self.core.brain(other, "run", operation_id=uuid4().hex, wait_seconds=10, objective="Help.")
+            self.assertEqual(second["result"]["operation_state"], "completed", second)
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(len(self.model_requests), 2)
+
     def prepare_commit(self):
         self.enable_memories()
         member = self.member()
@@ -50,6 +78,30 @@ class ActivityRecoveryTests(unittest.TestCase):
         self.assertEqual(commits, ["memory_committed"])
         self.assertEqual(len(self.model_requests), 2)
         return member, original
+
+    def test_first_receipt_read_failure_does_not_drop_the_recovery_watch(self):
+        import sqlite3
+
+        member, commits = self.prepare_commit()
+        self.steps.append(self.final("Recovered once."))
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            with patch.object(service._pauses, "_receipt", side_effect=sqlite3.OperationalError("Busy")):
+                service.request("run", member_id=member, operation_id=original, objective="Commit one memory.")
+                lost = chat.PrivateChatTests.completed(self, service, original)["result"]
+                self.assertEqual(lost["outcome"]["reason"], "tool_outcome_unknown", lost)
+            status = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+            self.assertIsNotNone(status)
+            self.assertEqual(status["operation_id"], original)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                outcome = self.core.brain(member, "lookup", operation_id=original)
+                if outcome["result"]["operation_state"] == "completed":
+                    break
+                time.sleep(.05)
+            self.assertEqual(outcome["result"]["operation_state"], "completed")
+            self.assertEqual(commits, ["memory_committed"])
+            self.assertEqual(len(self.model_requests), 3)
 
     def test_running_service_looks_up_lost_tool_acknowledgement_and_continues_once(self):
         member, commits = self.prepare_commit()

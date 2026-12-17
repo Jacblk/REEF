@@ -126,7 +126,7 @@ class HostPressure:
         if not 0 <= time.time_ns() - at <= _FRESH_NS:
             raise ValueError("Host sample expired during release checks")
         result = ledger.restore_admissions({"source": "host_pressure_monitor", "observed_at_ns": at,
-            "safe_headroom": True}, uuid4().hex, pressure_id=episode["operation_id"])
+            "safe_headroom": True}, ledger.fresh_id(), pressure_id=episode["operation_id"])
         if result["status"] != "known":
             return {**facts, "state": "frozen", "reason": result["reason"]}
         if result["result"]["admission_frozen"]:

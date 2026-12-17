@@ -9,7 +9,7 @@ import type { LoginCredentials } from "./shared";
 import type { OperationLedger } from "./operationLedger";
 import { passwordTransport, verifyHostKey } from "./passwordSsh";
 import { BridgeManager } from "./bridge";
-import { localSetup } from "./local";
+import { hasLocalBundle, localSetup } from "./local";
 import { ProfileStore } from "./profiles";
 import { OperationStore } from "./operationStore";
 import { reconnectDelayMs, shouldReconnect } from "./reconnect";
@@ -33,6 +33,8 @@ const packagedLinux = app.isPackaged && !remoteOnly && process.arch === "x64";
 const rendererPath = path.join(__dirname, "..", "dist", "index.html");
 // A packaged AppImage can mount at a different path on each launch.
 const localRepoRoot = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, "..", "..");
+const canCreate = !remoteOnly && hasLocalBundle(localRepoRoot, app.isPackaged);
+let savedLocal = false;
 const bridge = new BridgeManager(localRepoRoot, undefined, passwordTransport(
   verifyHostKey(app.getPath("userData"), async (host, port, fingerprint) => {
     const owner = mainWindow;
@@ -139,7 +141,10 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
-      additionalArguments: remoteOnly ? ["--reef-remote-only"] : packagedLinux ? ["--reef-linux-desktop"] : [],
+      additionalArguments: remoteOnly ? ["--reef-remote-only"] : [
+        ...(packagedLinux ? ["--reef-linux-desktop"] : []),
+        ...(canCreate || savedLocal ? ["--reef-local-setup"] : []),
+      ],
     },
   });
 
@@ -230,8 +235,8 @@ function registerIpc(): void {
     }
   });
 
-  if (!remoteOnly && process.arch === "x64") {
-    ipcMain.handle("reef:local:create", () => connectLocal(true));
+  if (canCreate || savedLocal) {
+    ipcMain.handle("reef:local:create", () => connectLocal(canCreate));
   }
 
   ipcMain.handle("reef:profiles:get", () => profileStore.load());
@@ -313,11 +318,33 @@ function registerIpc(): void {
   });
 }
 
-app.whenReady().then(async () => {
+// One writer per Electron user-data directory. Never let a second launch
+// silently switch the connected profile while requests are pending.
+const primary = app.requestSingleInstanceLock();
+if (!primary) app.quit();
+app.on("second-instance", (_event, argv) => {
+  if (!app.isReady()) return;
+  if (!mainWindow) createWindow();
+  const owner = mainWindow;
+  if (!owner || owner.isDestroyed()) return;
+  if (owner.isMinimized()) owner.restore();
+  owner.show();
+  owner.focus();
+  if (!remoteOnly && parseCliRoot(argv)) {
+    const lang = profileStore.load().preferences.language;
+    const zh = lang === "zh" || (lang === "auto" && app.getLocale().startsWith("zh"));
+    void dialog.showMessageBox(owner, { type: "info", message: zh
+      ? "桌面端已在运行。连接保持不变，请在设置中选择要打开的服务。"
+      : "Reef is already open. The connection is unchanged. Choose a service in Settings." });
+  }
+});
+
+if (primary) void app.whenReady().then(async () => {
   profileStore = new ProfileStore(app.getPath("userData"));
   operationStore = new OperationStore(app.getPath("userData"));
   const stored = profileStore.load();
   const root = remoteOnly ? null : parseCliRoot(process.argv);
+  savedLocal = !remoteOnly && process.arch === "x64" && stored.profiles.some(p => p.id === LOCAL_REEF_ID);
   const initial = root ? profileStore.save(ensureCliProfile(stored, root)) : stored;
   const activeProfile = initial.profiles.find((p) => p.id === initial.activeProfileId);
 

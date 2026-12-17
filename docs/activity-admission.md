@@ -89,8 +89,8 @@ For [Codex CLI](browser-signin.md#local-use), Core uses `account/read`,
 `model/list` and an isolated `thread/start` on
 the official client. This check never starts a turn and does not call
 `account/rateLimits/read`. The identity must
-match the linked user and workspace. Plan labels, usage percentages and reset times
-are not read. A positive check is time-limited and cannot reserve future access or
+match the linked user and workspace. Recognized plan labels from the identity
+response are for display only. Core does not request usage windows or reset times. A positive check is time-limited and cannot reserve future access or
 guarantee the provider's billing decisions. Recheck the identity and model catalog
 before each model send. If that send is refused because the provider reports no
 remaining quota, that request fails. The refusal is not stored as the next
@@ -114,9 +114,12 @@ these fields, and resource reads do not probe a model or refresh credentials.
 | Generic HTTP 429 | Rate limiting, without an inferred balance or reset time |
 | Interrupted or unconfirmed stream | Preserve uncertain effects; do not retry under a replacement operation |
 
-Both HTTP admission failures and SSE terminal failures preserve allowlisted codes
-and bounded request identifiers. Diagnostic text, raw provider bodies and secrets
-are excluded from resource projections. A quota code in that feedback does not
+On authenticated direct API connections, an HTTP refusal or complete SSE
+terminal error can add a `provider_observation` to the original operation
+receipt. It contains a normalized code, phase, HTTP status and an optional
+`x-request-id` or `request-id` of at most 128 permitted ASCII characters.
+Core omits provider messages, bodies and identifiers containing the credential.
+It does not attach these identifiers to other requests or account snapshots. A quota code in that feedback does not
 change availability. Client-managed routes that
 cannot enforce a requested `max_output_tokens` limit refuse the request before
 sending.
@@ -222,8 +225,8 @@ disk allocation and snapshot requirements.
 
 `RESOURCE_EVIDENCE` is a private JSON file containing supported, independently
 verified facts in the observation schema, not credentials or a generated proof.
-An imported assertion does not itself verify the provider. `included_only` may
-remain on an older file. It is not an admission fact.
+An imported assertion does not itself verify the provider. `included_only` is
+required for schema compatibility and does not affect admission.
 Use the source's actual validity interval. The duration must be finite,
 at least one nanosecond and yield a signed 64-bit nanosecond deadline.
 Core rechecks the proof before admission. `expires_at_ns` is the original
@@ -233,6 +236,26 @@ failure or provider restriction requires newer evidence before access resumes.
 A recorded balance limit does not.
 
 ### Subscription evidence during service
+
+Core publishes contract version 1 in `snapshot.service.subscription_routes`.
+Each row identifies a protocol and reference release, the source in use
+and the party responsible for renewal. Reference releases describe the
+documented integrations. Check installed versions on the host separately.
+
+| Provider | Protocol | Reference version | Renewal owner | Evidence source |
+| --- | --- | --- | --- | --- |
+| OpenAI | `codex-cli` | `0.179.0-alpha.3` | Core service | Linked ChatGPT login and CLI catalog |
+| GitHub-Copilot | `copilot-sdk` | `2.0.6` | Host operator | Private feed or offline import, plus the pinned FreeHand bridge for session verification |
+| Grok | `grok-cli` | `1.0.112` | Host operator | Private feed or offline import, with a separate Grok CLI sign-in |
+| Kimi-Code | `kimi-code-cli` | `2.10.0` | Host operator | Private feed or offline import, with a separate Kimi Code sign-in |
+
+See [model authentication](model-authentication.md) for adapter installation
+and login. The service reports only the reader's linked or verified routes
+in `subscription_evidence`. `partial` means at least one current proof is
+insufficient or its last import failed. A failed import never replaces
+an existing proof. Consult the matching registration's `admission_reason`,
+`expires_at_ns` and `renewal_due` to distinguish a held request from a
+pending renewal. A summary is advisory. Core checks the real grant again.
 
 For a linked Codex account the service reads the CLI's own evidence.
 A positive observation lasts at most ten minutes. A failed check records
@@ -274,6 +297,19 @@ Expired or insufficient authorization evidence holds the affected route until a 
 check succeeds. A check cannot authorize a paid fallback, change a binding
 or impose a subscription balance on a local model. The independent
 host-capacity measurement and context-window maintenance still apply.
+
+If a route expires, use **Authorization center** to find the owner and
+the source. For `codex_cli`, restore the linked host login and recheck the
+CLI. A different identity requires a separate registration. For
+`private_feed`, verify that the producer checked the same provider identity,
+publish a newer observation atomically, then use **Check subscription**.
+For `offline_import`, stop the execution owner, use `observe-resources`
+above with the observation object alone and a fresh operation ID, then
+restart the service. Configure the private feed for subsequent live
+renewals if needed. Recheck the registration and expiry before resuming.
+Never extend an old sample by changing its timestamp or relying on a
+successful device login. These checks require no inference, balance
+measurement or allowance reservation.
 
 ### Worker selection
 
@@ -453,11 +489,12 @@ reconcile later effects before any rollback. The active row keeps the working
 context and original dispatch identities. Prior step payloads, finished
 compaction details and replaced memory context can live in separate rows of
 the same database. Trusted inspection verifies and rejoins them. Source
-expiry removes the parts in the same transaction as the working copy.
+expiry or [ordinary Core settlement](private-chat.md#ordinary-working-content)
+removes the parts in the same transaction as the working copy.
 SQLite record limits, memory and disk space remain real constraints.
 
-Existing durable turns retain their original settings, elapsed origin, operation
-history and usage. Resume does not replenish or silently remove a saved finite
+Unfinished durable turns retain their original settings, elapsed origin,
+operation history and usage. Resume does not replenish or silently remove a saved finite
 time/count policy. New unlimited settings apply only when a new turn is created.
 Stopping remains available independently of a total deadline. The existing
 foreground caller wait is separate from this policy. `Core.brain` defaults to

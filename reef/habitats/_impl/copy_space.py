@@ -89,8 +89,14 @@ def reserve(directory, size, profile_root, floor):
     descriptor = name = None
     nonce = uuid4().hex
 
-    def admit():
-        nonlocal descriptor, name
+    def admit(*, remaining=None):
+        nonlocal descriptor, name, size
+        if remaining is not None:
+            if type(remaining) is not int or not 0 <= remaining <= size:
+                raise SpaceUnavailable()
+            # Once a birth disk is published, the filesystem already charges
+            # those blocks. Only outstanding copies need an additional claim.
+            size = remaining
         try:
             margin, pending = floor(directory) if floor is not None else (256 * 1024**2, 0)
             if (any(type(n) is not int or n < 0 for n in (margin, pending))

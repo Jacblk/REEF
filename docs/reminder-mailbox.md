@@ -15,6 +15,12 @@ failed attempts without mailbox text. Only a successful send starts the
 seven-day clock. Low disk space can defer new mail while existing clocks and
 protective controls remain effective.
 
+If delivery cannot be confirmed, the mailbox panel shows the number of
+outstanding confirmations. Review the affected requests in Reef. A clock
+started with reply checking enabled waits for the required mailbox scan
+even after a restart or an unreadable configuration. A missing scan cannot
+authorize an automatic withdrawal.
+
 The adapter is a restricted Core operator integration. It does not give members
 an email tool, an address book, or any outbound email capability. Enabling it
 and performing a live SMTP/IMAP test are separate operator actions. The offline
@@ -29,8 +35,11 @@ these steps in memory. Use example values there.
 2. Enter a dedicated sender address and the named human's recipient address.
    Use the provider's SMTP host, port, TLS mode and app password. A blank
    username defaults to the sender address.
-3. Optionally configure read-only IMAP over TLS for the same inbox. A matched
-   reply can stop a countdown. Decisions still require the named human in Reef.
+3. Regular users must configure read-only IMAP over TLS for the same inbox
+   before submitting a birth request. Both servers must have public addresses.
+   An administrator can configure SMTP alone. The administrator's externally
+   supplied mailbox is read-only in the desktop. A matched reply can stop a
+   countdown. Decisions still require the named human in Reef.
 4. Confirm and choose **Enable reminders**. Core applies the settings immediately
    and reloads them on service restart. Saving checks the configuration locally.
    It sends no test email and makes no claim about delivery. Eligible reminders

@@ -23,6 +23,59 @@ class PersonalMailboxRecoveryTests(unittest.TestCase):
     _add_human = people.MultiHumanServiceTests._add_human
     _configure_human_mailbox = people.MultiHumanServiceTests._configure_human_mailbox
 
+    def test_owner_sees_ambiguous_delivery_separately_from_reply_scanning(self):
+        from reef.core._impl.reminder_mailbox import ReminderDeliveryUncertain
+
+        self.enterContext(patch.object(CoreService, "_reminder_loop", lambda service: None))
+        core = self._new_core()
+        core._mailboxes._smtp_factory = mail._FakeSMTP
+        core._mailboxes._imap_factory = mail._FakeIMAP
+        with CoreService(core) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            bob = self._add_human(service, "Bob", 2002)
+            self._configure_human_mailbox(service, alice, "alice@example.com")
+            request = uuid4().hex
+            service.request_as(alice, "birth_submit", request_id=request, intent="create_member", display_name="Oak")
+            current = core.birth_request_status(request)["result"]["request"]
+            self.assertTrue(current["reminder"]["mailbox_configured"])
+            self.now_ns += fixtures.BIRTH_REMINDER_WAIT_NS
+            with patch.object(core._mailboxes.sender_for(alice), "deliver_once", side_effect=ReminderDeliveryUncertain):
+                service.poll_reminders()
+            for human, count in ((alice, 1), (bob, 0)):
+                reminders = service.request_as(human, "snapshot")["result"]["service"]["reminders"]
+                self.assertEqual(reminders["delivery_uncertain_count"], count)
+
+    def test_unreadable_personal_mailbox_cannot_expire_birth_or_termination(self):
+        from reef.core._impl.mailbox_settings import MailboxSettings
+
+        self.enterContext(patch.object(CoreService, "_reminder_loop", lambda service: None))
+        core = self._new_core()
+        core._mailboxes._smtp_factory = mail._FakeSMTP
+        request = uuid4().hex
+        with CoreService(core) as service:
+            owner = self._add_human(service, "Alice", 2001)
+            self._configure_human_mailbox(service, owner, "alice@example.com")
+            _, member = people.MultiHumanServiceTests._birth_member(self, service, owner, "Fern")
+            service.request_as(owner, "termination_stage_a", member_id=member,
+                               operation_id=uuid4().hex, intent="terminate")
+            service.request_as(owner, "birth_submit", request_id=request, intent="create_member",
+                               display_name="Oak", initial_note="Keep me", reviewer_note="Private")
+            self.now_ns += fixtures.BIRTH_REMINDER_WAIT_NS
+            self.assertEqual(core.evaluate_birth_reminders()["result"]["sent_request_ids"], [request])
+            self.assertEqual(core.evaluate_termination_reminders()["result"]["sent_member_ids"], [member])
+        self.now_ns += fixtures.BIRTH_TIMEOUT_WAIT_NS + 1
+        core = self._new_core()
+        with patch.object(MailboxSettings, "_read", side_effect=OSError("Disk busy")):
+            self.assertTrue(core._mailboxes.settings_for(owner).unavailable)
+            self.assertEqual(core.evaluate_birth_reminders()["result"]["timed_out_request_ids"], [])
+            self.assertEqual(core.evaluate_termination_reminders()["result"]["timed_out_member_ids"], [])
+            row = core.birth_request_status(request)["result"]["request"]
+            self.assertFalse(row["initial_note_discarded"])
+            self.assertFalse(row["reviewer_note_discarded"])
+            self.assertEqual(core.birth_request_status(request)["result"]["admission"]["reason"],
+                             "reminder_scan_pending")
+            self.assertEqual(core.decision_status(member)["result"]["termination"]["stage"], "stage_a")
+
     @contextmanager
     def during_fetch(self):
         entered, release = threading.Event(), threading.Event()

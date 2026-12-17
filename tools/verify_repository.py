@@ -2,7 +2,7 @@
 """Verify the implementation tree without running experiments or historical code.
 
 The default run checks layout, Markdown links, and import direction. It does not
-read the design branch. ``--provenance`` hashes pinned design blobs and runs the
+read the design branch. ``--provenance`` hashes pinned design and implementation blobs and runs the
 experiment source-layout seal. That seal stays off the default path, so editing
 reef or tests does not require rewriting experiments/source-layout.json.
 """
@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = "docs/provenance/design-sources.json"
+IMPLEMENTATION = "docs/provenance/implementation-sources.json"
 MIGRATION = "docs/provenance/migration-map.json"
 SOURCE_REPOSITORY = "https://github.com/Jacblk/REEF"
 CODE_ROOTS = ("reef", "experiments", "verification", "tests")
@@ -86,6 +87,7 @@ class Verification:
         self.failures = []
         self.stats = {}
         self.sources = {}
+        self.implementation_lines = {}
         self._trees = {}
         self._provenance_loaded = False
 
@@ -130,7 +132,7 @@ class Verification:
         if (self.root / "tools/verify_publication.py").exists():
             self.fail("layout", "tools/verify_publication.py", "Full archive verification belongs to design")
         required = ("README.md", "PUBLICATION_NOTES.md", "docs/architecture.md", "docs/contracts.md",
-                    "docs/development.md", "docs/validation.md", REGISTRY, MIGRATION,
+                    "docs/development.md", "docs/validation.md", REGISTRY, MIGRATION, IMPLEMENTATION,
                     "reef/capabilities/__init__.py", "reef/capabilities/contracts.py",
                     "reef/members/__init__.py", "reef/memories/__init__.py", "reef/memories/contracts.py",
                     "reef/brains/__init__.py", "reef/brains/contracts.py",
@@ -168,6 +170,37 @@ class Verification:
             self.fail("provenance", REGISTRY, str(error))
             return
         self._provenance_loaded = True
+        self.stats["verified_source_blobs"] = self._verify_sources(entries)
+        try:
+            migration = json_object(self.file(MIGRATION).read_bytes())
+            if migration["format"] != "reef-structure-migration-v1" or migration["baseline_commit"] != baseline:
+                raise ValueError("Migration and source register disagree on the baseline")
+            targets = set()
+            for row in migration["files"]:
+                old, new = row["source"], row["target"]
+                safe_relative(old)
+                self.file(new)
+                if new in targets:
+                    raise ValueError("Duplicate migration destination: " + new)
+                targets.add(new)
+                source = self.sources.get((baseline, old))
+                if source is None or source.get("current_path") != new:
+                    raise ValueError("Migration source/destination lacks verified provenance: " + old)
+            self.stats["migration_targets"] = len(targets)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.fail("migration", MIGRATION, str(error))
+
+        try:
+            register = json_object(self.file(IMPLEMENTATION).read_bytes())
+            entries = register["sources"]
+            if (register["format"] != "reef-implementation-sources-v1"
+                    or register["repository"] != SOURCE_REPOSITORY or not isinstance(entries, list) or not entries):
+                raise ValueError("Invalid implementation source registry")
+            self.stats["verified_implementation_blobs"] = self._verify_sources(entries, implementation=True)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.fail("provenance", IMPLEMENTATION, str(error))
+
+    def _verify_sources(self, entries, *, implementation=False):
         verified = 0
         for record in entries:
             path = record.get("source_path", "<missing>") if isinstance(record, dict) else "<invalid>"
@@ -188,31 +221,17 @@ class Verification:
                 computed_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
                 if computed_blob != blob or len(raw) != record["bytes"] or hashlib.sha256(raw).hexdigest() != record["sha256"]:
                     raise ValueError("Source bytes differ from the recorded Git blob, length or SHA-256")
+                if implementation:
+                    if "current_path" in record:
+                        raise ValueError("An implementation citation cannot register a migration")
+                    self.implementation_lines[key] = len(raw.splitlines())
                 if "current_path" in record:
                     self.file(record["current_path"])
                 self.sources[key] = record
                 verified += 1
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 self.fail("provenance", path, str(error))
-        self.stats["verified_source_blobs"] = verified
-        try:
-            migration = json_object(self.file(MIGRATION).read_bytes())
-            if migration["format"] != "reef-structure-migration-v1" or migration["baseline_commit"] != baseline:
-                raise ValueError("Migration and source register disagree on the baseline")
-            targets = set()
-            for row in migration["files"]:
-                old, new = row["source"], row["target"]
-                safe_relative(old)
-                self.file(new)
-                if new in targets:
-                    raise ValueError("Duplicate migration destination: " + new)
-                targets.add(new)
-                source = self.sources.get((baseline, old))
-                if source is None or source.get("current_path") != new:
-                    raise ValueError("Migration source/destination lacks verified provenance: " + old)
-            self.stats["migration_targets"] = len(targets)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            self.fail("migration", MIGRATION, str(error))
+        return verified
 
     def source_layout(self):
         """Inventory the recorded source-layout marker in a child process.
@@ -265,6 +284,11 @@ class Verification:
                                       "Use a pinned commit, not a moving blob reference: " + target, line)
                         elif self._provenance_loaded and (commit, path) not in self.sources:
                             self.fail("source-link", relative, "Link lacks verified pinned provenance: " + target, line)
+                        elif parsed.fragment and (commit, path) in self.implementation_lines:
+                            span = re.fullmatch(r"L([1-9][0-9]{0,9})(?:-L([1-9][0-9]{0,9}))?", parsed.fragment)
+                            if not span or not (int(span[1]) <= int(span[2] or span[1])
+                                                <= self.implementation_lines[commit, path]):
+                                self.fail("source-link", relative, "Invalid pinned line range: " + target, line)
                         continue
                     if target.startswith(SOURCE_REPOSITORY + "/tree/"):
                         self.fail("source-link", relative, "Use a pinned file source link, not a moving tree reference", line)

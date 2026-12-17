@@ -17,7 +17,7 @@ from uuid import uuid4
 from reef.capabilities.contracts import Outcome, json_copy
 from reef._foundation import allocated_storage, canonical, digest, safe_directory
 from .capability import MembersAdapter
-from .runtime import LEGACY_MANAGED_SECONDS, LocalRuntime, _canonical, retention_deadline
+from .runtime import LEGACY_MANAGED_SECONDS, LocalRuntime, _canonical, _sync_directory, retention_deadline
 
 
 FORMAT = "reef-members-v1"
@@ -471,6 +471,22 @@ class MemberRegistry:
             return Outcome("rejected", reason="not_authorized")
         return self._original(context, operation_id)
 
+    def inspect_identity_change(self, context, operation_id, action, member_id):
+        """Prove a committed rename or retirement without applying the command again."""
+        if action not in {"rename", "remove"} or not self._allowed(context, "lookup", {}, operation_id):
+            return Outcome("rejected", reason="not_authorized")
+        with self._connect() as database:
+            original = self._operation(database, self._key(context, operation_id))
+            if original is None or original["phase"] != "completed":
+                return Outcome("unknown", reason="operation_not_found")
+            if original["action"] != action or original["member_id"] != member_id:
+                return Outcome("rejected", reason="operation_conflict")
+            row = self._member(database, member_id)
+            if not self._visible(context, row) or context.principal != row["creator"]:
+                return Outcome("rejected", reason="not_authorized")
+            return Outcome("known", {"member": self._view(database, row),
+                                     "arguments_hash": original["arguments_hash"]})
+
     def inspect_creation(self, context, operation_id, arguments):
         """Verify the exact original creation without preparing or committing it."""
         refusal = self.creation_refusal(arguments, operation_id)
@@ -774,7 +790,6 @@ class MemberRegistry:
 
     def purge_member_private_state(self, context, member_id):
         """Remove a departed human's member private directory while keeping its minimal B17 tombstone."""
-        import os
         import shutil
         if type(member_id) is not str or re.fullmatch(r"[0-9a-f]{32}", member_id) is None:
             raise ValueError("A stable member identifier is required")
@@ -786,16 +801,22 @@ class MemberRegistry:
             row = self._member(database, member_id)
             if row is not None and row["identity_state"] != "removed":
                 database.execute("UPDATE members SET identity_state='removed' WHERE member_id=?", (member_id,))
-        private_root = self.root / "private"
+        private_root = safe_directory(self.root / "private")
         target = private_root / member_id
-        private_purged = False
-        if os.path.lexists(target):
-            if target.is_symlink():
-                raise PermissionError("Private member directory cannot be a symlink")
-            if target.resolve().parent != private_root.resolve():
-                raise PermissionError("Private member directory escapes registry")
-            shutil.rmtree(target)
+        try:
+            target.lstat()
+        except FileNotFoundError:
+            private_purged = False
+        else:
+            shutil.rmtree(safe_directory(target))
             private_purged = True
+        _sync_directory(private_root)
+        try:
+            target.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return Outcome("unknown", reason="private_purge_unconfirmed")
         return Outcome("known", {
             "member_id": member_id,
             "identity_state": "removed" if row is not None else "absent",

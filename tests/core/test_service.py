@@ -248,3 +248,8 @@ class CoreServiceTests(unittest.TestCase):
             recovered = service.request("lookup", operation_id=op)
             self.assertEqual(recovered["result"]["state"], "settled")
             self.assertEqual(len(self.model_requests), 1)
+        for path in self.root.rglob("*"):
+            if path.is_file() and path.name.endswith((".sqlite", ".sqlite-wal", ".sqlite-journal")):
+                data = path.read_bytes()
+                for private in (b"private request", b"private response"):
+                    self.assertFalse(private in data, (path.name, private))

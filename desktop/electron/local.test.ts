@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { localSetup, runSetup } from "./local";
+import { hasLocalBundle, localSetup, runSetup } from "./local";
 import { ProfileStore } from "./profiles";
 import { LOCAL_REEF_ID } from "./shared";
 
@@ -23,6 +23,32 @@ afterEach(() => {
 });
 
 describe("Desktop local setup", () => {
+  it.runIf(localHost)("offers creation only with the checkout or installed guest and helper", () => {
+    const root = temporaryHome();
+    const prepare = (folder: string) => {
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, "manifest.json"), JSON.stringify({
+        version: 1, disk_mb: 20480, archive_sha256: "a".repeat(64), image_sha256: "b".repeat(64),
+      }), { mode: 0o644 });
+      fs.writeFileSync(path.join(folder, "trixie-amd64.tar.gz"), "fixture", { mode: 0o644 });
+    };
+    fs.mkdirSync(path.join(root, "desktop"));
+    fs.writeFileSync(path.join(root, "desktop/package.json"), "{}");
+    fs.mkdirSync(path.join(root, "tools"));
+    fs.writeFileSync(path.join(root, "tools/reef_local_setup.py"), "helper");
+    expect(hasLocalBundle(root, false)).toBe(false);
+    prepare(path.join(root, "desktop/build/guest"));
+    expect(hasLocalBundle(root, false)).toBe(true);
+    expect(hasLocalBundle(root, true)).toBe(false);
+    prepare(path.join(root, "guest"));
+    expect(hasLocalBundle(root, true)).toBe(true);
+    fs.writeFileSync(path.join(root, "guest/manifest.json"), "{}");
+    expect(hasLocalBundle(root, true)).toBe(false);
+    expect(hasLocalBundle(root, false)).toBe(false);
+    fs.unlinkSync(path.join(root, "tools/reef_local_setup.py"));
+    expect(hasLocalBundle(root, true)).toBe(false);
+  });
+
   it.runIf(localHost)("uses only the installed helper, preserves unrelated profiles and never recreates a saved profile", async () => {
     const root = temporaryHome();
     const store = new ProfileStore(root);

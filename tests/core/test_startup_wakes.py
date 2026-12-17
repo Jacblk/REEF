@@ -73,6 +73,30 @@ class StartupWakeTests(unittest.TestCase):
                              "settled")
         self.assertEqual(len(self.model_requests), 3)
 
+    def test_combined_startup_honors_timer_requirement(self):
+        self.check_combined_requirement("timer")
+
+    def test_combined_timer_honors_startup_requirement(self):
+        self.check_combined_requirement("startup")
+
+    def check_combined_requirement(self, source):
+        member = self.member(source)
+        session = self.core.workspace(member, discover=False)
+        selected = session.execute("memories", {"version": 1, "action": "commit",
+            "arguments": {"expected_head": 0, "selection": [
+                {"mode": "current", "requirement": "optional", "require_on": [source]}]},
+            "operation_id": uuid4().hex})
+        self.assertEqual(selected["status"], "known", selected)
+        self.configure(member, wake_at_ns=time.time_ns())
+        with CoreService(self.core) as service:
+            chosen = service.poll_autonomy()["result"]
+            self.assertEqual(chosen["member_id"], member)
+            wake = self.wait_for(lambda: self.read(member)["startup_wake"],
+                                 lambda result: result["state"] not in {"accepted", "pending"})
+            self.assertEqual(wake["operation_id"], chosen["operation_id"])
+            self.assertEqual(wake["reason"], "required_memory_unavailable", wake)
+            service.poll_startup_wakes()
+        self.assertFalse(self.model_requests)
     def test_due_timer_offline_retains_original_id_while_member_chooses_rest(self):
         member = self.member()
         self.driver.runtimes[self.driver.launches[0].start_id] = {"state": "stopped"}

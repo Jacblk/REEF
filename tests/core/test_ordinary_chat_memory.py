@@ -43,6 +43,68 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
                 "body": "I selected the practice of checking an example before generalizing.",
                 "source": message["source_ref"]}, "adopt": True, "initial": "required"}, uuid4().hex)
 
+    def test_optional_memory_yields_to_final_tools_and_keeps_member_cue(self):
+        self.core.configure_request("reef-core", max_request_bytes=6400)
+        for initial in ("optional", "required"):
+            member = self.member(initial, start=False)
+            session = self.core.workspace(member, discover=False)
+            saved = self.memory(session, "commit", {"expected_head": 0, "record": {
+                "record_id": uuid4().hex, "kind": "judgment", "body": "A" * 3500,
+                "influence": {"cue": "A brief reminder."}}, "adopt": True, "initial": initial}, uuid4().hex)
+            self.assertEqual(saved["status"], "known", saved)
+            self.steps.append(self.final("Done."))
+            response = self.core.brain(member, "run", operation_id=uuid4().hex,
+                                       objective="An apple", wait_seconds=10)
+            if initial == "optional":
+                self.assertEqual(response["result"]["operation_state"], "completed", response)
+                items = str(self.model_requests[0]["input_items"])
+                self.assertIn("A brief reminder.", items)
+                self.assertNotIn("A" * 3500, items)
+            else:
+                self.assertEqual(response["result"]["brain"]["reason"], "required_memory_overflow")
+            self.assertEqual(len(self.model_requests), 1)
+
+    def test_member_can_pin_an_exact_cue_without_waiving_required_full_entries(self):
+        self.core.configure_request("reef-core", max_request_bytes=6400)
+        member = self.member(start=False)
+        session = self.core.workspace(member, discover=False)
+        saved = self.memory(session, "commit", {"expected_head": 0, "record": {
+            "record_id": uuid4().hex, "kind": "judgment", "body": "A" * 3500,
+            "influence": {"cue": "Chosen short version 747."}}, "adopt": True}, uuid4().hex)
+        reference = saved["result"]["record"]
+        pin = {"mode": "exact", "requirement": "required", "presentation": "cue", **reference}
+        selected = self.memory(session, "commit", {"expected_head": 1, "selection": [pin]}, uuid4().hex)
+        self.assertEqual(selected["status"], "known", selected)
+        self.steps.append(self.final("Use the chosen reminder."))
+        result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Think.")
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        items = str(self.model_requests[-1]["input_items"])
+        self.assertIn("Chosen short version 747.", items)
+        self.assertNotIn("A" * 3500, items)
+        session = self.core.workspace(member, discover=False)
+        self.assertEqual(self.memory(session, "read", reference)["result"]["record"]["body"], "A" * 3500)
+        denied = self.memory(session, "commit", {"expected_head": 2, "withdraw": [reference]}, uuid4().hex)
+        self.assertEqual(denied["status"], "known", denied)
+        result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Continue.")
+        self.assertEqual(result["result"]["brain"]["reason"], "required_memory_unavailable")
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_optional_topic_memory_yields_to_compaction_capacity(self):
+        from reef.brains import ContextCompactionPolicy
+
+        self.core.configure_compaction(policy=ContextCompactionPolicy(context_window_tokens=1900))
+        member = self.member(start=False)
+        saved = self.memory(self.core.workspace(member, discover=False), "commit", {"expected_head": 0,
+            "record": {"record_id": uuid4().hex, "kind": "judgment", "body": "A" * 3500,
+                       "topics": ["apple"]}, "adopt": True}, uuid4().hex)
+        self.assertEqual(saved["status"], "known", saved)
+        self.steps.append(self.final("Done."))
+        response = self.core.brain(member, "run", operation_id=uuid4().hex,
+                                   objective="An apple", wait_seconds=10)
+        self.assertEqual(response["result"]["operation_state"], "completed", response)
+        self.assertEqual(len(self.model_requests), 1)
+        self.assertNotIn("A" * 3500, str(self.model_requests[0]["input_items"]))
+
     def test_member_can_keep_a_personal_experience_before_chat_or_guest_start(self):
         member = self.member(start=False)
         session = self.core.workspace(member, discover=False)
@@ -62,7 +124,7 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
                              {"reference": result["result"]["record"]})
         self.assertEqual(review["result"]["dependencies"]["turn_count"], 1)
 
-    def test_first_chat_with_another_member_preserves_only_independent_work(self):
+    def test_new_activity_sees_neither_finished_private_work_nor_another_members_chat(self):
         member, other = self.member(start=False), self.member("Moss", start=False)
         self.steps.append(self.final("Independent working note 847."))
         turn = self.core.brain(member, "run", operation_id=uuid4().hex,
@@ -76,7 +138,7 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
             objective="Continue your work.", wait_seconds=10)
         self.assertEqual(next_turn["result"]["operation_state"], "completed", next_turn)
         context = str(self.model_requests[-1]["input_items"])
-        self.assertIn("Independent working note 847.", context)
+        self.assertNotIn("Independent working note 847.", context)
         self.assertNotIn(other_message["body"], context)
 
         self.steps.append(self.final("Independent activity after my own chat."))
@@ -194,6 +256,66 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
             "record_id": uuid4().hex, "kind": "experience", "body": "No room."}}, uuid4().hex)
         self.assertEqual(failed["status"], "rejected", failed)
         self.assertEqual(self.memory(session, "catalog", {})["result"]["head"], 1)
+
+    def test_conditional_requirement_applies_to_private_wake_but_allows_manual_work(self):
+        member = self.member(start=False)
+        session = self.core.workspace(member, discover=False)
+        selector = {"mode": "current", "requirement": "optional", "require_on": ["private"]}
+        for invalid in ([], ["typo"], ["private", "private"], "manual", [{}]):
+            change = {"expected_head": 0, "selection": [{**selector, "require_on": invalid}]}
+            self.assertEqual(self.memory(session, "commit", change, uuid4().hex)["status"], "rejected")
+        request = {"expected_head": 0, "selection": [selector]}
+        self.assertEqual(self.memory(self.core.memory_maintenance(member),
+                                    "commit", request, uuid4().hex)["status"], "rejected")
+        selected = self.memory(session, "commit", request, uuid4().hex)
+        self.assertEqual(selected["status"], "known", selected)
+        self.core = self.reopen()
+        self.steps.append(self.final("Take a break."))
+        result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Private message received.")
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        with CoreService(self.core) as service:
+            chat = service.request("conversation_open", member_id=member,
+                                   operation_id=uuid4().hex)["result"]["conversation_id"]
+            sent = service.request("conversation_send", conversation_id=chat, body="Manual task.",
+                                   operation_id=uuid4().hex)
+            self.assertEqual(sent["status"], "known", sent)
+        self.assertEqual(len(self.model_requests), 1)
+        brain = self.core.brain(member, "read")["result"]["brain"]
+        self.assertEqual(brain["reason"], "required_memory_unavailable", brain)
+
+    def test_private_and_group_recall_use_the_directed_message_topic(self):
+        for group in (False, True):
+            with self.subTest(group=group):
+                member = self.member(start=False)
+                session = self.core.workspace(member, discover=False)
+                for head, topic in enumerate(("piano", "conversation")):
+                    reply = self.memory(session, "commit", {"expected_head": head, "record": {
+                        "record_id": uuid4().hex, "kind": "experience", "body": "Note about " + topic,
+                        "topics": [topic]}}, uuid4().hex)
+                    self.assertEqual(reply["status"], "known")
+                self.steps.append(self.final("Read the question."))
+                with CoreService(self.core) as service:
+                    args = {}
+                    if group:
+                        created = service.request("group_create", title="Music", operation_id=uuid4().hex)["result"]
+                        chat = created["conversation_id"]
+                        invite = service.request("group_manage", conversation_id=chat, command="invite",
+                                                 member_id=member, operation_id=uuid4().hex)["result"]
+                        answer = session.execute("conversations", {"version": 1, "action": "invitation_respond",
+                            "arguments": {"invitation_id": invite["invitation_id"], "decision": "accept"},
+                            "operation_id": uuid4().hex})
+                        self.assertEqual(answer["status"], "known")
+                        args.update(membership_id=created["membership_id"], mentions=[member])
+                    else:
+                        chat = service.request("conversation_open", member_id=member,
+                                               operation_id=uuid4().hex)["result"]["conversation_id"]
+                    saved = service.request("conversation_send", conversation_id=chat,
+                        body="Practice piano.", operation_id=uuid4().hex, **args)
+                    self.assertEqual(saved["status"], "known")
+                inputs = str(self.model_requests[-1]["input_items"])
+                self.assertIn("Practice piano.", inputs)
+                self.assertIn("Note about piano", inputs)
+                self.assertNotIn("Note about conversation", inputs)
 
     def test_association_uses_distinct_events_and_honors_sealing(self):
         member = self.member(start=False)

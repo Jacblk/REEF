@@ -25,7 +25,7 @@ python -m reef.core --root "$CORE_ROOT" habitat-capacity
 | Field | How to use it |
 | --- | --- |
 | `enrollment` | Compare `occupied_members` (including registrations in preparation) with `max_members`. A null limit leaves enrollment open subject to authority and resource checks. `historical_members` counts exited identities. |
-| `habitats` | Check pending installations and retained volumes. `reserved_disk_bytes` includes the full logical boot disk, saved slot and attached volumes, even when sparse or retired. |
+| `habitats` | Compare logical sizes including both boot disk and saved slot. `reserved_disk_bytes` includes active or preparing, retained and unverified volumes. `historical_disk_bytes` also includes verified purges. See `active_disk_bytes`, `retained_disk_bytes`, `unverified_disk_bytes` and `purged_disk_bytes` for the split. |
 | `storage` | Check allocated filesystem blocks under this registry and Habitat root. The figures include retained files. Unknown measurements are null. They exclude other stores, backups and future copy space. |
 | `ports` | Check `reason`, `available_blocks` and `next_block`. The count describes whole ranges inside 1,024–49,151. `next_block` is the highest range a new claim would take. A descriptor shortage can prevent use of even a free range. A null count means the inventory could not be verified. |
 
@@ -34,6 +34,13 @@ Check current CPU, RAM, Laya and worker supply separately in
 place, promises future host capacity or authorizes a guest launch.
 
 ### Snapshot staging space
+
+A new installation claims room for the working disk and initial snapshot
+before it claims ports. A resume checks the remaining copies only. When
+private staging runs out of space after reservation, the request reports
+`waiting_for_space`. Preserve its port assignment. Restore headroom, then
+use `resume-allocation` with that same ID. A missing or altered published
+file still requires investigation.
 
 Saving or restoring a guest disk can need one more full logical disk
 on the destination filesystem. A 20 GiB working disk and an existing
@@ -134,6 +141,22 @@ For a separately managed host without a desktop catalog, follow these steps.
    Resolve the storage or namespace issue before retrying. Never rebuild
    the shared inventory from just one profile.
 
+A version 0.2.1 assignment can span 1,024 ports. The current catalog
+records the width with the owner and preserves all eight smaller blocks.
+It checks the old checksum before upgrading both journals in one
+transaction. Keep older writers stopped after migration. For a rollback,
+restore a consistent pair of journals offline after fencing all writers.
+An older range uses 2,048 forwarding rules and needs 2,176 descriptors
+plus attached disks. An ordinary move preserves the width and alignment.
+
+Until an older profile opens, the catalog protects the widest possible
+range for each unsized entry. A matching original allocation or move
+receipt establishes the actual width. A 128-port assignment can start
+on a 1,024-port boundary. Alignment alone cannot justify forwarding more
+ports. If the original width remains unverified, launch stays blocked.
+An explicit offline move to a fresh block establishes the current default
+width for such an assignment. Aggregate counts are in 128-port units.
+
 A new guest needs **128 consecutive port numbers** inside 1,024–49,151,
 starting on a multiple of 128 from 1,024 through 49,024. The highest block
 is 49,024–49,151. The next aligned block, 49,152–49,279, is not a new claim.
@@ -225,9 +248,12 @@ Each returns member and operation ID pairs. The manager exposes
 `reconcile_start(context, member_id, operation_id)` for explicit reconciliation
 under current authority. It never launches a guest.
 
-On restart, CoreService also reconciles an interrupted service `start`
-when its original request digest matches. A confirmed instance or a
-durable no-dispatch receipt closes that service request. Missing identity,
+On restart, CoreService matches the original member, action, request
+and operation ID to recover committed installations, hardware changes,
+snapshots, restores, stops and starts. Delegated changes reuse the chosen
+subcommand without asking for new advice. A confirmed running instance,
+a verified exit of the pinned process, or a durable no-dispatch receipt
+closes the corresponding start request. Missing identity,
 an inconsistent request or an ambiguous launch keeps the original request
 unresolved. Inspect that ID before attempting further work.
 

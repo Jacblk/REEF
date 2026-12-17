@@ -41,7 +41,7 @@ def main():
     os.umask(0o077)
     reef = LocalReef(location=locations[sys.argv[1]])
     try:
-        reef.connect(create=sys.argv[1] == "--create", progress=report)
+        reef.connect(create=sys.argv[1] == "--create", progress=report, include_snapshot=False)
     except LocalReefError as error:
         report(error.reason)
         return 1

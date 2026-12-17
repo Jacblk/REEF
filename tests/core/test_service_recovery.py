@@ -225,6 +225,32 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             time.sleep(.01)
         self.fail("Receipt did not reach " + state + ": " + str(result))
 
+    def test_direct_refusal_diagnostic_survives_service_reopen_only_on_original_receipt(self):
+        from reef.brains import OpenAIResponsesModel
+
+        init = OpenAIResponsesModel.__init__
+        def refusal(*args, response_info, **options):
+            response_info.update(request_id="req_42", details="private diagnostic")
+            return 429, b'{"error":{"code":"insufficient_quota","message":"private diagnostic"}}'
+
+        def offline(adapter, *args, **options):
+            init(adapter, *args, transport=refusal, **options)
+
+        self.core.register_api_key("direct", "OpenAI", model="fixture")
+        self.core.set_api_key("direct", "fixture-key")
+        self.core.set_default_connection("direct")
+        member = self.member(bind_account=False)
+        original = uuid4().hex
+        with patch.object(OpenAIResponsesModel, "__init__", offline), CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=original, objective="Offline")
+            outcome = self.wait_receipt(service, original, "settled")["outcome"]
+            self.assertEqual(outcome["reason"], "model_quota_exhausted", outcome)
+            self.assertEqual(outcome["provider_observation"], {"code": "model_quota_exhausted",
+                "phase": "http_admission", "http_status": 429, "request_id": "req_42"})
+            self.assertNotIn("private diagnostic", str(outcome))
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("lookup", operation_id=original)["result"]["outcome"], outcome)
+
     def test_invalid_requests_have_no_receipt_or_model_effect(self):
         member_id, operation_id = self.member(start=False), uuid4().hex
         arguments = {"member_id": member_id, "operation_id": operation_id,

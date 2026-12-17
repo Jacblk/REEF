@@ -14,7 +14,7 @@ type Check = "account_status" | "subscription_check";
 
 export function AccountActions({ account }: { account: AccountRegistration }) {
   const { t, lang, client, connection, snapshot, request, refreshSnapshot, copyText, pushToast,
-    uncertainOps, clearUncertainOp, trackRequest } = useApp();
+    uncertainOps, clearUncertainOp, requestCheck, trackRequest } = useApp();
   const zh = lang === "zh";
   const id = account.account_id;
   const pages = deviceLoginPages(account.provider);
@@ -31,6 +31,7 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
     return operation ? { id: operation, state: "starting" } : null;
   });
   const job = uncertainOps.find((op) => op.kind === "account" && op.profileId === connection.profileId && op.targetId === id);
+  const cancelling = job?.action === "login_cancel";
   const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -168,18 +169,22 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
           setMessage(translateReason(start.reason, lang));
         } else setAttempt({ id: operation_id, state: start.status === "unknown" ? "unknown" : "starting" });
       } else if (action === "login_cancel" || action === "preview_login_approve") {
-        if (!attempt) return;
+        if (!attempt || cancelling) return;
         setAttempt(null);
+        const args = { operation_id, target_operation_id: attempt.id };
         const result = action === "login_cancel"
-          ? await request(action, { operation_id, target_operation_id: attempt.id }, "priority")
+          ? await trackRequest({ kind: "account", action, profileId: connection.profileId, targetId: id,
+              recoveryTarget: attempt.id }, args, () => request(action, args, "priority"))
           : await request(action, { operation_id: attempt.id });
-        if (action === "login_cancel" && result.status === "known" && result.result?.operation_id === attempt.id &&
-            result.result.account_id === account_id && result.result.cancel_operation_id === operation_id &&
-            result.result.state === "cancelled") {
+        if (action === "login_cancel" && result.status === "known" && result.result?.state === "cancelled") {
           setAttempt({ id: attempt.id, state: "cancelled" });
           clearUncertainOp(attempt.id);
           void refreshSnapshot();
-        } else setAttempt({ id: attempt.id, state: result.status === "known" ? "starting" : "unknown" });
+        } else {
+          if (result.status === "rejected") setMessage(translateReason(result.reason, lang) || unknown);
+          // Even after a lost cancellation reply, the original sign-in has its own status.
+          setAttempt({ id: attempt.id, state: "starting" });
+        }
       } else if (action === "account_status" || action === "subscription_check") {
         if (attempt?.state !== "unknown") setAttempt(null);
         const reply = await request(action, { account_id });
@@ -192,10 +197,11 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
           } else setMessage(state === "ready" ? (zh ? "会话可用" : "Session ready") :
             state === "auth_required" ? (zh ? "需要重新登录" : "Sign in again") : unknown);
         } else {
-          setMessage(reply.result?.eligible === true ? (zh ? "订阅检查通过" : "Subscription eligible") :
-            (zh ? "当前没有可用的订阅凭据或额度证明。" : "No current subscription allowance confirmed."));
-          void refreshSnapshot();
+          setMessage(reply.result?.account_id === account_id && reply.result.eligible === true
+            ? (zh ? "已确认当前访问权限" : "Current access verified") :
+            (zh ? "无法确认当前访问权限。" : "Current access could not be verified."));
         }
+        if (action === "subscription_check") void refreshSnapshot();
       } else {
         setAttempt(null);
         const reply = await trackRequest({ kind: "account", maintenance: action, profileId: connection.profileId, targetId: id },
@@ -257,15 +263,15 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
         <div className="rounded-xl bg-[var(--accent-soft)] p-3 space-y-2 text-xs">
           <div className="flex items-center justify-between gap-2">
             <strong role="status">{attempt.state === "succeeded" ? (zh ? "已完成登录" : "Sign-in complete") : translateState(attempt.state, lang)}</strong>
-            {pending && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform("login_cancel")}>{t.settings.cancelSignIn}</Button>}
+            {pending && !cancelling && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform("login_cancel")}>{t.settings.cancelSignIn}</Button>}
           </div>
-          {attempt.deviceCode && <div className="space-y-1">
+          {!cancelling && attempt.deviceCode && <div className="space-y-1">
             <p>{connection.mode === "demo" ? (zh ? "预览示例码" : "Preview code") :
               (zh ? `仅在 ${attempt.url?.slice(8)} 输入或核对此码，请勿转发。` :
                 `Enter or confirm this code only on ${attempt.url?.slice(8)}. Keep it private.`)}</p>
             <code className="block text-lg font-semibold tracking-widest">{attempt.deviceCode}</code>
           </div>}
-          {attempt.url && <div className="flex gap-2 flex-wrap">
+          {!cancelling && attempt.url && <div className="flex gap-2 flex-wrap">
             {connection.mode === "demo"
               ? <Button size="sm" disabled={busy} onClick={() => void perform("preview_login_approve")}>{zh ? "模拟授权成功" : "Simulate approval"}</Button>
               : <Button size="sm" onClick={() => void open(attempt.url!)}>
@@ -283,7 +289,9 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
       )}
       {job && !busy && !checking && <div className="space-y-2">
         <p role="status" className="break-all text-xs">{unknown} {job.operationId}</p>
-        <Button size="sm" onClick={() => setChecking(true)}>{zh ? "核实原操作" : "Check original operation"}</Button>
+        {cancelling
+          ? <Button size="sm" onClick={() => requestCheck(job.operationId)}>{zh ? "核实取消结果" : "Check cancellation"}</Button>
+          : <Button size="sm" onClick={() => setChecking(true)}>{zh ? "核实原操作" : "Check original operation"}</Button>}
       </div>}
       {(checking || message) && <p role="status" className="break-words text-xs text-[var(--text-secondary)]">
         {checking ? (zh ? "等待 Core 确认…" : "Waiting for Core…") : message}

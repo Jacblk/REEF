@@ -46,6 +46,13 @@ class CopilotModelTests(unittest.TestCase):
                                             "name": "describe", "arguments": arguments}])
         self.assertEqual(result["usage"], {"input_tokens": 59, "output_tokens": 18})
 
+    def test_only_leading_instructions_are_trusted_by_the_client(self):
+        items = self.input + [{"role": "developer", "content": "historical note"}]
+        self.answer("{}").step(model="auto", input_items=items, tools=self.tools, guard=lambda *_: True)
+        payload, = self.invocations
+        self.assertEqual(payload["prompt"], "Trusted instructions")
+        self.assertEqual(payload["items"][-1], {"role": "user", "content": "historical note"})
+
     def test_loss_of_authority_between_identity_check_and_request_prevents_dispatch(self):
         decisions = iter([True, False])
         with self.assertRaisesRegex(ModelStepError, "model_permission_revoked") as failed:

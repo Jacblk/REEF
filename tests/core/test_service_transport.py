@@ -61,6 +61,202 @@ class CoreServiceTransportTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive(), "Service listener did not stop")
                 self.assertEqual(errors, [], "Service listener failed")
 
+    def test_received_replies_do_not_exhaust_the_next_control_connection(self):
+        from reef.core._impl import service as transport
+
+        # A client can consume a frame before sendall has resumed on the
+        # server thread. Keep all sixteen such replies in that window.
+        release = threading.Event()
+        send = transport._send
+        observed = []
+        pending = []
+
+        def linger(peer, payload):
+            send(peer, payload)
+            if "status" in payload:
+                observed.append(payload["request_id"])
+                if len(observed) <= 16:
+                    release.wait(10)
+
+        with self.serving() as client, patch.object(transport, "_send", linger):
+            try:
+                for _ in range(16):
+                    self.assertEqual(client.request("snapshot", health_only=True)["status"], "known")
+                # Use one raw request so that an early disconnect is
+                # distinguishable from a new worker waiting for its slot.
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                    peer.settimeout(3)
+                    peer.connect(str(self.root / "control.sock"))
+                    request = {"version": 1, "request_id": uuid4().hex, "action": "snapshot",
+                               "arguments": {"health_only": True}}
+                    peer.sendall((json.dumps(request) + "\n").encode("ascii"))
+                    pending = select.select([peer], [], [], .2)[0]
+                    release.set()
+                    reply = transport._receive(peer)
+                    self.assertEqual(reply["request_id"], request["request_id"])
+                    self.assertEqual(reply["status"], "known")
+            finally:
+                release.set()
+        self.assertEqual(pending, [])
+        self.assertEqual(len(observed), 17)
+
+    def test_only_a_returning_reply_can_queue_one_peer_for_its_own_uid(self):
+        from reef.core._impl.service import _ControlPeers
+
+        class SmallPool(_ControlPeers):
+            _PER_USER = _SHARED = 1
+
+        occupied, sending, owner_served = threading.Event(), threading.Event(), threading.Event()
+        finish, respond = threading.Event(), threading.Event()
+        visits = []
+
+        def serve(name, uid, limits, replying, deadline):
+            visits.append((name, uid))
+            if name == "shared":
+                occupied.set()
+                respond.wait(5)
+                replying.set()
+                sending.set()
+                finish.wait(5)
+            if name == "owner":
+                owner_served.set()
+
+        pool = SmallPool(1, serve, {})
+        try:
+            self.assertTrue(pool.accept("shared", 2))
+            self.assertTrue(occupied.wait(2))
+            self.assertFalse(pool.accept("still reading", 2))
+            self.assertFalse(pool.accept("other account", 3))
+            respond.set()
+            self.assertTrue(sending.wait(2))
+            self.assertFalse(pool.accept("different UID", 3))
+            self.assertTrue(pool.accept("next", 2))
+            self.assertFalse(pool.accept("overflow", 2))
+            self.assertTrue(pool.accept("owner", 1))
+            self.assertTrue(owner_served.wait(2))
+        finally:
+            respond.set()
+            finish.set()
+            pool.close()
+        self.assertEqual(visits, [("shared", 2), ("owner", 1), ("next", 2)])
+
+    def test_waiting_for_a_slot_does_not_restart_the_lookup_budget(self):
+        from reef.core._impl import service as transport
+
+        with CoreService(self.core) as service:
+            server, client = socket.socketpair()
+            with server, client:
+                request = {"version": 1, "request_id": uuid4().hex, "action": "lookup",
+                           "arguments": {"operation_id": uuid4().hex}}
+                transport._send(client, request)
+                deadline = time.monotonic() + 1
+                with patch.object(service, "_lookup", wraps=service._lookup) as lookup:
+                    service._serve_peer(server, os.geteuid(), {}, threading.Event(), deadline)
+                self.assertEqual(transport._receive(client)["reason"], "operation_not_found")
+                self.assertLessEqual(lookup.call_args.args[-1], deadline - transport._MIN_CLIENT_WAIT_SECONDS)
+
+            server, client = socket.socketpair()
+            with server, client:
+                with patch.object(service, "_resolve_peer_human") as identify:
+                    service._serve_peer(server, os.geteuid(), {}, threading.Event(), time.monotonic() - 1)
+                identify.assert_not_called()
+                self.assertEqual(client.recv(1), b"")
+
+    def test_default_client_receives_busy_before_its_own_wait_and_can_check_again(self):
+        from contextlib import closing
+
+        op = uuid4().hex
+        with self.serving() as client:
+            changed = client.request("retained_storage_configure", capacity_bytes=1000000,
+                                     alert_remaining_bytes=1000, operation_id=op)
+            self.assertEqual(changed["status"], "known", changed)
+            default = CoreServiceClient(self.root)
+            with closing(sqlite3.connect(self.core._resources.path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                reply = default.request("lookup", operation_id=op)
+                self.assertEqual((reply["status"], reply["reason"]), ("unknown", "status_read_busy"))
+            released = default.request("lookup", operation_id=op)
+            self.assertEqual(released["result"]["operation_id"], op)
+
+    def test_opportunistic_maintenance_defers_during_a_chat_write_and_resumes_afterward(self):
+        from contextlib import closing
+
+        member = self.member(start=False)
+        self.core.open_private(member, uuid4().hex)
+        with CoreService(self.core) as service:
+            with closing(sqlite3.connect(self.root / "conversations/messages.sqlite3")) as db:
+                db.execute("BEGIN IMMEDIATE")
+                for transcripts in (False, True):
+                    service._maintain_chat(transcripts=transcripts)
+                    self.assertEqual(service._retention["state"], "pending")
+                    self.assertEqual(service._retention["reason"], "retention_storage_busy")
+            service._maintain_chat(transcripts=True)
+            self.assertEqual(service._retention["state"], "available")
+            self.assertIn("expired_turns", service._retention)
+
+    def test_chat_maintenance_cannot_delay_receipts_on_the_control_socket(self):
+        from contextlib import closing
+
+        member, op = self.member(start=False), uuid4().hex
+        with CoreService(self.core) as service:
+            service.request("conversation_open", member_id=member, operation_id=uuid4().hex)
+            service.request("allocate", member_id=member, operation_id=op)
+            self.wait_receipt(service, op, "settled")
+            stop, entered = threading.Event(), threading.Event()
+            maintain = service._maintain_chat
+
+            def notify(**kwargs):
+                entered.set()
+                return maintain(**kwargs)
+
+            with closing(sqlite3.connect(self.root / "conversations/messages.sqlite3")) as db, \
+                    patch.object(service, "_maintain_chat", side_effect=notify):
+                db.execute("BEGIN IMMEDIATE")
+                worker = threading.Thread(target=service.serve_forever, kwargs={"stop_event": stop})
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(3))
+                    client = CoreServiceClient(self.root, timeout_seconds=1)
+                    status = client.request("lookup", operation_id=op)
+                    self.assertEqual(status["status"], "known", status)
+                    self.assertEqual(status["result"]["state"], "settled")
+                finally:
+                    db.rollback()
+                    stop.set()
+                    worker.join(5)
+                    self.assertFalse(worker.is_alive())
+
+    def test_local_readiness_and_member_snapshots_are_bounded_by_one_observation_budget(self):
+        from reef.core import LocalReef
+
+        member = self.member()
+        entered, release = threading.Event(), threading.Event()
+        observe = self.driver.observe
+
+        def slow(guest):
+            if "guest-observation" in threading.current_thread().name or threading.current_thread().name == "reef-snapshot":
+                entered.set()
+                release.wait(5)
+            return observe(guest)
+
+        with self.serving() as client, patch.object(self.driver, "observe", side_effect=slow):
+            try:
+                launcher = LocalReef()
+                launcher.root = self.root
+                with patch.object(launcher, "_start", side_effect=AssertionError("second owner")):
+                    ready = launcher._connect(lambda _: None)
+                    self.assertEqual(ready["result"]["service"]["state"], "ready")
+                    self.assertFalse(entered.is_set())
+                bounded = CoreServiceClient(self.root, timeout_seconds=2)
+                item = bounded.request("snapshot")["result"]["members"][0]
+                self.assertEqual(item["member_id"], member)
+                self.assertTrue(entered.is_set())
+                self.assertEqual(item["habitat_observation"], "pending")
+                self.assertEqual(item["habitat_state"], "unknown")
+            finally:
+                release.set()
+            self.assertEqual(client.request("snapshot")["result"]["members"][0]["habitat_state"], "running")
+
     def test_long_send_uses_bounded_frames_and_reassembles_only_the_authorized_original(self):
         from tools.reef_desktop import conversation_history_view
         body = "Long message \U0001f642\u6d4b\n" * 5000
