@@ -72,6 +72,8 @@ export const ChatView: React.FC = () => {
     uncertainOps,
     recordUncertainOp,
     clearUncertainOp,
+    requestCheck,
+    trackRequest,
   } = useApp();
 
   const [humanId, setHumanId] = useState("");
@@ -107,9 +109,11 @@ export const ChatView: React.FC = () => {
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [sending, setSending] = useState(false);
-  const uncertainSendOp = uncertainOps.find((op) =>
+  const uncertainSend = uncertainOps.find((op) =>
     op.profileId === connection.profileId && op.kind === "message" && op.targetId === selectedConversationId
-  )?.operationId;
+  );
+  const uncertainSendOp = uncertainSend?.operationId;
+  const sendPhase = uncertainSend?.phase;
   const activeId = useRef(selectedConversationId);
   const historyRevision = useRef(0);
   const listRevision = useRef(0);
@@ -371,7 +375,9 @@ export const ChatView: React.FC = () => {
     setSending(true);
     setSavedReceipt(null);
     try {
-      const reply = await request<SendReceipt>("conversation_send", args, "normal").catch(lostReply);
+      const reply = await trackRequest<SendReceipt>(
+        { kind: "message", profileId: connection.profileId, targetId: conversationId },
+        args, () => request<SendReceipt>("conversation_send", args, "normal"));
       const receipt = reply.result;
       if (reply.status === "rejected") {
         pushToast("warning", translateReason(reply.reason, lang));
@@ -379,6 +385,7 @@ export const ChatView: React.FC = () => {
           receipt.conversation_id !== conversationId || typeof receipt.saved !== "boolean") {
         recordUncertainOp({ operationId, kind: "message", targetId: conversationId, profileId: connection.profileId });
       } else {
+        clearUncertainOp(operationId);
         await showReceipt(receipt);
       }
     } finally {
@@ -400,6 +407,21 @@ export const ChatView: React.FC = () => {
     clearUncertainOp(uncertainSendOp);
     await showReceipt(receipt);
   };
+
+  const settledSend = uncertainOps.find((op) => op.phase === "settled" && op.kind === "message" &&
+    op.profileId === connection.profileId && op.targetId === selectedConversationId);
+  useEffect(() => {
+    if (!settledSend?.receipt?.result) return;
+    const receipt = settledSend.receipt.result;
+    const conversationId = receipt.conversation_id;
+    if (receipt.saved === true && typeof conversationId === "string") {
+      clearUncertainOp(settledSend.operationId);
+      void showReceipt({ operation_id: settledSend.operationId, conversation_id: conversationId, saved: true });
+    } else if (receipt.saved === false) {
+      clearUncertainOp(settledSend.operationId);
+      pushToast("warning", lang === "zh" ? "消息未保存。" : "Message was not saved.");
+    }
+  }, [settledSend, clearUncertainOp, lang, pushToast]);
 
   const handleOpenPrivate = async () => {
     if (!validContact(selectedPrivateMember)) return;
@@ -839,17 +861,20 @@ export const ChatView: React.FC = () => {
                 <div className="flex items-start gap-2">
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                   <div>
-                    <div className="font-semibold">{t.chat.uncertainReplyTitle}</div>
-                    <p className="mt-0.5 opacity-90">{t.chat.uncertainReplyBody}</p>
-                    <span className="mt-1 inline-block font-mono text-[10px] opacity-75">
-                      ID: {uncertainSendOp}
-                    </span>
+                    <div className="font-semibold">{sendPhase === "needs_decision" ? t.app.needsDecision : t.chat.uncertainReplyTitle}</div>
+                    <p className="mt-0.5 opacity-90">
+                      {!connection.connected ? t.app.offlineUnconfirmed : sendPhase === "needs_decision" ? t.app.needsDecisionHint : sendPhase === "submitting" ? t.app.submitting : t.chat.uncertainReplyBody}
+                    </p>
+                    <span className="mt-1 inline-block font-mono text-[10px] opacity-75">ID: {uncertainSendOp}</span>
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <Button size="sm" variant="primary" onClick={() => void handleCheckUncertainReceipt()}>
+                  <Button size="sm" variant="primary" onClick={() => { requestCheck(uncertainSendOp); void handleCheckUncertainReceipt(); }}>
                     {t.chat.checkReceipt}
                   </Button>
+                  {sendPhase === "needs_decision" && <Button size="sm" variant="ghost" onClick={() => clearUncertainOp(uncertainSendOp)}>
+                    {t.app.stopTracking}
+                  </Button>}
                 </div>
               </div>
             )}

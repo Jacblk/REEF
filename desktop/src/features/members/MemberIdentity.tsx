@@ -10,7 +10,7 @@ type Action = "member_rename" | "member_remove" | "member_create" | "account_bin
 
 export function MemberIdentity({ member }: { member?: MemberSummary }) {
   const { lang, snapshot, connection, request, refreshSnapshot, openMemberWorkspace,
-    uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+    uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
   const zh = lang === "zh";
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -33,7 +33,10 @@ export function MemberIdentity({ member }: { member?: MemberSummary }) {
     const operation = generateOperationId();
     setBusy(true);
     try {
-      const reply = await request(action, { ...values, operation_id: operation });
+      const payload = { ...values, operation_id: operation };
+      const reply = await trackRequest(
+        { kind: "identity", action, profileId: connection.profileId, targetId: subject },
+        payload, () => request(action, payload));
       setReport({ reply, operation });
       if (reply.status === "unknown") {
         recordUncertainOp({ kind: "identity", operationId: operation, action, profileId: connection.profileId, targetId: subject });

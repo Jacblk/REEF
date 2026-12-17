@@ -20,7 +20,7 @@ type RegistrationReceipt = {
 
 export function AuthorizationPanel({ initialProvider }: { initialProvider: string }) {
   const { t, lang, snapshot, connection, request, refreshSnapshot, openMemberWorkspace, setSettingsSection,
-    uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+    uncertainOps, clearUncertainOp, trackRequest } = useApp();
   const zh = lang === "zh";
   const presets = useProviderCatalog();
   const providers = presets?.filter((p) => p.auth_method === "oauth") ?? [];
@@ -61,11 +61,12 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
         if (lookup.status === "known" && row?.operation_id === operation_id &&
             row.action === "account_register" && row.state === "settled") reply = row.outcome;
       } else {
-        recordUncertainOp({ kind: "registration", operationId: operation_id,
-          profileId: connection.profileId, targetId: expected });
-        reply = await request<Registration>("account_register", {
+        const registration = {
           alias: alias.trim(), operation_id, ...(expected === "OpenAI" ? {} : { provider: expected }),
-        });
+        };
+        reply = await trackRequest<Registration>(
+          { kind: "registration", profileId: connection.profileId, targetId: expected },
+          registration, () => request<Registration>("account_register", registration));
       }
       const saved = reply?.result?.account;
       if (reply?.status === "rejected") {

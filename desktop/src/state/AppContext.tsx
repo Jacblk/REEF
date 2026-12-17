@@ -9,6 +9,7 @@ import type {
   RequestLane,
   ServiceReply,
 } from "../../electron/shared";
+import { connectionHostKey, lookupAction, type OperationReply } from "../../electron/operationLedger";
 import { usePendingOperations } from "./usePendingOperations";
 import { LOCAL_REEF_ID } from "../../electron/shared";
 import { getDemoBackend, getReefClient } from "../api/client";
@@ -34,6 +35,9 @@ export interface PendingOperation {
   assignment?: ConnectionAssignment;
   recoveryTarget?: string;
   targetId: string;
+  phase?: "submitting" | "accepted" | "running" | "unconfirmed" | "needs_decision" | "settled";
+  reason?: string | null;
+  receipt?: ServiceReply;
 }
 
 type ChatChange = "conversation_open" | "group_create" | "group_manage" | "invitation_respond";
@@ -75,8 +79,16 @@ interface AppContextValue {
   pushToast: (tone: ToastItem["tone"], message: string) => void;
   dismissToast: (id: string) => void;
   uncertainOps: PendingOperation[];
+  beginUncertainOp: (op: PendingOperation) => Promise<void>;
   recordUncertainOp: (op: PendingOperation) => void;
   clearUncertainOp: (operationId: string) => void;
+  requestCheck: (operationId: string) => void;
+  noteLookup: (operationId: string, reply: OperationReply) => void;
+  trackRequest: <T = Record<string, unknown>>(
+    meta: Omit<PendingOperation, "operationId">,
+    args: Record<string, unknown>,
+    send: () => Promise<ServiceReply<T>>,
+  ) => Promise<ServiceReply<T>>;
   copyText: (text: string) => Promise<void>;
   quickJumpOpen: boolean;
   setQuickJumpOpen: (open: boolean) => void;
@@ -110,7 +122,14 @@ export const AppProvider: React.FC<{
   const [snapshot, setSnapshot] = useState<SnapshotData | null>(null);
   const [loadingSnapshot, setLoadingSnapshot] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const { uncertainOps, identify, resetPending, recordUncertainOp, clearUncertainOp } = usePendingOperations(connection);
+  const hostKey = connectionHostKey(
+    store.profiles.find((profile) => profile.id === connection.profileId) ?? null,
+    connection.profileId ?? "",
+  );
+  const {
+    uncertainOps, identify, resetPending, beginUncertainOp, recordUncertainOp, clearUncertainOp,
+    requestCheck, dueOperations, noteLookup, checkGeneration,
+  } = usePendingOperations(connection, client, hostKey);
 
   const memberPageQueryRef = useRef<{ memberCursor?: string; memberItemId?: string }>({});
 
@@ -218,6 +237,61 @@ export const AppProvider: React.FC<{
     },
     [connection.connected, connection.mode, isCurrent, connection.sessionId, client]
   );
+
+  const trackRequest = useCallback(async <T = Record<string, unknown>>(
+    meta: Omit<PendingOperation, "operationId">,
+    args: Record<string, unknown>,
+    send: () => Promise<ServiceReply<T>>,
+  ): Promise<ServiceReply<T>> => {
+    const operationId = typeof args.operation_id === "string" ? args.operation_id : "";
+    await beginUncertainOp({ ...meta, operationId, profileId: connection.profileId });
+    let reply: ServiceReply<T>;
+    try {
+      reply = await send();
+    } catch {
+      reply = { status: "unknown", result: null, reason: "service_reply_unknown" };
+    }
+    noteLookup(operationId, {
+      status: reply.status,
+      reason: reply.reason,
+      result: reply.result && typeof reply.result === "object" ? reply.result as Record<string, unknown> : null,
+    });
+    return reply;
+  }, [beginUncertainOp, connection.profileId, noteLookup]);
+
+  useEffect(() => {
+    if (!connection.connected) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = (delay: number) => {
+      timer = setTimeout(() => void run(), delay);
+    };
+    const run = async () => {
+      const due = dueOperations().slice(0, 3);
+      if (!due.length) {
+        if (!cancelled) arm(1500);
+        return;
+      }
+      for (const op of due) {
+        if (cancelled) return;
+        const reply = await request(lookupAction(op.kind), { operation_id: op.operationId }, "priority");
+        if (cancelled) return;
+        noteLookup(op.operationId, reply);
+      }
+      if (!cancelled) arm(200);
+    };
+    arm(200);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [connection.connected, connection.sessionId, checkGeneration, dueOperations, noteLookup, request]);
+
+  useEffect(() => {
+    for (const op of uncertainOps) {
+      if (op.phase === "settled" && op.kind !== "message") clearUncertainOp(op.operationId);
+    }
+  }, [uncertainOps, clearUncertainOp]);
 
   const refreshSnapshot = useCallback(
     async (opts?: { memberCursor?: string; memberItemId?: string }) => {
@@ -358,13 +432,17 @@ export const AppProvider: React.FC<{
     changingChat.current.add(key);
     const operationId = generateOperationId();
     try {
-      const reply = await request<{ conversation_id?: string }>(action, { ...args, operation_id: operationId });
-      if (reply.status === "unknown") {
+      const payload = { ...args, operation_id: operationId };
+      const reply = await trackRequest<{ conversation_id?: string }>(
+        { kind: "group", action, profileId: connection.profileId, targetId },
+        payload, () => request(action, payload));
+      if (reply.status === "known") clearUncertainOp(operationId);
+      else if (reply.status === "unknown") {
         recordUncertainOp({ operationId, kind: "group", action, profileId: connection.profileId, targetId });
       }
       return reply;
     } finally { changingChat.current.delete(key); }
-  }, [request, connection.profileId, connection.sessionId, uncertainOps, recordUncertainOp]);
+  }, [trackRequest, request, connection.profileId, connection.sessionId, uncertainOps, recordUncertainOp, clearUncertainOp]);
 
   const openPrivateChat = useCallback(
     async (memberId: string) => {
@@ -421,8 +499,12 @@ export const AppProvider: React.FC<{
     pushToast,
     dismissToast,
     uncertainOps,
+    beginUncertainOp,
     recordUncertainOp,
     clearUncertainOp,
+    requestCheck,
+    noteLookup,
+    trackRequest,
     copyText,
     quickJumpOpen,
     setQuickJumpOpen,

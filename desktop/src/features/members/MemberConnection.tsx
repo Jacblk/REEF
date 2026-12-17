@@ -13,7 +13,7 @@ interface AssignmentResult {
 
 export function MemberConnection({ member }: { member: MemberSummary }) {
   const { t, lang, snapshot, request, connection, refreshSnapshot, pushToast, setSettingsSection,
-    setRoute, uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+    setRoute, uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
   const zh = lang === "zh";
   const [form, setForm] = useState<ConnectionAssignment | null>(null);
   const [busy, setBusy] = useState(false);
@@ -26,7 +26,7 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
   const binding = snapshot.account_bindings.find((b) => b.member_id === member_id);
   const bound = snapshot.accounts.find((a) => a.account_id === binding?.account_id);
   const pending = uncertainOps.find((op) => op.profileId === connection.profileId && op.kind === "assignment"
-    && op.targetId === member_id);
+    && op.targetId === member_id && op.phase !== "submitting");
   const operation = pending?.operationId ?? binding?.pending_operation_id;
   const original = pending ? pending.assignment : binding?.pending_assignment;
   const routes = snapshot.connections;
@@ -87,7 +87,10 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
       pushToast("warning", translateReason("service_reply_unknown", lang));
     };
     try {
-      const reply = await request<AssignmentResult>("connection_assign", { member_id, ...selection, operation_id: operationId });
+      const payload = { member_id, ...selection, operation_id: operationId };
+      const reply = await trackRequest<AssignmentResult>(
+        { kind: "assignment", profileId: connection.profileId, targetId: member_id, assignment: selection },
+        payload, () => request<AssignmentResult>("connection_assign", payload));
       const applied = reply.result?.binding;
       if (reply.status === "rejected") {
         const message = translateReason(reply.reason, lang);

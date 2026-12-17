@@ -15,7 +15,7 @@ type Departure = { phase: string; operation_id: string; member_tasks: { state: s
 
 export function HumansPanel({ current }: { current: Human }) {
   const { lang, request, copyText, pushToast, disconnect, connection,
-    uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+    uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
   const zh = lang === "zh";
   const admin = current.role === "admin";
   const { humans, refresh } = useHumanDirectory(true, current);
@@ -42,8 +42,9 @@ export function HumansPanel({ current }: { current: Human }) {
     if (busy) return;
     setBusy(true);
     try {
-      const reply = await request<{ human: Human; initial_password?: string; replayed?: boolean; departure?: Departure }>(
-        job.action, job.args);
+      const reply = await trackRequest<{ human: Human; initial_password?: string; replayed?: boolean; departure?: Departure }>(
+        { kind: "people", action: job.action, profileId: connection.profileId, targetId: current.human_id },
+        job.args, () => request(job.action, job.args));
       if (reply.status === "unknown") {
         recordUncertainOp({ action: job.action, kind: "people", profileId: connection.profileId,
           operationId: String(job.args.operation_id), targetId: current.human_id, retry: { args: job.args, lane: "normal" } });

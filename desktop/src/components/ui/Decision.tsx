@@ -21,7 +21,7 @@ function outcome(action: string, reply: ServiceReply) {
 // A known reply can describe a deferred decision. Only completed decisions
 // produce success notices. Keep unresolved requests in the current session.
 export function useDecision(memberId?: string) {
-  const { request, lang, refreshSnapshot, pushToast, uncertainOps, recordUncertainOp, clearUncertainOp, connection } = useApp();
+  const { request, lang, refreshSnapshot, pushToast, uncertainOps, recordUncertainOp, clearUncertainOp, connection, trackRequest, requestCheck } = useApp();
   const [last, setLast] = useState<Decision>();
   const inFlight = useRef(new Set<string>());
   const zh = lang === "zh";
@@ -37,7 +37,8 @@ export function useDecision(memberId?: string) {
     }
     inFlight.current.add(key);
     try {
-      const reply = await request(action, args, lane);
+      const reply = await trackRequest({ kind: "decision", action, targetId: target, profileId: connection.profileId },
+        args, () => request(action, args, lane));
       if (reply.status === "unknown") {
         recordUncertainOp({ kind: "decision", operationId: id, targetId: target, profileId: connection.profileId,
           action, retry: { args, lane } });
@@ -61,10 +62,13 @@ export function useDecision(memberId?: string) {
       <p className="break-all">{op.action} · {op.targetId}</p>
       <code className="block select-all break-all">{op.operationId}</code>
       <Button size="sm" onClick={async () => {
-        if (!op.action || !op.retry) return;
-        const checked = await send(op.action, op.retry.args, op.retry.lane);
-        if (checked.completed) await refreshSnapshot();
-        else pushToast("warning", translateReason(checked.reason, lang));
+        if (op.action && op.retry) {
+          const checked = await send(op.action, op.retry.args, op.retry.lane);
+          if (checked.completed) await refreshSnapshot();
+          else pushToast("warning", translateReason(checked.reason, lang));
+          return;
+        }
+        requestCheck(op.operationId);
       }}>{zh ? "核对原操作" : "Check original operation"}</Button>
     </div>)}
   </div>;

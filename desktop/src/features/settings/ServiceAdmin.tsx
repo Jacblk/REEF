@@ -12,7 +12,7 @@ type Change = { title: string; action: AdminAction; args: Record<string, unknown
 const positive = (v: string) => Number.isSafeInteger(+v) && +v > 0;
 
 function useReview(target: "resources" | "recovery") {
-  const { t, lang, request, refreshSnapshot, connection, uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+  const { t, lang, request, refreshSnapshot, connection, uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
   const [review, setReview] = useState<Change>();
   const original = uncertainOps.find(op => op.kind === "admin" && op.targetId === target);
   const pending = original?.retry && original.action
@@ -28,7 +28,8 @@ function useReview(target: "resources" | "recovery") {
     try {
       const lookup = pending && change.action === "recovery_export_metadata";
       const reply = lookup ? await request("recovery_lookup", { operation_id }, "priority")
-        : await request(change.action, { ...change.args, operation_id });
+        : await trackRequest({ kind: "admin", action: change.action, profileId: connection.profileId, targetId: target },
+          { ...change.args, operation_id }, () => request(change.action, { ...change.args, operation_id }));
       setResponse(reply); setReview(undefined);
       if (reply.status === "unknown" || (lookup && (reply.result?.operation_id !== operation_id ||
           ["unknown", "pending", "capturing"].includes(String(reply.result?.state))))) {

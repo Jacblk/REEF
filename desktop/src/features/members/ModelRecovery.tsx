@@ -23,7 +23,7 @@ const lostReply = () => ({ status: "unknown" as const, result: null, reason: "se
 
 export function ModelRecovery({ member }: { member: MemberSummary }) {
   const { t, lang, request, refreshSnapshot, snapshot, pushToast, connection,
-    uncertainOps, recordUncertainOp, clearUncertainOp } = useApp();
+    uncertainOps, recordUncertainOp, clearUncertainOp, trackRequest } = useApp();
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState(false);
   const original = member.active_operation_id;
@@ -74,7 +74,10 @@ export function ModelRecovery({ member }: { member: MemberSummary }) {
       const expected = pending ? pending.recoveryTarget : original;
       const reply = await (pending
         ? request("lookup", { operation_id: operationId }, "priority")
-        : request("model_recovery_fence", { ...target, operation_id: operationId, confirmation: review!.confirmation })
+        : trackRequest({ kind: "recovery", profileId: connection.profileId, targetId: member.member_id,
+            recoveryTarget: original ?? undefined },
+          { ...target, operation_id: operationId, confirmation: review!.confirmation },
+          () => request("model_recovery_fence", { ...target, operation_id: operationId, confirmation: review!.confirmation }))
       ).catch(lostReply);
       setReview(null);
       const receipt = reply.result;
