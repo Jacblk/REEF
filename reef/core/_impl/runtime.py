@@ -168,7 +168,7 @@ class Core:
     @classmethod
     def provision(cls, root, *, image, max_members=None, memory_mb=1024,
                   vcpus=1, disk_mb=20480, timeout_seconds=90, max_elapsed_seconds=None,
-                  max_model_steps=None, max_tool_calls=None, max_total_tokens=32768,
+                  max_model_steps=None, max_tool_calls=None,
                   principal=None, memory_profile=None):
         if memory_profile is not None and type(memory_profile) is not SyntheticMemoryProfile:
             raise ValueError("An explicit finite synthetic memory profile is required")
@@ -177,8 +177,7 @@ class Core:
         Context(principal, "core-provision", str(uuid4()))
         if max_members is not None and (type(max_members) is not int or max_members < 1):
             raise ValueError("Invalid core member limit")
-        for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16), (disk_mb, 32, 1048576),
-                (max_total_tokens, 1, 10000000)):
+        for value, low, high in ((memory_mb, 128, 16384), (vcpus, 1, 16), (disk_mb, 32, 1048576)):
             if type(value) is not int or not low <= value <= high:
                 raise ValueError("Invalid core resource budget")
         if max_tool_calls is not None:
@@ -199,8 +198,7 @@ class Core:
             "max_members": max_members, "memory_slots": min(8, max_members or 8),
             "memory_mb": memory_mb, "vcpus": vcpus, "disk_mb": disk_mb,
             "budgets": {"timeout_seconds": timeout_seconds, "max_elapsed_seconds": max_elapsed_seconds,
-                "max_model_steps": max_model_steps, "max_tool_calls": None,
-                "max_total_tokens": max_total_tokens}}
+                "max_model_steps": max_model_steps, "max_tool_calls": None}}
         MemberRegistry.provision(root / "members", max_members=max_members, max_active=max_members,
                                  capacity_bytes=None, max_retention_seconds=None, managed=True)
         member_profile = MemberRegistry(root / "members", authorize=lambda *args: False).config
@@ -3395,8 +3393,7 @@ class Core:
             "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None,
             "max_tool_calls": None}}
         if self.profile.get("synthetic_memory") is not None:
-            execution["execution_limits"]["max_total_tokens"] = self.profile["budgets"]["max_total_tokens"]
-            # This isolated profile has an explicit finite local ceiling even
+            # This isolated profile has an explicit finite local input ceiling even
             # without provider metadata. It does not certify a provider window.
             budget = InputBudgetPolicy(32768, 4096)
             if selected:

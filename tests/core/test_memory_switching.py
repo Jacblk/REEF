@@ -233,11 +233,11 @@ class MemorySwitchingTests(unittest.TestCase):
         evidence = self.core.resource_snapshot(member)["observations"][0]
         observation = {key: evidence[key] for key in ("source", "observed_at_ns", "valid_for_seconds",
             "authorization", "availability", "included_only")}
-        self.core.observe_resources(evidence["route_id"], dict(observation, availability="limited"),
+        self.core.observe_resources(evidence["route_id"], dict(observation, availability="restricted"),
                                     self.core.resource_operation_id())
         refused = self.core.brain(member, "resume", operation_id=self.core.resource_operation_id(),
                                   target_operation_id=original)
-        self.assertEqual(refused["reason"], "no_allowance", refused)
+        self.assertEqual(refused["reason"], "provider_restricted", refused)
         self.assertEqual(len(self.wire_requests), 1)
         stale = self.core.observe_resources(evidence["route_id"], observation, self.core.resource_operation_id())
         self.assertEqual(stale["reason"], "observation_stale", stale)

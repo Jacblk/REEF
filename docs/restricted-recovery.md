@@ -502,8 +502,8 @@ as applicable. The latest complete externally verified point has a one-hour
 age target. Management and authorized read-only critical data have a four-hour
 restore target once infrastructure, keys and a complete bundle are available.
 No such target is reported as achieved by a local export. Guest disk coverage,
-runtime activation, native Linux desktop/IME acceptance, and real included-only
-provider access remain separate acceptance work.
+runtime activation, native Linux desktop/IME acceptance, and real provider
+access remain separate acceptance work.
 
 Offline tests exercise explicit export scope, selected revisions and source
 restrictions, busy/failed capture, original receipts, checksum failures,

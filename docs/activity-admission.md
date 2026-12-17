@@ -77,43 +77,47 @@ effects already sent.
 
 ## Provider evidence
 
-Verifying a login alone cannot establish a current balance or a spending boundary. Resource observations separately record source,
-observation time, validity window, authorization, availability and included-only
-verification. Local token counts are not converted into subscription percentages or money.
-Core does not configure or enforce a weekly allowance fraction.
+Verifying a login establishes who the account is. It does not read a balance, and Core does not require one. Resource observations separately record source,
+observation time, validity window, authorization, availability and an included-only
+field kept for older evidence files. Admission uses authorization and whether the
+route is restricted or unknown. `availability: limited` and `included_only` do not
+block a dispatch. Local token counts are not converted into subscription percentages or money.
+Core does not configure or enforce a weekly allowance fraction, and a core profile
+budget does not include a cumulative token ceiling.
 
 For [Codex CLI](browser-signin.md#local-use), Core uses `account/read`,
-`model/list`, an isolated `thread/start` and `account/rateLimits/read` on
-the official client. This check never starts a turn. The identity must
-match the linked user and workspace. Ordinary usage must be expressly
-allowed for the same account. In the Codex bucket, `spendControlReached`,
-`credits.hasCredits` and `credits.unlimited` must each be explicitly false.
-Missing or ambiguous values block use. Plan labels, usage percentages, reset times, a previous
-successful response and an application usage cap cannot certify current
-access. A positive check is time-limited and cannot reserve future quota or
-guarantee the provider's billing decisions. Recheck before each model send.
+`model/list` and an isolated `thread/start` on
+the official client. This check never starts a turn and does not call
+`account/rateLimits/read`. The identity must
+match the linked user and workspace. Plan labels, usage percentages and reset times
+are not read. A positive check is time-limited and cannot reserve future access or
+guarantee the provider's billing decisions. Recheck the identity and model catalog
+before each model send. If that send is refused because the provider reports no
+remaining quota, that request fails. The refusal is not stored as the next
+admission lock.
 
 Without current trusted evidence, Core refuses affected dispatches with factual
-reasons such as `provider_availability_unknown`, `included_only_unverified`,
-or `provider_observation_expired`. The
+reasons such as `provider_availability_unknown`, `auth_required`,
+`provider_restricted`, or `provider_observation_expired`. The
 operator evidence import is an integration seam, not a built-in provider verifier.
 It must not be populated with invented success flags. The desktop cannot certify
 these fields, and resource reads do not probe a model or refresh credentials.
 
 | Observed response | Resource meaning |
 | --- | --- |
-| `no_allowance` | Ordinary usage denied or spend control reached |
 | `provider_availability_unknown` | No usable current evidence |
-| `included_only_unverified` | Cannot exclude additional credits |
-| Invalid subscriber/authorization context | Authorization must be resolved separately from allowance |
+| `auth_required` | The account must be authorized again |
+| `provider_restricted` | The provider denied this account or model |
+| Quota or credit refusal on the current request | That request fails; later admission is unchanged |
+| Invalid subscriber/authorization context | Authorization must be resolved before use |
 | Unsupported capability or ineligible user/workspace | Preserve the restriction; do not switch accounts or billing paths |
-| Generic HTTP 429 | Rate limiting, without an inferred weekly balance or reset time |
+| Generic HTTP 429 | Rate limiting, without an inferred balance or reset time |
 | Interrupted or unconfirmed stream | Preserve uncertain effects; do not retry under a replacement operation |
 
 Both HTTP admission failures and SSE terminal failures preserve allowlisted codes
 and bounded request identifiers. Diagnostic text, raw provider bodies and secrets
-are excluded from resource projections. Restriction feedback cannot manufacture
-or extend included-only assurance. Client-managed routes that
+are excluded from resource projections. A quota code in that feedback does not
+change availability. Client-managed routes that
 cannot enforce a requested `max_output_tokens` limit refuse the request before
 sending.
 
@@ -218,14 +222,15 @@ disk allocation and snapshot requirements.
 
 `RESOURCE_EVIDENCE` is a private JSON file containing supported, independently
 verified facts in the observation schema, not credentials or a generated proof.
-An imported assertion does not itself verify the provider. Do not mark
-included-only verified when that evidence is missing.
+An imported assertion does not itself verify the provider. `included_only` may
+remain on an older file. It is not an admission fact.
 Use the source's actual validity interval. The duration must be finite,
 at least one nanosecond and yield a signed 64-bit nanosecond deadline.
 Core rechecks the proof before admission. `expires_at_ns` is the original
 deadline. `renewal_due` covers the last tenth of the interval, up to five
-minutes. Reading an old file cannot move that deadline. A later restriction
-or exhausted allowance requires newer evidence before access resumes.
+minutes. Reading an old file cannot move that deadline. A later authorization
+failure or provider restriction requires newer evidence before access resumes.
+A recorded balance limit does not.
 
 ### Subscription evidence during service
 
@@ -254,7 +259,8 @@ exactly the following fields.
 Use a printable `source`, `observed_at_ns` from the check, the source's
 `valid_for_seconds`, `authorization` (`authorized`, `required` or `unknown`),
 `availability` (`available`, `limited`, `restricted` or `unknown`) and `included_only`
-(`verified` or `unverified`). Keep credentials
+(`verified` or `unverified`). `limited` and `included_only` are accepted and ignored
+for admission. Keep credentials
 out of these files. The trusted program must independently verify the
 source and identity. Core checks the file and applies the existing policy.
 It does not install the verifier or contact a provider to create evidence.
@@ -264,10 +270,10 @@ five seconds between scans. To check one configured source immediately, use
 `python -B -m reef.core --root "$REEF_CORE_ROOT" service subscription_check --account "$ACCOUNT_ID"`.
 A client cannot provide the file, a new deadline or a substitute account
 reference. A missing or untrusted file cannot extend an existing proof.
-Expired or insufficient evidence holds the affected route until a current
+Expired or insufficient authorization evidence holds the affected route until a current
 check succeeds. A check cannot authorize a paid fallback, change a binding
-or impose a subscription allowance on a local model. The independent
-host-capacity measurement and token-maintenance rules still apply.
+or impose a subscription balance on a local model. The independent
+host-capacity measurement and context-window maintenance still apply.
 
 ### Worker selection
 
@@ -631,9 +637,8 @@ reminder/timeout behavior, retained-storage pressure, and owner-only governance.
 No provider request, native VM execution, Linux package installation, real
 mailbox delivery, or service deployment follows from running those tests.
 
-Before real activity is enabled, independently verify provider-side included-only
-controls on the exact registration/route,
-measure the target host, exercise allocator contention, and complete the native
-desktop/service acceptance in [the service guide](desktop-service.md). The
-absence of that evidence is visible as blocked or unknown, not an invented
-balance or an automatic paid fallback.
+Before real activity is enabled, confirm the linked identity on the exact
+registration/route, measure the target host, exercise allocator contention, and
+complete the native desktop/service acceptance in [the service guide](desktop-service.md).
+Missing authorization is visible as blocked or unknown. A missing balance is not
+an admission failure and is not an invented balance or an automatic paid fallback.

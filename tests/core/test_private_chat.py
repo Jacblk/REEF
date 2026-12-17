@@ -201,17 +201,17 @@ class PrivateChatTests(unittest.TestCase):
             from tests.core._resource_fixture import default_account_id
             self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
                 "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
-                "authorization": "authorized", "availability": "limited", "included_only": "verified"}, uuid4().hex)
+                "authorization": "authorized", "availability": "restricted", "included_only": "verified"}, uuid4().hex)
             operation = uuid4().hex
             sent = service.request("conversation_send", conversation_id=conversation,
-                body="Retain this even without allowance.", operation_id=operation)
+                body="Retain this even when the provider restricts the account.", operation_id=operation)
             self.assertTrue(sent["result"]["saved"])
             self.assertEqual(sent["result"]["wake"]["state"], "refused", sent)
             reason = sent["result"]["wake"]["reason"]
-            self.assertEqual(reason, "no_allowance", sent)
+            self.assertEqual(reason, "provider_restricted", sent)
             observe(self.core)
             repeated = service.request("conversation_send", conversation_id=conversation,
-                body="Retain this even without allowance.", operation_id=operation)
+                body="Retain this even when the provider restricts the account.", operation_id=operation)
             self.assertEqual(repeated["result"]["wake"]["reason"], reason)
             self.assertEqual(len(service.request("conversation_history", conversation_id=conversation,
                 before=0, limit=32)["result"]["messages"]), 1)

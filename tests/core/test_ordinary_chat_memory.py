@@ -303,8 +303,7 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
         self.assertEqual(self.core.open_private(member, uuid4().hex)["status"], "known")
         def connect(request):
             value = self.choose("tools.connect", {"capability": "conversations"}, "connect-private-chat")(request)
-            value["usage"] = {"input_tokens": self.core.profile["budgets"]["max_total_tokens"] + 1,
-                              "output_tokens": 2}
+            value["usage"] = {"input_tokens": 10000001, "output_tokens": 2}
             return value
         self.steps.extend((connect, self.final("The independent ordinary turn continued.")))
         result = self.core.brain(member, "run", operation_id=uuid4().hex,

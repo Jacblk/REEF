@@ -38,37 +38,6 @@ def _wire(value):
     return (json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf8")
 
 
-def _window(value):
-    if type(value) is not dict or type(value.get("usedPercent")) is not int or not 0 <= value["usedPercent"] <= 100:
-        return None
-    result = {"used_percent": value["usedPercent"]}
-    for field, key in (("windowDurationMins", "minutes"), ("resetsAt", "resets_at")):
-        if type(value.get(field)) is int and 0 < value[field] < 2**53:
-            result[key] = value[field]
-    return result
-
-
-def _allowance(snapshot, workspace, report):
-    if snapshot.get("accountId") != workspace:
-        return "codex_account_mismatch"
-    buckets = snapshot.get("rateLimitsByLimitId")
-    bucket = buckets.get("codex") if buckets else snapshot.get("rateLimits")
-    if not isinstance(bucket, dict) or bucket.get("limitId") != "codex":
-        return "provider_availability_unknown"
-    for name in ("primary", "secondary"):
-        report[name] = _window(bucket.get(name))
-    if (snapshot.get("ordinaryUsageAllowed") is False or bucket.get("spendControlReached") is True
-            or bucket.get("rateLimitReachedType") is not None):
-        return "no_allowance"
-    if snapshot.get("ordinaryUsageAllowed") is not True or bucket.get("spendControlReached") is not False:
-        return "provider_availability_unknown"
-    credits = bucket.get("credits")
-    if (not isinstance(credits, dict) or credits.get("hasCredits") is not False
-            or credits.get("unlimited") is not False):
-        return "included_only_unverified"
-    return None
-
-
 class _Server(ClientProcess):
     folder = "scratch"
 
@@ -230,20 +199,14 @@ class _Server(ClientProcess):
                 raise ValueError("Unexpected item in isolated turn")
 
     def inspect(self, expected, report, model=None, effort=None):
-        reference, workspace, plan = self.identity(expected)
+        reference, _, plan = self.identity(expected)
         models, default = self.catalog()
         if model is not None and (model not in models or effort is not None and effort not in models[model]):
             raise ModelRequestBlocked("codex_model_unavailable")
         thread = self.thread(model or default)
-        snapshot = self.request("account/rateLimits/read", {
-            "threadId": thread, "supportsLunaReserve": False, "excludeResetCreditDetails": True})
-        reason = _allowance(snapshot, workspace, report)
+        # A second read catches a workspace switch before the registration is pinned.
         self.identity(reference)
-        # A failed or mismatched identity must never pin a new registration.
-        if reason != "codex_account_mismatch":
-            report.update(account_ref=reference, plan=plan, models=models)
-        if reason:
-            raise ModelRequestBlocked(reason)
+        report.update(account_ref=reference, plan=plan, models=models)
         return thread
 
 
@@ -335,7 +298,7 @@ class CodexCLI:
                     return server.turn(thread, model, effort, data, limit)
             except ModelRequestBlocked as error:
                 code = {"codex_account_mismatch": "unauthorized", "codex_chatgpt_required": "unauthorized",
-                        "codex_cli_login_required": "unauthorized", "no_allowance": "usage_limit"}.get(error.reason)
+                        "codex_cli_login_required": "unauthorized"}.get(error.reason)
                 error.provider_observation = {"code": code or error.reason, "phase": "preflight"}
                 raise
             except (AuthRequired, ModelStepError):

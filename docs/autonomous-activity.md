@@ -123,10 +123,10 @@ The allocator retains persistent member rotation and bounded bypass. It does
 not rank members by productivity or relationships, promise a minimum share, or
 preempt an existing account owner. One subscription account belongs to one
 member's whole activity at a time; Reef adds no provider request-count limit.
-For a member using Codex CLI, unknown allowance, unverified included-only use,
-and exhausted or occupied resources remain
-blocking facts. An API-key member is gated on a ready key and local worker
-capacity, and is not blocked by those ChatGPT allowance facts.
+For a member using Codex CLI, missing authorization, a provider restriction,
+unknown or expired route evidence, and occupied resources remain
+blocking facts. A balance reading is not one of them. An API-key member is gated
+on a ready key and local worker capacity.
 
 Core normally polls once per second. It rotates through the full eligible
 pool in batches of up to 128. A decision can compare up to seven candidates

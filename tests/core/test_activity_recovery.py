@@ -102,27 +102,26 @@ class ActivityRecoveryTests(unittest.TestCase):
             lost = chat.PrivateChatTests.completed(self, service, original)["result"]
             self.assertEqual(lost["outcome"]["reason"], "tool_outcome_unknown", lost)
             self.mark_allowance_exhausted()
+            self.steps.append(self.final("Continued after the original tool."))
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 state = self.core.brain(member, "lookup", operation_id=original)["result"]["operation_state"]
-                if state == "held":
+                if state == "completed":
                     break
                 time.sleep(.05)
-            self.assertEqual(state, "held")
+            self.assertEqual(state, "completed")
             self.assertEqual(commits, ["memory_committed"])
-            self.assertEqual(len(self.model_requests), 2)
+            self.assertEqual(len(self.model_requests), 3)
             self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
 
-    def test_no_allowance_does_not_block_original_tool_lookup_or_enable_new_inference(self):
+    def test_limited_availability_does_not_block_original_tool_lookup_or_further_inference(self):
         member, original = self.lost_commit()
         self.mark_allowance_exhausted()
+        self.steps.append(self.final("Continued without a balance check."))
         self.core = self.reopen()
         result = self.core.brain(member, "resume", operation_id=uuid4().hex, wait_seconds=10)
-        self.assertEqual(result["result"]["operation_state"], "held", result)
-        self.assertEqual(len(self.model_requests), 2)
-        stopped = self.core.brain(member, "interrupt", operation_id=uuid4().hex,
-                                  target_operation_id=original, wait_seconds=10)
-        self.assertEqual(stopped["result"]["operation_state"], "cancelled", stopped)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        self.assertEqual(len(self.model_requests), 3)
         activity = next(item for item in self.core.resource_snapshot(member)["activities"]
                         if item["operation_id"] == original)
         self.assertEqual(activity["state"], "ended")

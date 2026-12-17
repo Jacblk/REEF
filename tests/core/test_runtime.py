@@ -394,6 +394,7 @@ class CoreRuntimeTests(unittest.TestCase):
 
     def test_provision_warns_instead_of_installing_a_deprecated_tool_cap(self):
         self.assertIsNone(self.core.profile["budgets"]["max_tool_calls"])
+        self.assertNotIn("max_total_tokens", self.core.profile["budgets"])
         self.root = self.folder / "legacy-option"
         with self.assertWarnsRegex(FutureWarning, "max_tool_calls"):
             Core.provision(self.root, image=self.folder / "trixie.raw", disk_mb=32,

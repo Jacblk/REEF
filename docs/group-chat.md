@@ -138,7 +138,7 @@ wake. The original author remains identified. A completed activity summary
 stays outside the group. A [formal collaboration invitation](collaboration.md)
 has separate terms, recipient and decision.
 
-Unavailable allowance, a busy member, or an account already held by another
+A provider restriction, a busy member, or an account already held by another
 member immediately refuses that target's wake. It does not queue the target or
 undo other recipients' accepted copies. Subsequent capacity recovery, rejoining,
 reconnect or repeating the send cannot revive a refused wake. An uncertain

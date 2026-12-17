@@ -42,14 +42,16 @@ def validate_settings(profile):
         if profile.get(key) is not None and (type(profile[key]) is not int or profile[key] < 1):
             raise ValueError("Invalid Core capacity")
     budgets = profile.get("budgets")
-    if type(budgets) is not dict or set(budgets) != {
-            "timeout_seconds", "max_elapsed_seconds", "max_model_steps", "max_tool_calls", "max_total_tokens"}:
+    if (type(budgets) is not dict or set(budgets) - {"max_total_tokens"} != {
+            "timeout_seconds", "max_elapsed_seconds", "max_model_steps", "max_tool_calls"}):
         raise ValueError("Invalid core budgets")
     for value, low, high in ((profile.get("memory_mb"), 128, 16384),
-            (profile.get("vcpus"), 1, 16), (profile.get("disk_mb"), 32, 1048576),
-            (budgets["max_total_tokens"], 1, 10000000)):
+            (profile.get("vcpus"), 1, 16), (profile.get("disk_mb"), 32, 1048576)):
         if type(value) is not int or not low <= value <= high:
             raise ValueError("Invalid core resource budget")
+    if "max_total_tokens" in budgets and (type(budgets["max_total_tokens"]) is not int
+            or not 1 <= budgets["max_total_tokens"] <= 10000000):
+        raise ValueError("Invalid core resource budget")
     calls = budgets["max_tool_calls"]
     if calls is not None and (type(calls) is not int or calls < 1):
         raise ValueError("Invalid legacy tool count")

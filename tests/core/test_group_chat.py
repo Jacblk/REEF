@@ -449,15 +449,15 @@ class GroupChatTests(unittest.TestCase):
             from tests.core._resource_fixture import default_account_id
             self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
                 "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
-                "authorization": "authorized", "availability": "limited", "included_only": "verified"}, uuid4().hex)
+                "authorization": "authorized", "availability": "restricted", "included_only": "verified"}, uuid4().hex)
             operation = uuid4().hex
-            sent = self.send(service, group, body="No allowance",
+            sent = self.send(service, group, body="Provider restricted",
                 mentions=[member], operation_id=operation)
             self.assertEqual(sent["result"]["wakes"][0]["state"], "refused", sent)
             reason = sent["result"]["wakes"][0]["reason"]
-            self.assertEqual(reason, "no_allowance", sent)
+            self.assertEqual(reason, "provider_restricted", sent)
             observe(self.core)
-            repeated = self.send(service, group, body="No allowance",
+            repeated = self.send(service, group, body="Provider restricted",
                 mentions=[member], operation_id=operation)
             self.assertEqual(repeated["result"]["wakes"][0]["reason"], reason)
         self.assertEqual(self.model_requests, [])
