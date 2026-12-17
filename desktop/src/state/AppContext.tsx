@@ -86,9 +86,8 @@ interface AppContextValue {
   noteLookup: (operationId: string, reply: OperationReply) => void;
   trackRequest: <T = Record<string, unknown>>(
     meta: Omit<PendingOperation, "operationId">,
-    action: string,
     args: Record<string, unknown>,
-    lane?: RequestLane,
+    send: () => Promise<ServiceReply<T>>,
   ) => Promise<ServiceReply<T>>;
   copyText: (text: string) => Promise<void>;
   quickJumpOpen: boolean;
@@ -241,15 +240,14 @@ export const AppProvider: React.FC<{
 
   const trackRequest = useCallback(async <T = Record<string, unknown>>(
     meta: Omit<PendingOperation, "operationId">,
-    action: string,
     args: Record<string, unknown>,
-    lane: RequestLane = "normal",
+    send: () => Promise<ServiceReply<T>>,
   ): Promise<ServiceReply<T>> => {
     const operationId = typeof args.operation_id === "string" ? args.operation_id : "";
     await beginUncertainOp({ ...meta, operationId, profileId: connection.profileId });
     let reply: ServiceReply<T>;
     try {
-      reply = await request<T>(action, args, lane);
+      reply = await send();
     } catch {
       reply = { status: "unknown", result: null, reason: "service_reply_unknown" };
     }
@@ -259,7 +257,7 @@ export const AppProvider: React.FC<{
       result: reply.result && typeof reply.result === "object" ? reply.result as Record<string, unknown> : null,
     });
     return reply;
-  }, [beginUncertainOp, connection.profileId, noteLookup, request]);
+  }, [beginUncertainOp, connection.profileId, noteLookup]);
 
   useEffect(() => {
     if (!connection.connected) return;
@@ -434,16 +432,17 @@ export const AppProvider: React.FC<{
     changingChat.current.add(key);
     const operationId = generateOperationId();
     try {
+      const payload = { ...args, operation_id: operationId };
       const reply = await trackRequest<{ conversation_id?: string }>(
         { kind: "group", action, profileId: connection.profileId, targetId },
-        action, { ...args, operation_id: operationId });
+        payload, () => request(action, payload));
       if (reply.status === "known") clearUncertainOp(operationId);
       else if (reply.status === "unknown") {
         recordUncertainOp({ operationId, kind: "group", action, profileId: connection.profileId, targetId });
       }
       return reply;
     } finally { changingChat.current.delete(key); }
-  }, [trackRequest, connection.profileId, connection.sessionId, uncertainOps, recordUncertainOp, clearUncertainOp]);
+  }, [trackRequest, request, connection.profileId, connection.sessionId, uncertainOps, recordUncertainOp, clearUncertainOp]);
 
   const openPrivateChat = useCallback(
     async (memberId: string) => {

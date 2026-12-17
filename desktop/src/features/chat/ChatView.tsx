@@ -377,7 +377,7 @@ export const ChatView: React.FC = () => {
     try {
       const reply = await trackRequest<SendReceipt>(
         { kind: "message", profileId: connection.profileId, targetId: conversationId },
-        "conversation_send", args, "normal");
+        args, () => request<SendReceipt>("conversation_send", args, "normal"));
       const receipt = reply.result;
       if (reply.status === "rejected") {
         pushToast("warning", translateReason(reply.reason, lang));

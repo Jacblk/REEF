@@ -56,10 +56,11 @@ function useMemberJob(memberId: string, kind: JobKind, reload?: () => Promise<vo
     const operationId = prefix + generateOperationId().slice(prefix.length);
     setBusy(true);
     try {
+      const payload = { ...args, member_id: memberId, operation_id: operationId };
+      const lane = action === "interrupt" || action === "stop" || action === "activity_stop" ? "priority" : "normal";
       const reply = await trackRequest(
         { kind, action, targetId: memberId, profileId: connection.profileId },
-        action, { ...args, member_id: memberId, operation_id: operationId },
-        action === "interrupt" || action === "stop" || action === "activity_stop" ? "priority" : "normal");
+        payload, () => request(action, payload, lane));
       await update(action, operationId, reply);
     } finally { setBusy(false); }
   };

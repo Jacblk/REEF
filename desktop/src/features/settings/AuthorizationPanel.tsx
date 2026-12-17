@@ -61,11 +61,12 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
         if (lookup.status === "known" && row?.operation_id === operation_id &&
             row.action === "account_register" && row.state === "settled") reply = row.outcome;
       } else {
+        const registration = {
+          alias: alias.trim(), operation_id, ...(expected === "OpenAI" ? {} : { provider: expected }),
+        };
         reply = await trackRequest<Registration>(
           { kind: "registration", profileId: connection.profileId, targetId: expected },
-          "account_register", {
-            alias: alias.trim(), operation_id, ...(expected === "OpenAI" ? {} : { provider: expected }),
-          });
+          registration, () => request<Registration>("account_register", registration));
       }
       const saved = reply?.result?.account;
       if (reply?.status === "rejected") {

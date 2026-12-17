@@ -29,7 +29,7 @@ function useReview(target: "resources" | "recovery") {
       const lookup = pending && change.action === "recovery_export_metadata";
       const reply = lookup ? await request("recovery_lookup", { operation_id }, "priority")
         : await trackRequest({ kind: "admin", action: change.action, profileId: connection.profileId, targetId: target },
-          change.action, { ...change.args, operation_id });
+          { ...change.args, operation_id }, () => request(change.action, { ...change.args, operation_id }));
       setResponse(reply); setReview(undefined);
       if (reply.status === "unknown" || (lookup && (reply.result?.operation_id !== operation_id ||
           ["unknown", "pending", "capturing"].includes(String(reply.result?.state))))) {

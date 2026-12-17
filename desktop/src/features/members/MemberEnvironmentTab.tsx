@@ -148,9 +148,10 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string; canManage?: bool
     const opId = generateOperationId();
     const action = habitat.initial ? "allocate" : "habitat_configure";
     try {
+      const payload = { member_id: memberId, operation_id: opId, ...changes };
       const reply = await trackRequest(
         { kind: "hardware", targetId: memberId, profileId: connection.profileId },
-        action, { member_id: memberId, operation_id: opId, ...changes });
+        payload, () => request(action, payload));
       setConfirmOpen(false);
       if (reply.status === "rejected") {
         pushToast("warning", translateReason(reply.reason, lang));

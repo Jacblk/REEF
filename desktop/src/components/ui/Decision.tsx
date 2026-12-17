@@ -21,7 +21,7 @@ function outcome(action: string, reply: ServiceReply) {
 // A known reply can describe a deferred decision. Only completed decisions
 // produce success notices. Keep unresolved requests in the current session.
 export function useDecision(memberId?: string) {
-  const { lang, refreshSnapshot, pushToast, uncertainOps, recordUncertainOp, clearUncertainOp, connection, trackRequest, requestCheck } = useApp();
+  const { request, lang, refreshSnapshot, pushToast, uncertainOps, recordUncertainOp, clearUncertainOp, connection, trackRequest, requestCheck } = useApp();
   const [last, setLast] = useState<Decision>();
   const inFlight = useRef(new Set<string>());
   const zh = lang === "zh";
@@ -38,7 +38,7 @@ export function useDecision(memberId?: string) {
     inFlight.current.add(key);
     try {
       const reply = await trackRequest({ kind: "decision", action, targetId: target, profileId: connection.profileId },
-        action, args, lane);
+        args, () => request(action, args, lane));
       if (reply.status === "unknown") {
         recordUncertainOp({ kind: "decision", operationId: id, targetId: target, profileId: connection.profileId,
           action, retry: { args, lane } });

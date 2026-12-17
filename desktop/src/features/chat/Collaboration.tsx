@@ -75,8 +75,9 @@ export function Collaboration({ contacts }: { contacts: Contact[] }) {
     const operation_id = generateOperationId();
     setOperationId(operation_id);
     try {
+      const payload = { operation_id, ...args };
       const reply = await trackRequest({ kind: "collaboration", action, profileId: connection.profileId,
-        targetId: String(args.invitation_id || args.member_id || me) }, action, { operation_id, ...args });
+        targetId: String(args.invitation_id || args.member_id || me) }, payload, () => request(action, payload));
       setResponse(reply);
       if (reply.status === "unknown") recordUncertainOp({ kind: "collaboration", operationId: operation_id,
         action, profileId: connection.profileId, targetId: String(args.invitation_id || args.member_id || me) });

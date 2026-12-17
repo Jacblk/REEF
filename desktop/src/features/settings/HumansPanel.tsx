@@ -44,7 +44,7 @@ export function HumansPanel({ current }: { current: Human }) {
     try {
       const reply = await trackRequest<{ human: Human; initial_password?: string; replayed?: boolean; departure?: Departure }>(
         { kind: "people", action: job.action, profileId: connection.profileId, targetId: current.human_id },
-        job.action, job.args);
+        job.args, () => request(job.action, job.args));
       if (reply.status === "unknown") {
         recordUncertainOp({ action: job.action, kind: "people", profileId: connection.profileId,
           operationId: String(job.args.operation_id), targetId: current.human_id, retry: { args: job.args, lane: "normal" } });

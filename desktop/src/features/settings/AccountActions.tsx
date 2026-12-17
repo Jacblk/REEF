@@ -161,7 +161,8 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
       if (action === "login_start") {
         if (!device) return;
         const start = await trackRequest({ kind: "login", profileId: connection.profileId, targetId: id },
-          action, { account_id, operation_id, allow_plaintext: true });
+          { account_id, operation_id, allow_plaintext: true },
+          () => request(action, { account_id, operation_id, allow_plaintext: true }));
         if (start.status === "rejected") {
           clearUncertainOp(operation_id);
           setMessage(translateReason(start.reason, lang));
@@ -198,7 +199,7 @@ export function AccountActions({ account }: { account: AccountRegistration }) {
       } else {
         setAttempt(null);
         const reply = await trackRequest({ kind: "account", maintenance: action, profileId: connection.profileId, targetId: id },
-          action, { account_id, operation_id });
+          { account_id, operation_id }, () => request(action, { account_id, operation_id }));
         if (reply.status === "rejected") {
           clearUncertainOp(operation_id);
           setMessage(translateReason(reply.reason, lang));

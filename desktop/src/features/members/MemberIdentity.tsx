@@ -33,9 +33,10 @@ export function MemberIdentity({ member }: { member?: MemberSummary }) {
     const operation = generateOperationId();
     setBusy(true);
     try {
+      const payload = { ...values, operation_id: operation };
       const reply = await trackRequest(
         { kind: "identity", action, profileId: connection.profileId, targetId: subject },
-        action, { ...values, operation_id: operation });
+        payload, () => request(action, payload));
       setReport({ reply, operation });
       if (reply.status === "unknown") {
         recordUncertainOp({ kind: "identity", operationId: operation, action, profileId: connection.profileId, targetId: subject });

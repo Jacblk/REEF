@@ -87,9 +87,10 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
       pushToast("warning", translateReason("service_reply_unknown", lang));
     };
     try {
+      const payload = { member_id, ...selection, operation_id: operationId };
       const reply = await trackRequest<AssignmentResult>(
         { kind: "assignment", profileId: connection.profileId, targetId: member_id, assignment: selection },
-        "connection_assign", { member_id, ...selection, operation_id: operationId });
+        payload, () => request<AssignmentResult>("connection_assign", payload));
       const applied = reply.result?.binding;
       if (reply.status === "rejected") {
         const message = translateReason(reply.reason, lang);

@@ -76,7 +76,8 @@ export function ModelRecovery({ member }: { member: MemberSummary }) {
         ? request("lookup", { operation_id: operationId }, "priority")
         : trackRequest({ kind: "recovery", profileId: connection.profileId, targetId: member.member_id,
             recoveryTarget: original ?? undefined },
-          "model_recovery_fence", { ...target, operation_id: operationId, confirmation: review!.confirmation })
+          { ...target, operation_id: operationId, confirmation: review!.confirmation },
+          () => request("model_recovery_fence", { ...target, operation_id: operationId, confirmation: review!.confirmation }))
       ).catch(lostReply);
       setReview(null);
       const receipt = reply.result;
