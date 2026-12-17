@@ -42,8 +42,7 @@ def observe(core, account_id=None):
     return core.observe_resources(target, {
         "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
         "valid_for_seconds": 3600, "authorization": "authorized", "availability": "available",
-        "included_only": "verified", "experiment": {"configured_fraction": .15,
-            "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)
+        "included_only": "verified"}, uuid4().hex)
 
 
 def prepare(core):

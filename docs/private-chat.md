@@ -141,7 +141,7 @@ no inference. Neither a reply nor [accepting a collaboration](collaboration.md)
 is required. An agent chooses
 whether to publish a reply using `conversations.send`; completing an activity is
 not automatically a chat reply. Real model calls still require current
-included-only route evidence and the selected allowance experiment controls.
+included-only route evidence.
 
 ## Short-term history custody
 
@@ -285,8 +285,8 @@ substituting only guest/process/provider I/O. They cover continuing identity,
 per-member visibility, duplicate delivery, permanent refused wakes, capacity and
 expiry, selected-memory retention and ordinary context preparation. Controlled
 clocks exercise the exact history boundary. They do not establish a real OAuth
-session, usable subscription allowance, native Linux graphical delivery, actual
-VM contention, or the experiment's 15% enforcement.
+session, usable subscription allowance, native Linux graphical delivery, or actual
+VM contention.
 
 For deployments choosing [off-host backup](restricted-recovery.md), verify
 destination and key custody, consistent capture, the one-hour checkpoint-age

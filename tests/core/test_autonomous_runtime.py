@@ -359,11 +359,10 @@ class AutonomousRuntimeTests(unittest.TestCase):
         self.known(self.core.brain(member, "run", operation_id=uuid4().hex, objective="Independent request"))
         self.assertEqual([], self.candidates())
         observation = self.core.resource_snapshot(member)["observations"][0]
-        fields = {key: observation[key] for key in ("source", "observed_at_ns", "valid_for_seconds",
-            "authorization", "availability", "included_only", "experiment")}
-        fields["observed_at_ns"] = time.time_ns()
-        fields["experiment"] = {**fields["experiment"], "measured_fraction": .02}
-        self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
+        supply = self.core.resource_snapshot()["supply"]
+        self.known(self.core.configure_resources({
+            "worker_slots": supply["worker_slots"] + 1, "reserve_slots": supply["reserve_slots"],
+            "source": supply["source"], "observed_at_ns": time.time_ns()}, uuid4().hex))
         candidates = self.candidates()
         self.assertEqual(1, len(candidates))
         self.assertEqual("resource", candidates[0]["source"]["kind"])
@@ -415,17 +414,17 @@ class AutonomousRuntimeTests(unittest.TestCase):
         member = self.member()
         self.policy(member, wake_on=("resource",))
         self.assertEqual([], self.candidates())
-        observation = self.core.resource_snapshot(member)["observations"][0]
-        fields = {key: observation[key] for key in ("source", "observed_at_ns", "valid_for_seconds",
-            "authorization", "availability", "included_only", "experiment")}
-        fields["observed_at_ns"] = time.time_ns()
-        fields["experiment"] = {**fields["experiment"], "measured_fraction": .02}
-        self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
+        supply = self.core.resource_snapshot()["supply"]
+        self.known(self.core.configure_resources({
+            "worker_slots": supply["worker_slots"] + 1, "reserve_slots": supply["reserve_slots"],
+            "source": supply["source"], "observed_at_ns": time.time_ns()}, uuid4().hex))
         selected = self.known(self.core.select_autonomous(self.candidates(), uuid4().hex))["selected"]
 
         def allowance_changed(request):
-            fields["observed_at_ns"] = time.time_ns()
-            fields["experiment"] = {**fields["experiment"], "measured_fraction": .03}
+            observation = self.core.resource_snapshot(member)["observations"][0]
+            fields = {key: observation[key] for key in ("source", "observed_at_ns", "valid_for_seconds",
+                "authorization", "availability", "included_only")}
+            fields.update(observed_at_ns=time.time_ns(), valid_for_seconds=1800)
             self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
             return self.choose("tools.connect", {"capability": "resources"}, "inspect-current-allowance")(request)
 
@@ -470,7 +469,7 @@ class AutonomousRuntimeTests(unittest.TestCase):
         def allowance_exhausted(request):
             observation = self.core.resource_snapshot(member)["observations"][0]
             fields = {key: observation[key] for key in ("source", "observed_at_ns", "valid_for_seconds",
-                "authorization", "availability", "included_only", "experiment")}
+                "authorization", "availability", "included_only")}
             fields.update(availability="limited", observed_at_ns=time.time_ns())
             self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
             return self.choose("tools.connect", {"capability": "resources"}, "observe-hard-limit")(request)
@@ -562,7 +561,7 @@ class AutonomousRuntimeTests(unittest.TestCase):
         observation = self.core.resource_snapshot()["observations"][0]
         fields = {key: observation[key] for key in (
             "source", "observed_at_ns", "valid_for_seconds", "authorization",
-            "availability", "included_only", "experiment")}
+            "availability", "included_only")}
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
         self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))

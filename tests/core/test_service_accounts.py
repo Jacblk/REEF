@@ -230,7 +230,7 @@ class ServiceAccountTests(unittest.TestCase):
         route = proof["route_id"]
         source = directory / (route + ".json")
         sample = {key: proof[key] for key in ("source", "authorization", "availability",
-                                               "included_only", "experiment")}
+                                               "included_only")}
         sample.update(observed_at_ns=time.time_ns(), valid_for_seconds=8000)
 
         def publish(account_ref):
@@ -258,7 +258,7 @@ class ServiceAccountTests(unittest.TestCase):
     def test_running_verifier_imports_automatically_but_old_evidence_cannot_override_a_new_refusal(self):
         proof = self.core.resource_snapshot()["observations"][0]
         route, reference = proof["route_id"], proof["account_ref"]
-        sample = {key: proof[key] for key in ("source", "authorization", "availability", "included_only", "experiment")}
+        sample = {key: proof[key] for key in ("source", "authorization", "availability", "included_only")}
         sample.update(observed_at_ns=time.time_ns(), valid_for_seconds=30000)
         folder = self.folder / "verified"
         folder.mkdir(mode=0o700)

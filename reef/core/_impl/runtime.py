@@ -645,8 +645,8 @@ class Core:
     def observe_resources(self, account_id, observation, operation_id):
         """Import trusted route evidence; the desktop cannot manufacture it.
 
-        OAuth identity, a configured fraction, and historical inference success
-        do not establish included-only coverage or an enforced weekly cap.
+        OAuth identity and historical inference success do not establish
+        included-only coverage.
         """
         self._current()
         account = self._accounts.account(self._accounts.read(), account_id)

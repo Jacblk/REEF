@@ -19,8 +19,7 @@ def resources():
             "created_at_ns": 100, "updated_at_ns": 200, "private_prompt": "private-goal"}],
         "observations": [{"account_ref": "openai:known", "source": "provider_response",
             "observed_at_ns": 100, "authorization": "unknown", "availability": "unknown",
-            "included_only": "unverified", "experiment": {"configured_fraction": .15,
-                "enforcement": "unverified", "measured_fraction": None}, "credential": "secret"}]}
+            "included_only": "unverified", "credential": "secret"}]}
 
 
 class ResourceProjectionTests(unittest.TestCase):
@@ -76,10 +75,10 @@ class ResourceProjectionTests(unittest.TestCase):
         self.assertIsNone(update["snapshot"]["resources"])
         self.assertNotIn("private", repr(update))
 
-    def test_unknown_usage_and_configured_fraction_remain_distinct_without_private_data(self):
+    def test_unknown_usage_stays_visible_without_a_quota_configuration_or_private_data(self):
         view = desktop.resource_view(resources())
-        self.assertEqual(view["observations"][0]["experiment"]["configured_fraction"], .15)
-        self.assertIsNone(view["observations"][0]["experiment"]["measured_fraction"])
+        self.assertNotIn("experiment", view["observations"][0])
+        self.assertNotIn("experiment_configuration", view)
         self.assertEqual(view["observations"][0]["availability"], "unknown")
         self.assertNotIn("private-goal", repr(view))
         self.assertNotIn("secret", repr(view))
@@ -139,13 +138,15 @@ class ResourceWidgetTests(unittest.TestCase):
         self.assertRegex(actions.calls[-1][1]["operation_id"], r"^fedcba543210[0-9a-f]{20}$")
         self.assertEqual(actions.calls[-1][1]["target_operation_id"], "d" * 32)
 
-    def test_resource_panel_distinguishes_unknown_measurement_from_configured_limit(self):
+    def test_resource_panel_shows_unknown_allowance_without_a_configured_quota(self):
         app, actions, reply = self.make_app()
         reply["result"]["resources"] = resources()
         app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
-        self.assertIn("15%", app.resource_summary.get())
-        self.assertIn("unverified", app.resource_summary.get())
-        self.assertIn("Unknown", app.resource_summary.get())
+        summary = app.resource_summary.get()
+        self.assertNotIn("15%", summary)
+        self.assertNotIn("experiment", summary.lower())
+        self.assertIn("Included-only spending: unverified", summary)
+        self.assertIn("Unknown", summary)
         self.assertNotIn("0/1", app.resource_summary.get())
         self.assertEqual(actions.calls, [])
         app.apply_update({"connected": False, "snapshot": None})

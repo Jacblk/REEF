@@ -312,7 +312,7 @@ ChatGPT direct route does not support that field and locally rejects a required
 output cap as `subscription_output_limit_unsupported`; this synthetic profile
 does not establish route compatibility. Legacy callable guards and `for_payload`
 remain supported outside this stronger binding. See
-[the route constraint](activity-admission.md#provider-evidence-and-the-selected-experiment).
+[the route constraint](activity-admission.md#provider-evidence).
 
 Compaction uses the same disclosure interface. Admitted selected memory remains
 exact and pinned; the summary cannot replace required content. Retained tool exchanges stay

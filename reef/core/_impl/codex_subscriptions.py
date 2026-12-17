@@ -9,7 +9,6 @@ from .accounts import reply
 _LOGIN = "codex_cli_login_required"
 _RETIRED = "codex_relink_required"
 _AUTH = {_LOGIN, "codex_chatgpt_required", "codex_account_mismatch", _RETIRED}
-_EMPTY_EXPERIMENT = {"configured_fraction": None, "enforcement": "unverified", "measured_fraction": None}
 
 
 class CodexSubscriptions:
@@ -125,7 +124,6 @@ class CodexSubscriptions:
     def _publish(self, account, observed, report):
         ledger = self.core._resources
         route, reference = account["account_id"], account["account_ref"]
-        previous = ledger.observation(reference, route)
         reason = report["reason"]
         authorization = "required" if reason in _AUTH else "authorized"
         if reason in {"codex_cli_unavailable", "codex_identity_unavailable", "codex_cli_check_failed",
@@ -135,8 +133,7 @@ class CodexSubscriptions:
                         "included_only_unverified": "available"}.get(reason, "unknown")
         evidence = {"source": "codex_cli", "observed_at_ns": observed, "valid_for_seconds": 60 if reason else 600,
                     "authorization": authorization, "availability": availability,
-                    "included_only": "unverified" if reason else "verified",
-                    "experiment": previous["experiment"] if previous else _EMPTY_EXPERIMENT}
+                    "included_only": "unverified" if reason else "verified"}
         return ledger.observe(reference, evidence, ledger.fresh_id(), route_id=route, codex=report)
 
     def disconnect(self, route):

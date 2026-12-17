@@ -75,18 +75,12 @@ There is no retry queue for that refused mention. Leaving or removal revokes the
 original group trigger's readability before further dispatch without settling
 effects already sent.
 
-## Provider evidence and the selected experiment
+## Provider evidence
 
 Verifying a login alone cannot establish a current balance or a spending boundary. Resource observations separately record source,
-observation time, validity window, authorization, availability, included-only
-verification, and optional experiment measurement/enforcement. Local token counts
-are not converted into subscription percentages or money.
-
-The selected experiment target is **15% of total weekly account allowance**.
-The default projection identifies this as an unverified, selected-experiment
-configuration with no inferred account assignment. Configuring a fraction does
-not prove measurement or enforcement. When an account-specific experiment is
-configured, its enforcement must be verified independently before admission.
+observation time, validity window, authorization, availability and included-only
+verification. Local token counts are not converted into subscription percentages or money.
+Core does not configure or enforce a weekly allowance fraction.
 
 For [Codex CLI](browser-signin.md#local-use), Core uses `account/read`,
 `model/list`, an isolated `thread/start` and `account/rateLimits/read` on
@@ -101,7 +95,7 @@ guarantee the provider's billing decisions. Recheck before each model send.
 
 Without current trusted evidence, Core refuses affected dispatches with factual
 reasons such as `provider_availability_unknown`, `included_only_unverified`,
-`experiment_enforcement_unverified`, or `provider_observation_expired`. The
+or `provider_observation_expired`. The
 operator evidence import is an integration seam, not a built-in provider verifier.
 It must not be populated with invented success flags. The desktop cannot certify
 these fields, and resource reads do not probe a model or refresh credentials.
@@ -119,9 +113,9 @@ these fields, and resource reads do not probe a model or refresh credentials.
 Both HTTP admission failures and SSE terminal failures preserve allowlisted codes
 and bounded request identifiers. Diagnostic text, raw provider bodies and secrets
 are excluded from resource projections. Restriction feedback cannot manufacture
-or extend included-only or experiment assurance. Client-managed routes that
+or extend included-only assurance. Client-managed routes that
 cannot enforce a requested `max_output_tokens` limit refuse the request before
-sending. A passing fixture cannot establish a 15% provider cap.
+sending.
 
 ## Local capacity and Laya
 
@@ -213,7 +207,7 @@ force after upgrade until an operator authorizes a fresh measurement.
 Core samples process affinity (or platform CPU count), Linux `MemAvailable`
 and filesystem space. Visible cgroup v2 CPU and RAM ceilings also apply.
 The live worker check repeats before allocation, at commit and on worker
-reacquisition. Standalone foreground API-key and local experiments check
+reacquisition. Standalone foreground API-key and local runs check
 headroom before new work. They continue to use the brain journal without
 claiming a service worker. Starting a VM separately checks its CPU and RAM against
 current headroom. Neither path reserves hardware. Accounting for entire
@@ -225,7 +219,7 @@ disk allocation and snapshot requirements.
 `RESOURCE_EVIDENCE` is a private JSON file containing supported, independently
 verified facts in the observation schema, not credentials or a generated proof.
 An imported assertion does not itself verify the provider. Do not mark
-included-only or experiment enforcement verified when that evidence is missing.
+included-only verified when that evidence is missing.
 Use the source's actual validity interval. The duration must be finite,
 at least one nanosecond and yield a signed 64-bit nanosecond deadline.
 Core rechecks the proof before admission. `expires_at_ns` is the original
@@ -259,10 +253,8 @@ exactly the following fields.
 
 Use a printable `source`, `observed_at_ns` from the check, the source's
 `valid_for_seconds`, `authorization` (`authorized`, `required` or `unknown`),
-`availability` (`available`, `limited`, `restricted` or `unknown`), `included_only`
-(`verified` or `unverified`) and `experiment`. The experiment fields are
-`configured_fraction` and `measured_fraction` (each null or between zero
-and one) and `enforcement` (`verified` or `unverified`). Keep credentials
+`availability` (`available`, `limited`, `restricted` or `unknown`) and `included_only`
+(`verified` or `unverified`). Keep credentials
 out of these files. The trusted program must independently verify the
 source and identity. Core checks the file and applies the existing policy.
 It does not install the verifier or contact a provider to create evidence.
@@ -640,7 +632,7 @@ No provider request, native VM execution, Linux package installation, real
 mailbox delivery, or service deployment follows from running those tests.
 
 Before real activity is enabled, independently verify provider-side included-only
-controls and the selected experiment boundary on the exact registration/route,
+controls on the exact registration/route,
 measure the target host, exercise allocator contention, and complete the native
 desktop/service acceptance in [the service guide](desktop-service.md). The
 absence of that evidence is visible as blocked or unknown, not an invented

@@ -665,9 +665,8 @@ usage-denied wakes receive terminal original-ID refusals without a replay queue.
 service reads, and the member-scoped `resources` capability expose limits and
 observations without inference. `configure_resources` and `observe_resources`
 are trusted operator inputs, not GUI authority to invent availability. Missing
-included-only or experiment enforcement evidence blocks affected dispatches.
-The configured 15% weekly target remains distinct from measured consumption and
-verified enforcement; provider errors cannot create a balance or reset time.
+included-only evidence blocks affected dispatches.
+Provider errors cannot create a balance or reset time.
 
 The harness accepts trusted dispatch-admission/result callbacks so Core can order
 stop against normal inference, compaction and tools without coupling brains to

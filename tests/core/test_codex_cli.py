@@ -215,8 +215,7 @@ class CodexSubscriptionTests(unittest.TestCase):
         directory = self.folder / "evidence"
         directory.mkdir(mode=0o700)
         forged = {"source": "codex_cli", "observed_at_ns": now, "valid_for_seconds": 7200,
-                  "authorization": "authorized", "availability": "available", "included_only": "verified",
-                  "experiment": {"configured_fraction": None, "enforcement": "unverified", "measured_fraction": None}}
+                  "authorization": "authorized", "availability": "available", "included_only": "verified"}
         source = directory / (account + ".json")
         source.write_text(json.dumps({"account_id": account, "account_ref": verified["account_ref"],
                                       "observation": forged}), encoding="utf8")

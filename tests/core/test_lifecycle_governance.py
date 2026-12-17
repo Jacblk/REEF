@@ -756,9 +756,7 @@ class LifecycleGovernanceTests(unittest.TestCase):
                   "source": "fixture", "observed_at_ns": now[0]}
         self.assertEqual(ledger.configure(supply, "0" * 31 + "1")["status"], "known")
         observation = {"source": "fixture", "observed_at_ns": now[0], "valid_for_seconds": 60,
-            "authorization": "authorized", "availability": "available", "included_only": "verified",
-            "experiment": {"configured_fraction": None, "enforcement": "verified",
-                           "measured_fraction": None}}
+            "authorization": "authorized", "availability": "available", "included_only": "verified"}
         accounts = []
         for index in range(2):
             account = "openai:" + str(index) * 64
@@ -796,9 +794,7 @@ class LifecycleGovernanceTests(unittest.TestCase):
         ledger.configure(supply, "0" * 31 + "1")
         account = "openai:" + "a" * 64
         observation = {"source": "fixture", "observed_at_ns": self.now, "valid_for_seconds": 60,
-            "authorization": "authorized", "availability": "available", "included_only": "verified",
-            "experiment": {"configured_fraction": None, "enforcement": "verified",
-                           "measured_fraction": None}}
+            "authorization": "authorized", "availability": "available", "included_only": "verified"}
         ledger.observe(account, observation, "0" * 31 + "2")
         first = ledger.admit("0" * 31 + "3", account, "0" * 31 + "4", binding_version=0)
         self.assertEqual(first["status"], "known")
@@ -987,9 +983,7 @@ class LifecycleGovernanceTests(unittest.TestCase):
                   "source": "fixture", "observed_at_ns": self.now}
         ledger.configure(supply, "0" * 31 + "1")
         observation = {"source": "fixture", "observed_at_ns": self.now, "valid_for_seconds": 60,
-            "authorization": "authorized", "availability": "available", "included_only": "verified",
-            "experiment": {"configured_fraction": None, "enforcement": "verified",
-                           "measured_fraction": None}}
+            "authorization": "authorized", "availability": "available", "included_only": "verified"}
         requests = []
         for index in range(2):
             account = "openai:" + str(index + 1) * 64
