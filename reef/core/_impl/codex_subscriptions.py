@@ -129,11 +129,9 @@ class CodexSubscriptions:
         if reason in {"codex_cli_unavailable", "codex_identity_unavailable", "codex_cli_check_failed",
                       "codex_home_untrusted"}:
             authorization = "unknown"
-        availability = {None: "available", "no_allowance": "limited",
-                        "included_only_unverified": "available"}.get(reason, "unknown")
         evidence = {"source": "codex_cli", "observed_at_ns": observed, "valid_for_seconds": 60 if reason else 600,
-                    "authorization": authorization, "availability": availability,
-                    "included_only": "unverified" if reason else "verified"}
+                    "authorization": authorization, "availability": "available" if reason is None else "unknown",
+                    "included_only": "unverified"}
         return ledger.observe(reference, evidence, ledger.fresh_id(), route_id=route, codex=report)
 
     def disconnect(self, route):

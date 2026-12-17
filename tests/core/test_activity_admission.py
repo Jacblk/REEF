@@ -237,6 +237,7 @@ class ActivityAdmissionTests(unittest.TestCase):
             "availability", "included_only")}
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
+        fields["availability"] = "restricted"
         from tests.core._resource_fixture import default_account_id
         self.assertEqual(self.core.observe_resources(default_account_id(self.core), fields, uuid4().hex)["status"], "known")
 
@@ -254,6 +255,6 @@ class ActivityAdmissionTests(unittest.TestCase):
         blocked = self.core.allocate_activities(
             [{"member_id": oauth, "operation_id": uuid4().hex, "objective": "OAuth allocation"}], uuid4().hex)
         self.assertEqual(blocked["reason"], "no_feasible_candidate", blocked)
-        self.assertEqual(blocked["result"]["excluded"][0]["reason"], "included_only_unverified")
+        self.assertEqual(blocked["result"]["excluded"][0]["reason"], "provider_restricted")
         self.assertEqual(self.model_requests, [])
         self.assertEqual("unverified", self.core.resource_snapshot()["observations"][0]["included_only"])

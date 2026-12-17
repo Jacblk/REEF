@@ -500,8 +500,8 @@ or tool calls, and no default cumulative journal limit. Existing durable turns
 preserve their saved policy. Members plan their own work using the advisory
 journal estimate in [activity admission](activity-admission.md#turn-policy-storage-and-migration).
 The execution journal no longer claims an entire turn at admission.
-Synthetic memory turns additionally retain the configured cumulative-token
-limit, including when compaction is enabled.
+Core profiles do not configure a cumulative token ceiling. Synthetic and ordinary
+turns both omit that limit, including when compaction is enabled.
 
 `InputBudgetPolicy` separately supplies a context window, response allowance,
 optional input cap and protocol reserve. It charges the complete local input and
@@ -658,14 +658,14 @@ original operation remain pinned across requests, compaction and tools.
 Held work retains its account. Unknown work also retains it until reconciliation
 or [verified isolation of one model dispatch](desktop-service.md#recover-an-interrupted-model-request).
 A quiet worker, timeout, reconnect or stale completion cannot release another
-turn's claim. Human-origin busy or applicable
-usage-denied wakes receive terminal original-ID refusals without a replay queue.
+turn's claim. Human-origin busy, unauthorized, or provider-restricted
+wakes receive terminal original-ID refusals without a replay queue.
 
 `Core.resource_snapshot` and `resource_events`, the corresponding protected
 service reads, and the member-scoped `resources` capability expose limits and
 observations without inference. `configure_resources` and `observe_resources`
 are trusted operator inputs, not GUI authority to invent availability. Missing
-included-only evidence blocks affected dispatches.
+authorization evidence blocks affected dispatches. An included-only field does not.
 Provider errors cannot create a balance or reset time.
 
 The harness accepts trusted dispatch-admission/result callbacks so Core can order

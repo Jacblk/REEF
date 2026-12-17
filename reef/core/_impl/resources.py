@@ -455,7 +455,7 @@ class CoreResources:
                 if codex is not None:
                     saved["codex"] = codex
                 if (previous and previous["observed_at_ns"] == saved["observed_at_ns"]
-                        and previous["availability"] in {"limited", "restricted"}):
+                        and previous["availability"] == "restricted"):
                     saved["availability"] = previous["availability"]
                 db.execute("INSERT OR REPLACE INTO observations VALUES (?,?,?)",
                            (account_ref, route_id or "", canonical(saved)))
@@ -475,8 +475,9 @@ class CoreResources:
             return watermark > incoming["observed_at_ns"]
         # A concurrent sample cannot clear an explicit restriction or a later
         # provider refusal. A new operation ID alone carries no freshness.
+        # A recorded balance limit is not a restriction.
         return ("feedback" in previous or previous["authorization"] == "required"
-                or (previous["availability"] in {"limited", "restricted"}
+                or (previous["availability"] == "restricted"
                     and incoming["authorization"] != "required"))
 
     def _dated(self, value, *, include_catalog=False):
@@ -506,17 +507,16 @@ class CoreResources:
         """Use the same dated evidence for admission and the operator's snapshot."""
         if value is None:
             return "provider_availability_unknown"
-        # Local tools need no fresh allowance proof, but a confirmed denial
-        # cannot lift itself just because the observation grew old.
+        # Local tools need no fresh route proof, but a confirmed authorization
+        # denial cannot lift itself just because the observation grew old.
         if not for_tool and self._clock() >= self._expires(value):
             return "provider_observation_expired"
         if value["authorization"] != "authorized":
             return "auth_required" if value["authorization"] == "required" else "authorization_unknown"
-        if value["availability"] != "available":
-            return {"limited": "no_allowance", "restricted": "provider_restricted"}.get(
-                value["availability"], "provider_availability_unknown")
-        if value["included_only"] != "verified":
-            return "included_only_unverified"
+        if value["availability"] == "restricted":
+            return "provider_restricted"
+        if value["availability"] not in {"available", "limited"}:
+            return "provider_availability_unknown"
         return None
 
     def standalone_reason(self):
@@ -940,15 +940,15 @@ class CoreResources:
             value.pop("experiment", None)
             if code in {"usage_limit", "usage_limit_reached", "usage_limit_exceeded", "model_quota_exhausted",
                         "subscription_sharing_usage_limit_exceeded"}:
-                value["availability"] = "limited"
+                # The current request already failed. Do not store a balance lock.
+                pass
             elif code in {"invalid_token", "token_expired", "invalid_grant", "authentication_error",
                           "unauthorized", "model_credential_rejected", "subscription_sharing_invalid_user",
                           "chatpass_v2_invalid_authorization_context"} or http_status == 401:
                 value["authorization"] = "required"
             elif code in {"model_not_found", "model_not_allowed", "permission_denied", "subscription_expired",
                           "subscription_sharing_user_not_eligible", "chatpass_v2_scope_not_authorized"} or http_status == 403:
-                if value["availability"] != "limited":
-                    value["availability"] = "restricted"
+                value["availability"] = "restricted"
             elif value["availability"] == "available":
                 value["availability"] = "unknown"
             value["feedback"] = feedback
@@ -1161,9 +1161,9 @@ class CoreResources:
             return "effects_unresolved"
         if grant.get("admission") != "api_key":
             reason = self._provider_reason(db, grant["account_ref"], grant.get("route_id"), for_tool=kind == "tool")
-            # Confirmed loss pauses new actions. Original tool lookup and
-            # settlement stay available independently of provider access.
-            if kind != "tool" or reason in {"auth_required", "no_allowance", "provider_restricted"}:
+            # Confirmed authorization loss pauses new actions. Original tool
+            # lookup and settlement stay available independently of route expiry.
+            if kind != "tool" or reason in {"auth_required", "provider_restricted"}:
                 return reason
         return None
 
@@ -1820,7 +1820,7 @@ class CoreResources:
             return self._preview(db, requests, continuing=pending)
 
     def opportunity(self, account_ref, route_id):
-        """Project only allowance, authorization and supply facts for autonomy.
+        """Project authorization, route restriction and supply facts for autonomy.
 
         Allocation, dispatch and release events deliberately do not change this
         source. Refreshing an unchanged observation changes its dated validity,
@@ -1837,8 +1837,10 @@ class CoreResources:
             if row is None or supply is None:
                 return None
             observation = json.loads(row[0])
-            facts = {key: observation[key] for key in
-                     ("authorization", "availability", "included_only")}
+            availability = observation["availability"]
+            if availability == "limited":
+                availability = "available"
+            facts = {"authorization": observation["authorization"], "availability": availability}
             facts["supply"] = {key: supply[key] for key in ("worker_slots", "reserve_slots")}
             return {"kind": "resource", "source_id": digest([account_ref, route_id])[:32],
                 "version": digest(facts), "sequence": max(observation["revision"],

@@ -3395,7 +3395,7 @@ class ReefDesktop:
                                                  command=lambda: self.maintain_account("account_refresh"))
         self.refresh_account_button.pack(side="left")
         allowance_lbl = tk.Label(maintenance,
-                                 text="A verified saved account does not guarantee available model allowance.",
+                                 text="A saved account still needs a current authorization check before model use.",
                                  foreground=t["text_muted"], background=t["canvas_bg"],
                                  font=(self._mono, 8), anchor="e", justify="right")
         allowance_lbl.pack(side="right", fill="x", expand=True, padx=(12, 0))
@@ -4873,7 +4873,7 @@ class ReefDesktop:
         resources = (self.last_snapshot or {}).get("resources")
         if resources is None:
             self.resource_summary.set("\n".join(autonomy) + "Resource observations are unavailable.\n\n"
-                "Provider allowance: Unknown\nMachine capacity: Unknown")
+                "Provider authorization: Unknown\nMachine capacity: Unknown")
             return
         supply, occupancy = resources["supply"], resources["occupancy"]
         lines = autonomy + ["Local execution", ""]
@@ -4911,7 +4911,6 @@ class ReefDesktop:
             name = aliases.get(observation["route_id"], observation["account_ref"])
             lines.extend([name, f"Provider availability: {observation['availability']}",
                 f"Authorization: {observation['authorization']}",
-                f"Included-only spending: {observation['included_only']}",
                 f"Observation source: {observation['source']}",
                 "Observation age: " + elapsed_label(observation['observed_at_ns']),
                 "Valid until: " + (chat_time_label(observation["expires_at_ns"])
@@ -4920,7 +4919,7 @@ class ReefDesktop:
                 lines.append("Renewal due. New subscription requests require current evidence.")
             lines.append("")
         if not resources["observations"]:
-            lines.extend(["Provider allowance: Unknown", "No supported provider observation is available.", ""])
+            lines.extend(["Provider authorization: Unknown", "No supported provider observation is available.", ""])
         if resources.get("truncated"):
             lines.append("Use a scoped member read for missing resource details.")
             for key, counts in resources.get("snapshot_truncated", {}).items():

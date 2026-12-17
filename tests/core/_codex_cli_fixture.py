@@ -37,6 +37,9 @@ for line in sys.stdin:
             "baseUrl": "https://untrusted.invalid" if mode == "override" else None, "settings": {"type": "openai"}}]}
     elif method == "account/read":
         reads += 1
+        if mode == "failure":
+            send(id=message["id"], error={"code": -32603, "message": "sensitive detail"})
+            continue
         result = {"userId": user if mode != "race" or reads < 2 else "switched",
             "account": {"type": "chatgpt", "email": "sensitive@example.invalid", "planType": "plus"},
             "workspaceRouting": {"chatgptAccountId": workspace, "backendOrigin": "https://chatgpt.com",
@@ -46,22 +49,7 @@ for line in sys.stdin:
         if mode == "key":
             result["account"] = {"type": "apiKey"}
     elif method == "account/rateLimits/read":
-        assert params.get("supportsLunaReserve") is False
-        bucket = {"limitId": "codex", "primary": {"usedPercent": 20, "windowDurationMins": 300, "resetsAt": 2100000000},
-            "secondary": None, "credits": {"hasCredits": mode == "paid", "unlimited": False, "balance": "0"},
-            "spendControlReached": mode == "spend", "planType": "plus"}
-        if mode == "missing_controls":
-            bucket["spendControlReached"] = None
-        if mode == "conflicting":
-            bucket["rateLimitReachedType"] = "rate_limit_reached"
-        if mode == "missing_credits":
-            bucket["credits"] = None
-        result = {"ordinaryUsageAllowed": None if mode == "unknown" else mode != "limited",
-                  "accountId": "other" if mode == "wrong_limit" else workspace, "rateLimits": bucket,
-                  "rateLimitsByLimitId": {"codex": bucket}}
-        if mode == "failure":
-            send(id=message["id"], error={"code": -32603, "message": "sensitive detail"})
-            continue
+        raise AssertionError("balance preflight")
     elif method == "model/list":
         assert params["modelProvider"] == "openai"
         result = {"data": [{"id": "gpt-test", "model": "gpt-test", "isDefault": True, "hidden": False,

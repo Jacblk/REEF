@@ -474,10 +474,10 @@ class AutonomousRuntimeTests(unittest.TestCase):
             self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
             return self.choose("tools.connect", {"capability": "resources"}, "observe-hard-limit")(request)
 
-        self.steps.append(allowance_exhausted)
+        self.steps.extend((allowance_exhausted, self.final("Continued without a balance.")))
         result = self.core.brain(member, "run", **{key: selected[key] for key in ("operation_id", "objective")})
-        self.assertNotEqual("completed", self.known(result)["operation_state"])
-        self.assertEqual(1, len(self.model_requests))
+        self.assertEqual("completed", self.known(result)["operation_state"])
+        self.assertEqual(2, len(self.model_requests))
 
     def test_resource_reader_tolerates_committed_writer_removing_optional_journal(self):
         ledger = self.core._resources
@@ -565,14 +565,14 @@ class AutonomousRuntimeTests(unittest.TestCase):
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
         self.known(self.core.observe_resources(self.core.accounts_snapshot()["accounts"][0]["account_id"], fields, uuid4().hex))
-        self.assertEqual([], self.candidates())
+        self.assertEqual([oauth], [item["member_id"] for item in self.candidates()])
         self.assertEqual("auth_required", self.core.autonomous_snapshot(paid)["reason"])
-        self.assertEqual("included_only_unverified", self.core.autonomous_snapshot(oauth)["reason"])
+        self.assertIsNone(self.core.autonomous_snapshot(oauth).get("reason"))
         self.core.model_access("paid-route").set_key("reef-test-api-key-value")
         found = self.candidates()
-        self.assertEqual([paid], [item["member_id"] for item in found])
+        self.assertCountEqual([paid, oauth], [item["member_id"] for item in found])
         self.assertNotIn("reef-test-api-key-value", str(found))
-        self.assertEqual("included_only_unverified", self.core.autonomous_snapshot(oauth)["reason"])
+        self.assertIsNone(self.core.autonomous_snapshot(oauth).get("reason"))
 
 
 if __name__ == "__main__":

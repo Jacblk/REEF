@@ -403,7 +403,7 @@ class AutonomousServiceTests(unittest.TestCase):
             from tests.core._resource_fixture import default_account_id
             self.core.observe_resources(default_account_id(self.core), {
                 "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
-                "valid_for_seconds": 3600, "authorization": "authorized", "availability": "limited",
+                "valid_for_seconds": 3600, "authorization": "authorized", "availability": "restricted",
                 "included_only": "verified"}, uuid4().hex)
             denied = uuid4().hex
             service.request("resume", member_id=member, operation_id=denied)

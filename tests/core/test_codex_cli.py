@@ -89,7 +89,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertTrue(check["eligible"], check)
             self.assertEqual(check["plan"], "plus")
             self.assertEqual(check["models"], {"gpt-test": ["high", "max"]})
-            self.assertEqual(check["primary"]["used_percent"], 20)
+            self.assertNotIn("primary", check)
             observation = self.core.resource_snapshot()["observations"][0]
             self.assertEqual(observation["source"], "codex_cli")
             self.assertNotIn("codex", observation)
@@ -102,7 +102,9 @@ class CodexSubscriptionTests(unittest.TestCase):
             rendered = json.dumps([link, explicit, snapshot, service.request("snapshot")])
             for private in ("private-workspace", "private-user", "sensitive", "ambient-credential"):
                 self.assertNotIn(private, rendered)
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            recorded = (self.control / "requests").read_text()
+            self.assertNotIn("turn/start", recorded)
+            self.assertNotIn("account/rateLimits/read", recorded)
             self.assertFalse((self.root / "accounts" / account).exists())
             self.assertEqual(self.maintain(service, account, "account_logout")["status"], "known")
             before = (self.control / "requests").read_text()
@@ -127,11 +129,15 @@ class CodexSubscriptionTests(unittest.TestCase):
             account = self.register(service)
             self.assertEqual(self.maintain(service, account)["status"], "known")
             self.connection(service)
-            for mode, expected in (("unknown", "provider_availability_unknown"), ("paid", "included_only_unverified"),
-                    ("missing_controls", "provider_availability_unknown"), ("conflicting", "no_allowance"),
-                    ("missing_credits", "included_only_unverified"), ("limited", "no_allowance"), ("spend", "no_allowance"), ("failure", "codex_cli_check_failed"),
-                    ("key", "codex_chatgpt_required"), ("logout", "codex_cli_login_required"),
-                    ("wrong_limit", "codex_account_mismatch"), ("workspace", "codex_account_mismatch"),
+            for mode in ("unknown", "paid", "missing_controls", "conflicting", "missing_credits",
+                         "limited", "spend", "wrong_limit"):
+                with self.subTest(mode=mode):
+                    self.mode(mode)
+                    checked = service.request("subscription_check", account_id=account)
+                    self.assertTrue(checked["result"]["eligible"], checked)
+                    self.assertIsNone(checked.get("reason"), checked)
+            for mode, expected in (("key", "codex_chatgpt_required"), ("logout", "codex_cli_login_required"),
+                    ("workspace", "codex_account_mismatch"),
                     ("user", "codex_account_mismatch"), ("race", "codex_account_mismatch"),
                     ("old", "codex_cli_update_required"), ("fallback", "codex_model_unavailable"),
                     ("override", "codex_provider_unsupported")):
@@ -192,7 +198,7 @@ class CodexSubscriptionTests(unittest.TestCase):
     def test_link_does_not_pin_or_refresh_an_identity_rejected_during_a_check(self):
         with CoreService(self.core) as service:
             account = self.register(service)
-            for mode in ("race", "wrong_limit"):
+            for mode in ("race",):
                 self.mode(mode)
                 rejected = self.maintain(service, account)
                 self.assertEqual((rejected["status"], rejected["reason"]), ("rejected", "codex_account_mismatch"))
@@ -232,11 +238,14 @@ class CodexSubscriptionTests(unittest.TestCase):
                 if sample.get("observed_at_ns") == now or time.monotonic() >= until:
                     break
                 time.sleep(.02)
-            self.assertEqual(sample["reason"], "no_allowance", sample)
-            self.assertEqual(sample["expires_at_ns"], now + 60_000_000_000)
+            self.assertTrue(sample["eligible"], sample)
+            self.assertIsNone(sample.get("reason"), sample)
+            self.assertEqual(sample["expires_at_ns"], now + 600_000_000_000)
             self.assertEqual(service.request("snapshot")["result"]["service"]["subscription_evidence"],
-                             {"state": "partial", "checked": 1, "unavailable": 1})
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+                             {"state": "checked", "checked": 1, "unavailable": 0})
+            recorded = (self.control / "requests").read_text()
+            self.assertNotIn("turn/start", recorded)
+            self.assertNotIn("account/rateLimits/read", recorded)
 
     def test_standalone_agent_reuses_one_login_and_never_switches_the_pinned_workspace(self):
         self.enterContext(patch.object(agent, "current_principal", return_value="local-operator"))
@@ -270,11 +279,11 @@ class CodexSubscriptionTests(unittest.TestCase):
     def test_refused_run_stays_refused_after_the_subscription_recovers(self):
         with CoreService(self.core) as service:
             member, account = self.connected(service)
-            self.mode("limited")
-            self.assertEqual(service.request("subscription_check", account_id=account)["reason"], "no_allowance")
+            self.mode("logout")
+            self.assertEqual(service.request("subscription_check", account_id=account)["reason"], "codex_cli_login_required")
             request = {"operation_id": uuid4().hex, "objective": "Never replay", "wait_seconds": 8}
             refused = self.core.brain(member, "run", **request)
-            self.assertEqual(refused["reason"], "no_allowance")
+            self.assertEqual(refused["reason"], "codex_cli_login_required")
             self.mode("")
             self.assertTrue(service.request("subscription_check", account_id=account)["result"]["eligible"])
             self.assertEqual(self.core.brain(member, "run", **request), refused)
@@ -298,10 +307,11 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.mode("quota")
             result = self.core.brain(member, "run", operation_id=uuid4().hex, objective="Check usage", wait_seconds=8)
             self.assertEqual(result["result"]["operation_state"], "held", result)
+            self.assertEqual(result["result"]["brain"]["reason"], "model_quota_exhausted")
             self.assertNotIn("sensitive", json.dumps(result))
             proof = service.request("accounts")["result"]["accounts"][0]["subscription"]
-            self.assertEqual(proof["reason"], "no_allowance")
-            self.assertFalse(proof["eligible"])
+            self.assertTrue(proof["eligible"], proof)
+            self.assertIsNone(proof.get("reason"), proof)
             self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 1)
 
     def test_cli_exit_before_input_restarts_preflight_without_repeating_a_turn(self):
@@ -317,7 +327,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             methods = (self.control / "requests").read_text()[offset:].splitlines()
             self.assertEqual(methods.count("thread/start"), 3)
             self.assertEqual(methods.count("turn/start"), 2)
-            self.assertEqual(methods.count("account/rateLimits/read"), 2)
+            self.assertNotIn("account/rateLimits/read", methods)
             self.assertNotIn("fenced_by", receipt["outcome"])
 
     def test_cli_exit_respects_disabled_retries_and_keeps_the_original_turn_held(self):
@@ -730,6 +740,9 @@ class CodexSubscriptionTests(unittest.TestCase):
                 return {item["connection_id"]: item["credential"]["ready"] for item in items}
             self.assertEqual(ready(), {"native": True, "not-available": False})
             self.mode("limited")
+            service.request("subscription_check", account_id=account)
+            self.assertEqual(ready(), {"native": True, "not-available": False})
+            self.mode("failure")
             service.request("subscription_check", account_id=account)
             self.assertFalse(any(ready().values()))
             self.assertEqual(self.maintain(service, account, "account_logout")["status"], "known")

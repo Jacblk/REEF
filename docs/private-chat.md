@@ -118,10 +118,10 @@ immediate attempt under the existing member/account/resource admission rules.
 The wake has its own durable original operation ID. A message saved for the human
 does not imply target retention, admitted execution, task acceptance or a reply.
 
-A busy member, an account owned by another active member, confirmed unavailable
-allowance, or another admission refusal produces a terminal wake result. The
-saved message remains separately observable. Releasing the account, recovering
-allowance, reconnecting or repeating the send cannot revive that wake. An
+A busy member, an account owned by another active member, a confirmed provider
+restriction, or another admission refusal produces a terminal wake result. The
+saved message remains separately observable. Releasing the account, clearing the
+restriction, reconnecting or repeating the send cannot revive that wake. An
 uncertain handoff stays unknown and is reconciled through original evidence;
 startup does not manufacture a replacement activity.
 
@@ -141,7 +141,7 @@ no inference. Neither a reply nor [accepting a collaboration](collaboration.md)
 is required. An agent chooses
 whether to publish a reply using `conversations.send`; completing an activity is
 not automatically a chat reply. Real model calls still require current
-included-only route evidence.
+authorization for the route. They do not require a balance reading.
 
 ## Short-term history custody
 
@@ -272,10 +272,10 @@ effects. It does not mark uncertain effects successful, release occupied
 accounts, or authorize replay. The synthetic milestone's journals and custody
 declarations are not silently converted to the ordinary policy.
 
-Ordinary ChatGPT turns do not add an unsupported output-token cap or a cumulative
-token budget. Existing request-size, context/compaction, request-timeout and
-storage safeguards remain. The explicitly budgeted synthetic profile retains
-its own stricter input/output contract. See [member memory](member-memory.md)
+Ordinary and synthetic turns do not add an unsupported output-token cap or a
+cumulative token budget from the core profile. Existing request-size,
+context/compaction, request-timeout and storage safeguards remain. See
+[member memory](member-memory.md)
 and [activity admission](activity-admission.md).
 
 ## Verification boundary

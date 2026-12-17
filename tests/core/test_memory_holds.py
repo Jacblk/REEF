@@ -235,7 +235,7 @@ class MemoryHoldTests(unittest.TestCase):
         self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
         self.assertEqual(self.model_requests[-1]["model"], "fixture-third")
 
-    def test_model_repair_preserves_consumed_tokens_and_exhaustion_stops_further_work(self):
+    def test_model_repair_preserves_consumed_tokens_without_a_profile_token_ceiling(self):
         self.enable_memories()
         self.core.register_openai("repair-target", model="fixture-target", reasoning_effort="none")
         member = self.member()
@@ -253,7 +253,7 @@ class MemoryHoldTests(unittest.TestCase):
             result["usage"] = {"input_tokens": 100, "output_tokens": 100}
             return result
 
-        self.steps.extend((first_step, next_step))
+        self.steps.extend((first_step, next_step, self.final("Continued past the former token ceiling.")))
         self.after_model = lambda request: self.allow_source(member, record["source"], readable=False) \
             if len(self.model_requests) == 1 else None
         held = self.core.brain(member, "run", operation_id=uuid4().hex,
@@ -266,10 +266,11 @@ class MemoryHoldTests(unittest.TestCase):
         self.allow_source(member, record["source"], recipients=[self.core.memory_recipient("repair-target")])
         self.core = self.reopen()
         result = self.core.brain(member, "resume", operation_id=uuid4().hex, wait_seconds=10)
-        self.assertEqual(result["result"]["operation_state"], "failed", result)
-        self.assertEqual(result["result"]["brain"]["reason"], "observed_token_budget_exceeded")
-        self.assertEqual(result["result"]["brain"]["usage"], {"input_tokens": 32700, "output_tokens": 102})
-        self.assertEqual(len(self.model_requests), 2)
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        usage = result["result"]["brain"]["usage"]
+        self.assertGreater(usage["input_tokens"] + usage["output_tokens"], 32768)
+        self.assertNotEqual(result["result"]["brain"].get("reason"), "observed_token_budget_exceeded")
+        self.assertEqual(len(self.model_requests), 3)
 
     def test_original_committed_effect_is_reconciled_before_required_source_hold(self):
         self.enable_memories()

@@ -98,6 +98,7 @@ class CoreServiceTests(unittest.TestCase):
             "availability", "included_only")}
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
+        fields["availability"] = "restricted"
         from tests.core._resource_fixture import default_account_id
         self.core.observe_resources(default_account_id(self.core), fields, uuid4().hex)
 
@@ -121,7 +122,7 @@ class CoreServiceTests(unittest.TestCase):
             self._mark_subscription_unverified()
             blocked = service.request("run", member_id=oauth_member, operation_id=uuid4().hex,
                                       objective="Subscription evidence is missing")
-            self.assertEqual(blocked["reason"], "included_only_unverified", blocked)
+            self.assertEqual(blocked["reason"], "provider_restricted", blocked)
             with self._offline_api_step():
                 admitted = service.request("run", member_id=paid_member, operation_id=uuid4().hex,
                                            objective="Use the ready API key")
@@ -177,7 +178,7 @@ class CoreServiceTests(unittest.TestCase):
         observation = self.core.resource_snapshot()["observations"][0]
         fields = {key: observation[key] for key in ("source", "valid_for_seconds", "authorization",
             "included_only")}
-        fields.update(availability="limited", observed_at_ns=time.time_ns())
+        fields.update(availability="restricted", observed_at_ns=time.time_ns())
         self.core.observe_resources(default_account_id(self.core), fields, uuid4().hex)
         with CoreService(self.core) as service:
             def members():
@@ -185,11 +186,11 @@ class CoreServiceTests(unittest.TestCase):
 
             before = members()
             self.assertEqual(before[cloud]["identity_state"], "registered")
-            self.assertEqual(before[cloud]["model_hold_reason"], "no_allowance")
+            self.assertEqual(before[cloud]["model_hold_reason"], "provider_restricted")
             self.assertNotIn("model_hold_reason", before[local])
             self.assertFalse(before[cloud]["lifecycle"]["b55_suspended"])
             denied = service.request("run", member_id=cloud, operation_id=uuid4().hex, objective="Wait")
-            self.assertEqual(denied["reason"], "no_allowance")
+            self.assertEqual(denied["reason"], "provider_restricted")
             with patch("reef.brains._impl.chat_tools_model.ChatToolsModel.step",
                        return_value=self.final("Local response")) as step:
                 op = uuid4().hex

@@ -360,7 +360,7 @@ Use the acceptance profile only with separate authorization for any command
 that stores a message, creates a group, or can wake a member. Ordinary members
 have chat and memory access from registration. The first chat operation can
 create local storage without a profile-wide pause. Use a dedicated acceptance
-profile. If included-only
+profile. If authorization
 evidence is absent, do not import invented evidence to force a
 model call. A human send may still store a message while the wake is refused.
 See [saving and waking](private-chat.md#saving-and-waking-are-different-effects)
@@ -400,7 +400,7 @@ A stored human message and each wake outcome are separate. Window close does
 not cancel a submitted message. A group wake exists only for a structured
 current-member selection. A literal `@` string, a quoted name, and an
 unselected draft do not wake. Closing the picker does not send. Busy or
-unverified allowance refuses that target's wake without a queue and without a
+a provider restriction refuses that target's wake without a queue and without a
 replacement operation. See
 [group mentions](group-chat.md#mentions-and-activity).
 

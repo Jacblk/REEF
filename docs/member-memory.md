@@ -53,9 +53,9 @@ evicted transient input is removed without silently erasing selected memory.
 Ordinary transcript maintenance retains minimum original-effect evidence while
 removing expired bodies. It does not authorize replay of unknown effects.
 
-Ordinary ChatGPT turns retain the no-total-token-budget policy and do not add the
-unsupported transport output-token cap. Synthetic profiles continue to use the
-explicit input/output budget contract described below. Native desktop/provider
+Ordinary and synthetic turns omit a cumulative token ceiling and do not add the
+unsupported transport output-token cap. Synthetic profiles still use the
+input-budget contract described below when no model window is configured. Native desktop/provider
 acceptance and optional H2 external encrypted backup/restore coverage remain unverified.
 
 The remaining sections document the preserved synthetic contract unless they
@@ -528,8 +528,9 @@ of final admission, compaction, saved summaries and resumed original operations.
 Budget and hold tests cover required reservation, ordered optional omission,
 actual serialized growth, enforced output allowance, trigger-independent
 admission, held restart, guest-independent maintenance, explicit revision
-adoption, lost repair replies, configured-model repair and cumulative budget
-exhaustion. They also combine an original committed effect with a later required
+adoption, lost repair replies and configured-model repair. A caller-supplied
+harness token ceiling is covered separately from the core profile. They also
+combine an original committed effect with a later required
 source hold and recover its original completion before continuing.
 Normal-switch tests exercise the public Core rebind route with an explicitly
 synthetic, budgeted source model and serialized DeepSeek requests through an

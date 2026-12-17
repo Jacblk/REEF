@@ -361,7 +361,6 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(len(self.driver.launches), 1)
 
     def test_subscription_refusal_holds_original_turn_until_fresh_evidence_and_resume(self):
-        from tests.core._resource_fixture import observe
         self.core.configure_request("reef-core", first_response_seconds=240, max_response_bytes=10 * 1024**2)
         member = self.create("Waiting")
         self.start(member)
@@ -374,14 +373,12 @@ class ProviderRoutingTests(unittest.TestCase):
         self.steps["OpenAI"].append(refusal)
         result = self.run_member(member, "Wait for renewed allowance", operation)
         self.assertEqual(result["result"]["operation_state"], "held", result)
+        self.assertEqual(result["result"]["brain"]["reason"], "model_quota_exhausted")
         self.core.configure_request("reef-core", first_response_seconds=30, max_response_bytes=8192)
         self.core = self.reopen()
         evidence = self.core.resource_snapshot(member)
-        self.assertEqual(evidence["observations"][0]["availability"], "limited")
+        self.assertEqual(evidence["observations"][0]["availability"], "available")
         self.assertEqual(evidence["occupancy"]["workers"], 0)
-        refused = self.core.brain(member, "resume", operation_id=uuid4().hex)
-        self.assertEqual(refused["reason"], "no_allowance", refused)
-        self.assertEqual(observe(self.core)["status"], "known")
         self.assertEqual(len(self.requests), 1)
         self.steps["OpenAI"].append(self.final("Continued"))
         resumed = self.core.brain(member, "resume", operation_id=uuid4().hex, target_operation_id=operation)

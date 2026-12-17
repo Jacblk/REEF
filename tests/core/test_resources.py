@@ -73,8 +73,8 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(self.ledger.admit_api_key(identity(4), identity(21), connection_id="local")["reason"],
                          "local_capacity_busy")
         self.assertEqual(self.ledger.dispatch(identity(10), identity(50), kind="model")["status"], "known")
-        self.ledger.observe(self.account, self.observation(availability="limited"), identity(45))
-        self.assertEqual(self.ledger.dispatch(identity(10), identity(51), kind="model")["reason"], "no_allowance")
+        self.ledger.observe(self.account, self.observation(availability="restricted"), identity(45))
+        self.assertEqual(self.ledger.dispatch(identity(10), identity(51), kind="model")["reason"], "provider_restricted")
         self.assertEqual(self.ledger.dispatch(identity(20), identity(52), kind="tool")["status"], "known")
 
     def test_stop_fences_new_and_rechecked_dispatch_and_preserves_effects(self):
@@ -214,7 +214,8 @@ class ResourceTests(unittest.TestCase):
         self.assertNotIn("experiment", observed)
         self.assertNotIn("experiment_configuration", self.ledger.snapshot())
         self.ledger.provider_feedback(self.account, {"code": "usage_limit_reached", "phase": "model"})
-        self.assertEqual("no_allowance", self.admit(operation=11)["reason"])
+        self.assertEqual("provider_availability_unknown", self.admit(operation=11)["reason"])
+        self.assertNotEqual("limited", self.ledger.snapshot()["observations"][0]["availability"])
 
     def test_new_process_cannot_reexecute_original_claimed_turn(self):
         self.provision()
@@ -342,8 +343,9 @@ class ResourceTests(unittest.TestCase):
         self.provision()
         self.admit()
         self.ledger.dispatch(identity(10), identity(30), kind="tool")
-        self.ledger.observe(self.account, self.observation(availability="limited"), identity(902))
-        self.assertEqual(self.ledger.dispatch(identity(10), identity(31), kind="tool")["reason"], "no_allowance")
+        self.ledger.observe(self.account, self.observation(availability="limited", included_only="unverified"), identity(902))
+        self.assertEqual("known", self.ledger.dispatch(identity(10), identity(31), kind="tool")["status"])
+        self.assertEqual("known", self.ledger.dispatch(identity(10), identity(32), kind="model")["status"])
         self.assertEqual(self.ledger.settle_dispatch(identity(10), identity(30), "settled")["status"], "known")
         self.ledger.observe(self.account, self.observation(authorization="required"), identity(903))
         self.assertEqual(self.ledger.dispatch(identity(10), identity(31), kind="tool")["reason"], "auth_required")
@@ -410,9 +412,11 @@ class ResourceTests(unittest.TestCase):
         self.provision()
         old = self.observation()
         self.now += 10_000_000_000
-        self.ledger.provider_feedback(self.account, {"code": "usage_limit_reached", "phase": "model"})
+        self.ledger.provider_feedback(self.account, {"code": "subscription_expired", "phase": "model"})
         self.assertEqual("observation_stale", self.ledger.observe(self.account, old, identity(902))["reason"])
-        self.assertEqual("no_allowance", self.admit()["reason"])
+        self.assertEqual("provider_restricted", self.admit()["reason"])
+        self.ledger.provider_feedback(self.account, {"code": "usage_limit_reached", "phase": "model"})
+        self.assertEqual("provider_restricted", self.admit(operation=11)["reason"])
 
     def test_one_feasible_candidate_needs_no_decision_inference(self):
         self.provision()

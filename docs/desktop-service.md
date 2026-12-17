@@ -268,9 +268,9 @@ durable turns keep their original policy. Individual request timeouts
 and evidence/storage safeguards remain. Service run, resume, allocation, and
 autonomous activity admit an API-key member when that connection's key is ready
 and the host has a free worker. Those paths do not read the ChatGPT subscription
-ledger, included-only ratios, or ChatGPT error codes. The Codex CLI route
-requires current trusted evidence of included-only coverage. A verified login
-alone cannot satisfy that gate. A direct
+ledger or ChatGPT balance fields. The Codex CLI route
+requires a current authorized identity and model catalog. A verified login
+alone cannot satisfy that gate, and a missing balance does not add another one. A direct
 foreground `brain()` call for an API-key member keeps that member's explicit
 route and does not enter the worker ledger unless service or allocation already
 reserved a worker. Direct
@@ -340,7 +340,7 @@ report receipt changes; resource changes have a separate versioned
 accepts an optional member filter. An old instance or expired cursor requires a
 fresh snapshot. Neither the read path nor reconnect initiates model requests or
 credential refresh. Accounts and resources separates provider accounts from local
-resource evidence; unknown allowance remains
+resource evidence; authorization and route availability remain
 visible. Ordinary members have chat and memory access from registration.
 The panel shows separate custody figures and warns about low chat storage,
 blocked local exports and unconfirmed export receipts. These warnings contain
@@ -355,7 +355,7 @@ Core can resume the original turn if the journal proves no input was handed
 off. It checks the member, original operation, generation, connection, account
 binding, permissions, host capacity and outstanding effects again. A temporary
 Codex availability failure can trigger a fresh check of the linked account.
-An explicit authorization or allowance denial still requires
+An explicit authorization denial or provider restriction still requires
 [access recovery](model-authentication.md#model-access-interruptions).
 
 The first check is due after two seconds. Repeated failures double the delay

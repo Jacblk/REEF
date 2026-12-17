@@ -154,10 +154,10 @@ All are **not run**. Keep these outside the restricted view and its timing.
 Follow [Linux acceptance](linux-acceptance.md) on a separately authorized
 system. None of these checks can turn the archive into a running profile.
 
-- **Live provider.** Obtain explicit allowance and a fresh operator-approved
-  binding. Verify included-only eligibility before one bounded request. Compare
-  original dispatch and provider usage evidence, and stop on ambiguity or possible
-  paid fallback.
+- **Live provider.** Obtain a fresh operator-approved binding. Confirm the
+  linked identity before one bounded request. Compare original dispatch and
+  provider usage evidence. A quota refusal ends that request only. Stop on
+  ambiguity or a possible paid fallback.
 - **KVM.** Use a non-root Linux host with KVM access, approved QEMU and a
   verified disposable image. Follow the boot, root, network and snapshot
   checks. Verify correct member binding, added volumes and isolation across
