@@ -544,7 +544,6 @@ class FirstVersionStableOperationBarTests(unittest.TestCase):
         obs = {
             "source": "b48", "observed_at_ns": self.now, "valid_for_seconds": 60,
             "authorization": "authorized", "availability": "available", "included_only": "verified",
-            "experiment": {"configured_fraction": None, "enforcement": "verified", "measured_fraction": None},
         }
         reqs = []
         for idx, member_id in enumerate((m1, m2), start=1):

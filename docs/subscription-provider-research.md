@@ -215,7 +215,7 @@ fallback to a separately billed API key.
 The [isolated dynamic tools option](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/README.md#L403-L416)
 allows a fresh ephemeral thread without built-in tools. Check the echoed
 isolation settings and require [workspace identity](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/README.md#L918-L945),
-model and effort support, and [current usage evidence](activity-admission.md#provider-evidence-and-the-selected-experiment).
+model and effort support, and [current usage evidence](activity-admission.md#provider-evidence).
 The [usage check in app-server](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/src/request_processors/account_processor.rs#L1323-L1350)
 ties ordinary usage permission to the active account. Only after these
 checks can the adapter start a single turn to propose text or Reef tool calls.
@@ -247,7 +247,7 @@ provider-side billing and the target VM remain separate acceptance work.
   other registrations or the user's home. Keep private credentials out of
   guests, logs, snapshots and tool messages. Require one-step adapters to
   return tool requests to REEF and to detect incomplete replies.
-- **Cost.** Apply the [existing admission checks](activity-admission.md#provider-evidence-and-the-selected-experiment)
+- **Cost.** Apply the [existing admission checks](activity-admission.md#provider-evidence)
   per account and route. Test exhausted quota, stale evidence, missing
   identity, paid overage enabled, revoked access and uncertain requests.
   Block dispatch when plan-only use cannot be established. Do not silently

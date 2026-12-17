@@ -124,7 +124,7 @@ class ServiceCapacityTests(unittest.TestCase):
 
         proof = self.core.resource_snapshot()["observations"][0]
         fields = {key: proof[key] for key in ("observed_at_ns", "source", "authorization", "availability",
-                                              "valid_for_seconds", "included_only", "experiment")}
+                                              "valid_for_seconds", "included_only")}
         for index in range(129):
             route = f"{index + 1:032x}"
             if index == 128:

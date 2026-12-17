@@ -701,17 +701,12 @@ def resource_view(value):
     for item in value.get("observations", []):
         if type(item) is not dict:
             continue
-        experiment = item.get("experiment") or {}
         observations.append({**{key: label(item.get(key)) for key in
             ("account_ref", "route_id", "source", "authorization", "availability", "included_only")},
             "observed_at_ns": _number(item.get("observed_at_ns")),
             "expires_at_ns": _number(item.get("expires_at_ns")),
-            "renewal_due": item.get("renewal_due") is True,
-            "experiment": {"configured_fraction": _number(experiment.get("configured_fraction")),
-                           "measured_fraction": _number(experiment.get("measured_fraction")),
-                           "enforcement": label(experiment.get("enforcement"))}})
+            "renewal_due": item.get("renewal_due") is True})
     decision = value.get("decision") or {}
-    experiment = value.get("experiment_configuration") or {}
     observed = value.get("host_observation")
     host = None
     if type(observed) is dict:
@@ -729,8 +724,6 @@ def resource_view(value):
         "host_observation": host, "capacity": capacity,
         "snapshot_truncated": _gaps(value),
         "truncated": bool(value.get("snapshot_truncated") or value.get("activities_truncated")),
-        "experiment_configuration": {"configured_fraction": _number(experiment.get("configured_fraction")),
-            **{key: label(experiment.get(key)) for key in ("enforcement", "scope", "account_ref")}},
         "decision": {key: label(decision.get(key)) for key in ("state", "reason")}}
 
 
@@ -4912,24 +4905,13 @@ class ReefDesktop:
             "Account use", f"Whole-turn account owners: {occupancy['account_owners']}",
             "An account remains owned during tool work and model pauses.",
             "New activities have no total deadline; individual requests retain timeouts.", ""])
-        configuration = resources["experiment_configuration"]
-        if configuration["configured_fraction"] is not None:
-            lines.extend([f"Selected experiment target: {configuration['configured_fraction']:.0%} of weekly allowance",
-                          f"Enforcement: {configuration['enforcement']}",
-                          f"Experiment account: {configuration['account_ref']}", ""])
         accounts = (self.last_snapshot or {}).get("accounts", [])
         aliases = {item["account_id"]: item["alias"] for item in accounts}
         for observation in sorted(resources["observations"], key=lambda item: not item["renewal_due"]):
             name = aliases.get(observation["route_id"], observation["account_ref"])
-            experiment = observation["experiment"]
-            fraction = experiment["configured_fraction"]
-            measured = experiment["measured_fraction"]
             lines.extend([name, f"Provider availability: {observation['availability']}",
                 f"Authorization: {observation['authorization']}",
                 f"Included-only spending: {observation['included_only']}",
-                "Configured weekly experiment: " + (f"{fraction:.0%}" if fraction is not None else "Not configured"),
-                "Measured experiment consumption: " + (f"{measured:.1%}" if measured is not None else "Unknown"),
-                f"Experiment enforcement: {experiment['enforcement']}",
                 f"Observation source: {observation['source']}",
                 "Observation age: " + elapsed_label(observation['observed_at_ns']),
                 "Valid until: " + (chat_time_label(observation["expires_at_ns"])

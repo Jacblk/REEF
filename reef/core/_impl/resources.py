@@ -9,7 +9,6 @@ ordering point.
 
 from contextlib import contextmanager, ExitStack
 import json
-import math
 import os
 import re
 import secrets
@@ -420,8 +419,8 @@ class CoreResources:
         if route_id is not None:
             _identifier(route_id)
         fields = {"source", "observed_at_ns", "valid_for_seconds", "authorization",
-                  "availability", "included_only", "experiment"}
-        if (type(observation) is not dict or set(observation) != fields
+                  "availability", "included_only"}
+        if (type(observation) is not dict or set(observation) - {"experiment"} != fields
                 or type(observation["source"]) is not str or not 1 <= len(observation["source"]) <= 80
                 or not observation["source"].isprintable()
                 or not _integer(observation["observed_at_ns"], 1, self._clock())
@@ -432,16 +431,6 @@ class CoreResources:
                 or observation["availability"] not in {"available", "limited", "unknown", "restricted"}
                 or observation["included_only"] not in {"verified", "unverified"}):
             raise ValueError("Invalid dated provider observation")
-        experiment = observation["experiment"]
-        if (type(experiment) is not dict or set(experiment) != {
-                "configured_fraction", "enforcement", "measured_fraction"}
-                or experiment["enforcement"] not in {"verified", "unverified"}):
-            raise ValueError("Invalid experiment observation")
-        for field in ("configured_fraction", "measured_fraction"):
-            value = experiment[field]
-            if value is not None and (type(value) not in (int, float)
-                    or not math.isfinite(value) or not 0 <= value <= 1):
-                raise ValueError("Invalid experiment fraction")
         request = {"action": "observe", "account_ref": account_ref, "route_id": route_id, "observation": observation}
         if codex is not None:
             request["codex"] = codex
@@ -449,6 +438,8 @@ class CoreResources:
             prior = self._prior(db, operation_id, request)
             if prior is not None:
                 return prior
+            if "experiment" in observation:
+                raise ValueError("Invalid dated provider observation")
             refused = self._admission_refusal(db, operation_id, request)
             if refused is not None:
                 return refused
@@ -484,17 +475,15 @@ class CoreResources:
             return watermark > incoming["observed_at_ns"]
         # A concurrent sample cannot clear an explicit restriction or a later
         # provider refusal. A new operation ID alone carries no freshness.
-        experiment = previous["experiment"]
         return ("feedback" in previous or previous["authorization"] == "required"
                 or (previous["availability"] in {"limited", "restricted"}
-                    and incoming["authorization"] != "required")
-                or (experiment["configured_fraction"] is not None and experiment["measured_fraction"] is not None
-                    and experiment["measured_fraction"] >= experiment["configured_fraction"]))
+                    and incoming["authorization"] != "required"))
 
     def _dated(self, value, *, include_catalog=False):
         expiry = self._expires(value)
         notice = min(300_000_000_000, (expiry - value["observed_at_ns"]) // 10)
         dated = dict(value, expires_at_ns=expiry, renewal_due=self._clock() >= expiry - notice)
+        dated.pop("experiment", None)
         if not include_catalog:
             dated.pop("codex", None)
         return dated
@@ -528,17 +517,10 @@ class CoreResources:
                 value["availability"], "provider_availability_unknown")
         if value["included_only"] != "verified":
             return "included_only_unverified"
-        experiment = value["experiment"]
-        fraction = experiment["configured_fraction"]
-        if fraction is not None:
-            if experiment["enforcement"] != "verified":
-                return "experiment_enforcement_unverified"
-            if experiment["measured_fraction"] is not None and experiment["measured_fraction"] >= fraction:
-                return "no_allowance"
         return None
 
     def standalone_reason(self):
-        """Check headroom for a foreground direct experiment without claiming a service worker."""
+        """Check headroom for a foreground direct run without claiming a service worker."""
         with self._database() as db:
             if self._setting(db, "supply") is not None:
                 return self._worker_reason(db)
@@ -954,8 +936,8 @@ class CoreResources:
                              (account_ref, route_id or "")).fetchone()
             value = json.loads(row[0]) if row is not None else {
                 "source": "provider_response", "observed_at_ns": self._clock(), "valid_for_seconds": 60,
-                "authorization": "unknown", "availability": "unknown", "included_only": "unverified",
-                "experiment": {"configured_fraction": None, "enforcement": "unverified", "measured_fraction": None}}
+                "authorization": "unknown", "availability": "unknown", "included_only": "unverified"}
+            value.pop("experiment", None)
             if code in {"usage_limit", "usage_limit_reached", "usage_limit_exceeded", "model_quota_exhausted",
                         "subscription_sharing_usage_limit_exceeded"}:
                 value["availability"] = "limited"
@@ -1665,8 +1647,6 @@ class CoreResources:
                 "activities": activities, "observations": observations,
                 "snapshot_truncated": {"activities": {"available": total, "returned": len(activities)}} if total > len(activities) else {},
                 "limits": {"turn_elapsed_seconds": None, "model_request_count": None},
-                "experiment_configuration": {"configured_fraction": .15, "enforcement": "unverified",
-                    "scope": "selected_experiment_only", "account_ref": None},
                 "decision": self._setting(db, "decision", {"state": "not_connected",
                     "reason": "no_allocation_observation", "observed_at_ns": None}),
                 "ledger_storage": {"limit_bytes": None, "admission_bytes": None,
@@ -1858,7 +1838,7 @@ class CoreResources:
                 return None
             observation = json.loads(row[0])
             facts = {key: observation[key] for key in
-                     ("authorization", "availability", "included_only", "experiment")}
+                     ("authorization", "availability", "included_only")}
             facts["supply"] = {key: supply[key] for key in ("worker_slots", "reserve_slots")}
             return {"kind": "resource", "source_id": digest([account_ref, route_id])[:32],
                 "version": digest(facts), "sequence": max(observation["revision"],

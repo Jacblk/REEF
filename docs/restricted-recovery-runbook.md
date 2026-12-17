@@ -156,8 +156,7 @@ system. None of these checks can turn the archive into a running profile.
 
 - **Live provider.** Obtain explicit allowance and a fresh operator-approved
   binding. Verify included-only eligibility before one bounded request. Compare
-  original dispatch and provider usage evidence, check the separate 15%
-  experiment against measured allowance, and stop on ambiguity or possible
+  original dispatch and provider usage evidence, and stop on ambiguity or possible
   paid fallback.
 - **KVM.** Use a non-root Linux host with KVM access, approved QEMU and a
   verified disposable image. Follow the boot, root, network and snapshot

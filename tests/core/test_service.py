@@ -95,7 +95,7 @@ class CoreServiceTests(unittest.TestCase):
         observation = self.core.resource_snapshot()["observations"][0]
         fields = {key: observation[key] for key in (
             "source", "observed_at_ns", "valid_for_seconds", "authorization",
-            "availability", "included_only", "experiment")}
+            "availability", "included_only")}
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
         from tests.core._resource_fixture import default_account_id
@@ -176,7 +176,7 @@ class CoreServiceTests(unittest.TestCase):
         self.core.bind_model(local, "loopback")
         observation = self.core.resource_snapshot()["observations"][0]
         fields = {key: observation[key] for key in ("source", "valid_for_seconds", "authorization",
-            "included_only", "experiment")}
+            "included_only")}
         fields.update(availability="limited", observed_at_ns=time.time_ns())
         self.core.observe_resources(default_account_id(self.core), fields, uuid4().hex)
         with CoreService(self.core) as service:

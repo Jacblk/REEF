@@ -91,8 +91,7 @@ class ActivityRecoveryTests(unittest.TestCase):
         self.core.observe_resources(default_account_id(self.core), {
             "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
             "valid_for_seconds": 3600, "authorization": "authorized", "availability": "limited",
-            "included_only": "verified", "experiment": {"configured_fraction": .15,
-                "enforcement": "verified", "measured_fraction": .15}}, uuid4().hex)
+            "included_only": "verified"}, uuid4().hex)
 
     def test_automatic_tool_lookup_needs_neither_inference_retries_nor_remaining_allowance(self):
         member, commits = self.prepare_commit()

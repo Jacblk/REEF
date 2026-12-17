@@ -404,8 +404,7 @@ class AutonomousServiceTests(unittest.TestCase):
             self.core.observe_resources(default_account_id(self.core), {
                 "source": "authorized_offline_fixture", "observed_at_ns": time.time_ns(),
                 "valid_for_seconds": 3600, "authorization": "authorized", "availability": "limited",
-                "included_only": "verified", "experiment": {"configured_fraction": .15,
-                    "enforcement": "verified", "measured_fraction": .15}}, uuid4().hex)
+                "included_only": "verified"}, uuid4().hex)
             denied = uuid4().hex
             service.request("resume", member_id=member, operation_id=denied)
             self.wait_for(lambda: service.request("lookup", operation_id=denied),

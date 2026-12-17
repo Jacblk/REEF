@@ -234,7 +234,7 @@ class ActivityAdmissionTests(unittest.TestCase):
         observation = self.core.resource_snapshot()["observations"][0]
         fields = {key: observation[key] for key in (
             "source", "observed_at_ns", "valid_for_seconds", "authorization",
-            "availability", "included_only", "experiment")}
+            "availability", "included_only")}
         fields["observed_at_ns"] = time.time_ns()
         fields["included_only"] = "unverified"
         from tests.core._resource_fixture import default_account_id

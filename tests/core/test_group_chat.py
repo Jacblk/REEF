@@ -449,8 +449,7 @@ class GroupChatTests(unittest.TestCase):
             from tests.core._resource_fixture import default_account_id
             self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
                 "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
-                "authorization": "authorized", "availability": "limited", "included_only": "verified",
-                "experiment": {"configured_fraction": .15, "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)
+                "authorization": "authorized", "availability": "limited", "included_only": "verified"}, uuid4().hex)
             operation = uuid4().hex
             sent = self.send(service, group, body="No allowance",
                 mentions=[member], operation_id=operation)

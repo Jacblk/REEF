@@ -1,5 +1,6 @@
 """Durable resource admission through the Core-owned ledger interface."""
 
+import json
 import tempfile
 import threading
 import unittest
@@ -33,9 +34,7 @@ class ResourceTests(unittest.TestCase):
     def observation(self, **changes):
         value = {"source": "fixture_route", "observed_at_ns": self.now,
             "valid_for_seconds": 60, "authorization": "authorized",
-            "availability": "available", "included_only": "verified",
-            "experiment": {"configured_fraction": .15, "enforcement": "verified",
-                           "measured_fraction": .01}}
+            "availability": "available", "included_only": "verified"}
         value.update(changes)
         return value
 
@@ -212,7 +211,8 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual("provider_availability_unknown", self.admit()["reason"])
         observed = self.ledger.snapshot()["observations"][0]
         self.assertEqual(1_000_000_000_000, observed["observed_at_ns"])
-        self.assertEqual(.15, observed["experiment"]["configured_fraction"])
+        self.assertNotIn("experiment", observed)
+        self.assertNotIn("experiment_configuration", self.ledger.snapshot())
         self.ledger.provider_feedback(self.account, {"code": "usage_limit_reached", "phase": "model"})
         self.assertEqual("no_allowance", self.admit(operation=11)["reason"])
 
@@ -315,12 +315,21 @@ class ResourceTests(unittest.TestCase):
                     request["operation_id"] = identity(100 + round_number)
         self.assertEqual([identity(2), identity(2), identity(2), identity(1)], chosen)
 
-    def test_configured_experiment_is_not_measured_or_verified_enforcement(self):
+    def test_experiment_configuration_is_rejected_and_a_stored_quota_does_not_block(self):
         self.provision()
-        unverified = {"configured_fraction": .15, "enforcement": "unverified", "measured_fraction": None}
-        self.ledger.observe(self.account, self.observation(experiment=unverified), identity(902))
-        self.assertEqual("experiment_enforcement_unverified", self.admit()["reason"])
-        self.assertIsNone(self.ledger.snapshot()["observations"][0]["experiment"]["measured_fraction"])
+        with self.assertRaisesRegex(ValueError, "Invalid dated provider observation"):
+            self.ledger.observe(self.account, self.observation(experiment={
+                "configured_fraction": .15, "enforcement": "unverified", "measured_fraction": None}), identity(902))
+        with self.ledger._database(write=True) as db:
+            row = db.execute("SELECT data FROM observations").fetchone()
+            stored = json.loads(row[0])
+            stored["experiment"] = {"configured_fraction": .15, "enforcement": "unverified",
+                                    "measured_fraction": .2}
+            db.execute("UPDATE observations SET data=?", (json.dumps(stored),))
+        self.assertEqual("known", self.admit()["status"])
+        published = self.ledger.snapshot()
+        self.assertNotIn("experiment", published["observations"][0])
+        self.assertNotIn("experiment_configuration", published)
 
     def test_tool_reconciliation_is_independent_of_provider_observation_expiry(self):
         self.provision()

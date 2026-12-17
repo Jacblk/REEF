@@ -201,8 +201,7 @@ class PrivateChatTests(unittest.TestCase):
             from tests.core._resource_fixture import default_account_id
             self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
                 "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
-                "authorization": "authorized", "availability": "limited", "included_only": "verified",
-                "experiment": {"configured_fraction": .15, "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)
+                "authorization": "authorized", "availability": "limited", "included_only": "verified"}, uuid4().hex)
             operation = uuid4().hex
             sent = service.request("conversation_send", conversation_id=conversation,
                 body="Retain this even without allowance.", operation_id=operation)
@@ -238,8 +237,7 @@ class PrivateChatTests(unittest.TestCase):
             self.core.bind_model(remote, "api-route")
             limited = self.core.observe_resources(default_account_id(self.core), {"source": "authorized_offline_fixture",
                 "observed_at_ns": time.time_ns(), "valid_for_seconds": 3600,
-                "authorization": "authorized", "availability": "limited", "included_only": "verified",
-                "experiment": {"configured_fraction": .15, "enforcement": "verified", "measured_fraction": .01}}, uuid4().hex)
+                "authorization": "authorized", "availability": "limited", "included_only": "verified"}, uuid4().hex)
             self.assertEqual(limited["status"], "known", limited)
 
             for member, step in ((local, local_step), (remote, remote_step)):

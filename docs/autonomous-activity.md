@@ -124,7 +124,7 @@ not rank members by productivity or relationships, promise a minimum share, or
 preempt an existing account owner. One subscription account belongs to one
 member's whole activity at a time; Reef adds no provider request-count limit.
 For a member using Codex CLI, unknown allowance, unverified included-only use,
-unverified experimental enforcement, and exhausted or occupied resources remain
+and exhausted or occupied resources remain
 blocking facts. An API-key member is gated on a ready key and local worker
 capacity, and is not blocked by those ChatGPT allowance facts.
 
@@ -245,7 +245,6 @@ inferred from this projection.
 
 Offline checks exercise real policy, conversation, resource and service stores
 with substituted external model and Habitat I/O. They do not establish native
-Linux graphical/IME behavior, live provider execution, enforcement of the 15%
-weekly subscription experiment, or the optional H2 encrypted external backup and
+Linux graphical/IME behavior, live provider execution, or the optional H2 encrypted external backup and
 restricted restore scheme. No additional provider-spend or deployment
 authorization follows from these tests.

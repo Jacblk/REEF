@@ -360,8 +360,8 @@ Use the acceptance profile only with separate authorization for any command
 that stores a message, creates a group, or can wake a member. Ordinary members
 have chat and memory access from registration. The first chat operation can
 create local storage without a profile-wide pause. Use a dedicated acceptance
-profile. If included-only and
-experiment evidence is absent, do not import invented evidence to force a
+profile. If included-only
+evidence is absent, do not import invented evidence to force a
 model call. A human send may still store a message while the wake is refused.
 See [saving and waking](private-chat.md#saving-and-waking-are-different-effects)
 and [verification](activity-admission.md#verification-boundary).
