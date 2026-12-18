@@ -431,7 +431,7 @@ export const AppProvider: React.FC<{
       const next = existing ? await client.connectProfile(LOCAL_REEF_ID) : await client.createLocalReef();
       changeConnection(next);
       setStore(await client.getProfiles());
-      if (!existing && next.connected && next.profileId === LOCAL_REEF_ID) setRoute("onboarding");
+      if (!existing && next.connected && next.profileId === LOCAL_REEF_ID) setRoute("chat");
     } catch {
       changeConnection({ profileId: LOCAL_REEF_ID, mode: "local", connected: false, detail: "preparation_failed" });
     }

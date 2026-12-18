@@ -225,7 +225,7 @@ software manager leaves the data and running work intact.
 
 ### Other connection options
 
-- **Open Interactive Preview** uses synthetic data without creating local state in Core.
+- **Open Interactive Preview** is labeled as sample data. It uses synthetic data without creating local state in Core.
 - For an independently managed local service, choose **Local Linux** and
   enter its private profile root. Leave the checkout blank for the packaged
   bridge. `--root` and `REEF_CORE_ROOT` also select existing services.

@@ -99,6 +99,15 @@ Group visibility continues to require joining the group.
 
 ## Saving and waking are different effects
 
+The desktop draws the outgoing line when the operator sends it and keeps
+that operation id. History replaces the line with the stored copy. A missing
+receipt uses lookup and does not send a second copy. One clock reads the
+open transcript every second, unless the reader has scrolled away from the
+latest line, and reads the conversation directory every five seconds. While
+a wake is admitted, running, or dispatching, the transcript shows a writing
+line that is not stored. Reopening the chat shows only published messages.
+**Queued to wake** and **Deferred** are separate from **Saved**.
+
 The desktop shows **Saved** for local retention. Outgoing history also shows
 each wake and, when available, the state and reason from its original activity
 receipt. A failed wake can coexist with a saved message. A running turn,

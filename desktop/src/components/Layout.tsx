@@ -33,6 +33,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     updatePreferences,
     refreshSnapshot,
     connectProfile,
+    openLocalReef,
     activeProfile,
     toasts,
     dismissToast,
@@ -368,6 +369,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 )}
               </div>
             ))}
+          </div>
+        )}
+
+        {connection.connected && connection.mode === "demo" && (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-amber-50 px-5 py-2 text-xs text-amber-950 dark:bg-amber-500/15 dark:text-amber-100">
+            <span>{t.app.previewSample}</span>
+            {client.createLocalReef && (
+              <button type="button" className="font-semibold underline underline-offset-2 cursor-pointer" onClick={() => void openLocalReef()}>
+                {t.local.create}
+              </button>
+            )}
           </div>
         )}
 

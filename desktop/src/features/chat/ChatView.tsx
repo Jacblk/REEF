@@ -41,6 +41,15 @@ import { useHumanDirectory } from "../../state/useHumanDirectory";
 import { WakeStatus } from "./WakeStatus";
 import { useDirectoryReader } from "./useDirectoryReader";
 import { LOCAL_REEF_ID } from "../../../electron/shared";
+import {
+  DIRECTORY_BEAT_MS,
+  HISTORY_BEAT_MS,
+  beatDue,
+  isLocalMessage,
+  mergeHistory,
+  outgoingMessage,
+  replyInProgress,
+} from "./conversationWatch";
 
 interface SendReceipt extends Pick<ChatMessage, "wake" | "wakes"> {
   publication_requested?: boolean;
@@ -74,6 +83,7 @@ export const ChatView: React.FC = () => {
     setSelectedConversationId,
     openMemberWorkspace,
     changeChat,
+    setSettingsSection,
     pushToast,
     copyText,
     uncertainOps,
@@ -134,6 +144,11 @@ export const ChatView: React.FC = () => {
 
   const members = snapshot?.members ?? [];
   const firstMember = connection.profileId === LOCAL_REEF_ID && snapshot?.registered_members === 0;
+  const needsModel = connection.mode !== "demo" && !!snapshot && snapshot.connections.length === 0;
+  const openModels = () => {
+    setSettingsSection("providers");
+    setRoute("settings");
+  };
   const memberById = useMemo(() => {
     const map = new Map(members.map((m) => [m.member_id, m]));
     return map;
@@ -154,7 +169,7 @@ export const ChatView: React.FC = () => {
   const messages = history.filter((msg) => msg.conversation_id === selectedConversationId).map((msg) => ({
     ...msg,
     author_name: msg.author_name || displayName(msg.author_id),
-    is_human: msg.author_id === humanId,
+    is_human: isLocalMessage(msg) || msg.author_id === humanId,
     retention_saved: msg.retention_saved ?? true,
   }));
   const groupDetail = group && group.conversation_id === selectedConversationId ? {
@@ -238,7 +253,7 @@ export const ChatView: React.FC = () => {
         if (reply.status !== "known" || reply.result?.conversation_id !== convId ||
             !Array.isArray(reply.result.messages)) {
           setHistoryIssue(reply.reason ?? "service_reply_unknown");
-          setMessages([]);
+          setMessages((prev) => prev.filter(isLocalMessage));
           setOlderCursor(0);
           setGroupDetail(null);
           return;
@@ -248,7 +263,7 @@ export const ChatView: React.FC = () => {
         if (!before) setSavedReceipt(null);
         setHumanId(page.human_id);
         const list = page.messages.filter((msg) => msg.expires_ns > Date.now() * 1e6);
-        setMessages((prev) => before ? [...list, ...prev] : list);
+        setMessages((prev) => mergeHistory(list, prev, page.human_id, before > 0));
         setOlderCursor(page.next_cursor);
       } finally {
         if (revision === historyRevision.current) setLoadingHistory(false);
@@ -337,35 +352,40 @@ export const ChatView: React.FC = () => {
     return () => { groupRevision.current++; };
   }, [selectedConversationId, isGroup, loadGroupDetail]);
 
-  // Refresh the loaded directory pages and the active roster independently of
-  // transcript scrolling. Slow reads finish before another round can start.
+  // One watch: history is the live cursor, and the directory shares a slower beat.
+  // Reading the latest selection from a ref keeps the clock from restarting.
+  const watch = useRef({ conversationId: selectedConversationId, group: false, jump: false });
+  watch.current = { conversationId: selectedConversationId, group: !!isGroup, jump: showJumpLatest };
+  const historyFlight = useRef(false);
   useEffect(() => {
+    let directoryAt = Date.now();
     const timer = setInterval(() => {
-      if (document.hidden || refreshing.current) return;
-      refreshing.current = true;
-      void Promise.allSettled([
-        loadConversations("", selectedConversationId, true),
-        loadInvitations("", true),
-        selectedConversationId && isGroup ? loadGroupDetail(selectedConversationId) : undefined,
-      ]).finally(() => { refreshing.current = false; });
-    }, 5000);
+      if (document.hidden) return;
+      const now = Date.now();
+      const { conversationId, group, jump } = watch.current;
+      if (beatDue(now, directoryAt, DIRECTORY_BEAT_MS) && !refreshing.current) {
+        directoryAt = now;
+        refreshing.current = true;
+        void Promise.allSettled([
+          loadConversations("", conversationId, true),
+          loadInvitations("", true),
+          conversationId && group ? loadGroupDetail(conversationId) : undefined,
+        ]).finally(() => { refreshing.current = false; });
+      }
+      if (!conversationId || jump || historyFlight.current) return;
+      historyFlight.current = true;
+      void loadHistory(conversationId).finally(() => { historyFlight.current = false; });
+    }, HISTORY_BEAT_MS);
     return () => clearInterval(timer);
-  }, [selectedConversationId, isGroup, loadConversations, loadGroupDetail, loadInvitations]);
+  }, [loadConversations, loadGroupDetail, loadHistory, loadInvitations]);
 
-  useEffect(() => {
-    if (!selectedConversationId || showJumpLatest || loadingHistory || sending) return;
-    const timer = setInterval(() => {
-      if (!document.hidden) void loadHistory(selectedConversationId);
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [selectedConversationId, showJumpLatest, loadingHistory, sending, loadHistory]);
-
+  const writing = replyInProgress(messages);
   useEffect(() => {
     const el = transcriptRef.current;
     if (el && !showJumpLatest) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages.length, showJumpLatest]);
+  }, [messages.length, showJumpLatest, writing]);
 
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null || !groupDetail) return [];
@@ -401,8 +421,19 @@ export const ChatView: React.FC = () => {
     composerRef.current?.focus();
   };
 
-  const showReceipt = async (receipt: SendReceipt) => {
+  const dropOutgoing = (operationId: string) => {
+    setMessages((prev) => prev.filter((message) => message.message_id !== "local:" + operationId));
+  };
+
+  const restoreDraft = (body: string, tags: MentionTag[]) => {
+    setDraft(body);
+    setMentions(tags);
+  };
+
+  const showReceipt = async (receipt: SendReceipt, body = "", tags: MentionTag[] = []) => {
     if (!receipt.saved) {
+      dropOutgoing(receipt.operation_id);
+      if (body) restoreDraft(body, tags);
       pushToast("warning", lang === "zh" ? "消息未保存。" : "Message was not saved.");
       return;
     }
@@ -420,13 +451,19 @@ export const ChatView: React.FC = () => {
     if (!trimmed) return;
     const conversationId = activeConversation.conversation_id;
     const operationId = generateOperationId();
+    const tags = mentions;
     const args: Record<string, unknown> = {
       conversation_id: conversationId, body: trimmed, operation_id: operationId,
     };
     if (isGroup && groupDetail) {
-      args.mentions = mentions.map((m) => m.memberId);
+      args.mentions = tags.map((m) => m.memberId);
       args.membership_id = groupDetail.membership_id;
     }
+    const author = snapshot?.current_human?.human_id || humanId;
+    setMessages((prev) => [...prev, outgoingMessage(conversationId, operationId, trimmed, author)]);
+    setDraft("");
+    setMentions([]);
+    setMentionQuery(null);
     setSending(true);
     setSavedReceipt(null);
     try {
@@ -435,17 +472,21 @@ export const ChatView: React.FC = () => {
         args, () => request<SendReceipt>("conversation_send", args, "normal"));
       const receipt = reply.result;
       if (receipt?.operation_id === operationId && receipt.publication_requested === false) {
+        dropOutgoing(operationId);
+        restoreDraft(trimmed, tags);
         const stage = validId(receipt.staging_operation_id ?? "") ? " · " + receipt.staging_operation_id : "";
         pushToast("warning", (lang === "zh" ? "上传中断，消息尚未发布。可以编辑草稿后再发送。"
           : "Upload interrupted. The message was not published. You can edit and send this draft.") + stage);
       } else if (reply.status === "rejected") {
+        dropOutgoing(operationId);
+        restoreDraft(trimmed, tags);
         pushToast("warning", translateReason(reply.reason, lang));
       } else if (reply.status !== "known" || receipt?.operation_id !== operationId ||
           receipt.conversation_id !== conversationId || typeof receipt.saved !== "boolean") {
         recordUncertainOp({ operationId, kind: "message", targetId: conversationId, profileId: connection.profileId });
       } else {
         clearUncertainOp(operationId);
-        await showReceipt(receipt);
+        await showReceipt(receipt, trimmed, tags);
       }
     } finally {
       setSending(false);
@@ -477,7 +518,10 @@ export const ChatView: React.FC = () => {
       clearUncertainOp(settledSend.operationId);
       void showReceipt({ ...receipt, operation_id: settledSend.operationId, conversation_id: conversationId, saved: true });
     } else if (receipt.saved === false) {
+      const pending = history.find((message) => message.message_id === "local:" + settledSend.operationId);
       clearUncertainOp(settledSend.operationId);
+      setMessages((prev) => prev.filter((message) => message.message_id !== "local:" + settledSend.operationId));
+      if (pending && !draft) setDraft(pending.body);
       pushToast("warning", lang === "zh" ? "消息未保存。" : "Message was not saved.");
     }
   }, [settledSend, clearUncertainOp, lang, pushToast]);
@@ -725,6 +769,17 @@ export const ChatView: React.FC = () => {
 
       {/* Main Chat Pane */}
       <section className="flex min-w-0 flex-1 flex-col bg-[var(--bg-app)]">
+        {connection.localWarning && (
+          <p role="status" className="border-b border-[var(--border-subtle)] px-6 py-2 text-xs text-[var(--text-secondary)]">
+            {t.local[connection.localWarning]}
+          </p>
+        )}
+        {needsModel && (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-6 py-2 text-xs text-[var(--text-secondary)]">
+            <span>{t.chat.modelMissing}</span>
+            <Button size="sm" variant="secondary" onClick={openModels}>{t.chat.addModel}</Button>
+          </div>
+        )}
         {!activeConversation ? (
           <div className="flex flex-1 items-center justify-center">
             <EmptyState
@@ -732,7 +787,7 @@ export const ChatView: React.FC = () => {
               title={firstMember ? t.local.next : t.chat.emptyTitle}
               body={firstMember ? t.local.first : t.chat.emptyBody}
               action={firstMember ? (
-                <Button variant="primary" onClick={() => setRoute("onboarding")}>{t.app.navOnboarding}</Button>
+                <Button variant="primary" onClick={() => setRoute("onboarding")}>{t.onboarding.proposeButton}</Button>
               ) : (
                 <div className="flex gap-2">
                   <Button
@@ -895,6 +950,14 @@ export const ChatView: React.FC = () => {
                     </div>
                   </div>
                 ))
+              )}
+
+              {writing && (
+                <div role="status" className="flex gap-3">
+                  <div className="max-w-[74%] rounded-2xl rounded-tl-sm border border-dashed border-[var(--border-subtle)] px-4 py-2.5 text-sm text-[var(--text-muted)]">
+                    {t.chat.writing}
+                  </div>
+                </div>
               )}
 
               {showJumpLatest && (

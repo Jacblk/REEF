@@ -117,8 +117,9 @@ Select a connection and, for a subscription, a verified account from that
 provider. An interrupted assignment must use the original operation ID.
 Changing the binding does not start work.
 
-**Interactive Preview** uses local example data and simulated actions. Avoid
-entering real keys or passwords there. Local and SSH profiles use the selected
+**Interactive Preview** is labeled as sample data. It uses local example data
+and simulated actions and does not write a Reef profile. Avoid entering real
+keys or passwords there. Local and SSH profiles use the selected
 Core's private storage. Entered secrets travel over the protected request
 channel and never appear in snapshots or operation lookups.
 

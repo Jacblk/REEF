@@ -312,6 +312,12 @@ class ChatToolsModel:
                 payload["reasoning_effort"] = self.reasoning_effort
             if budget is not None:
                 payload["max_tokens"] = budget
+            # Ollama reads keep_alive on /v1/chat/completions and keeps the
+            # model loaded for that duration after the request. Other Chat
+            # Completions servers are left unchanged.
+            endpoint = urlsplit(self.endpoint)
+            if endpoint.port == 11434 and (endpoint.hostname or "").lower() in self._LOOPBACK_HOSTS:
+                payload["keep_alive"] = "30m"
             if chat_tools:
                 payload["tools"] = chat_tools
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
