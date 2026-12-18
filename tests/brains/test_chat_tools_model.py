@@ -104,7 +104,33 @@ class TestChatToolsModel(unittest.TestCase):
         self.assertEqual(res["response_id"], "chatcmpl-ok")
         self.assertEqual(seen["headers"]["Authorization"], "Bearer sk-chat-secret")
         self.assertEqual(seen["body"]["tools"][0]["function"]["name"], "echo")
+        self.assertNotIn("keep_alive", seen["body"])
 
+    def test_ollama_loopback_asks_the_model_to_stay_loaded(self) -> None:
+        seen = {}
+
+        def fake_transport(endpoint, body, headers, settings, guard, guard_args, **kwargs):
+            seen["body"] = json.loads(body.decode("utf-8"))
+            return 200, _chat_sse(
+                {"id": "chatcmpl-warm", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]},
+                "[DONE]",
+            )
+
+        model = ChatToolsModel(
+            None,
+            endpoint="http://127.0.0.1:11434/v1/chat/completions",
+            auth_method="none",
+            transport=fake_transport,
+        )
+        model.step(
+            model="llama3.2",
+            input_items=[{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "ping"}]}],
+            tools=[],
+            guard=lambda action, args: True,
+        )
+        self.assertEqual(seen["body"]["keep_alive"], "30m")
+
+    def test_step_reports_auth_and_secret_echo(self) -> None:
         m401 = ChatToolsModel(
             self.broker,
             endpoint="http://127.0.0.1:8000/v1/chat/completions",

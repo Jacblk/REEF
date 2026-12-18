@@ -1,8 +1,10 @@
 # Speed and ease of use
 
 Research note for REEF at `f6fb49f`, 18 December 2026. This pass records
-tags, comparable open-source software, and a proposed order of work. It does
-not change runtime behavior. Public documents were read for the named
+tags, comparable open-source software, and a proposed order of work. The
+desktop and Ollama request changes that followed are listed in
+[What changed](#what-changed). Habitat, disk cache, NAT, and the Codex
+process policy are unchanged. Public documents were read for the named
 projects. Those projects were not installed or timed on this machine. REEF
 observations are from the tree at this commit.
 
@@ -339,6 +341,19 @@ model provider.
 Memory selection stays with
 [long-term-memory-research.md](long-term-memory-research.md). This note does
 not reopen it.
+
+## What changed
+
+The desktop draws an outgoing line when the operator sends it, and replaces
+that line with the stored copy when history contains it. A missing receipt
+still uses the original lookup and does not send a second copy. One clock
+reads history once a second and the conversation directory every five
+seconds. While a wake is admitted, running, or dispatching, the transcript
+shows a provisional “writing” line. A reconnect shows only published
+messages. Saved, queued, and deferred wakes use different words. Preview is
+labeled as sample data. A new local Reef opens on the conversation, with the
+existing member proposal one step away. Chat Completions calls to loopback
+port 11434 send Ollama `keep_alive` of `30m`.
 
 ## Sources
 

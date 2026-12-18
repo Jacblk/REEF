@@ -99,6 +99,14 @@ python -B -m reef.core --root "$CORE_ROOT" login openai --model gpt-6.1-sol
 # Register a local loopback server with auth_method=none (no key required)
 python -B -m reef.core --root "$CORE_ROOT" register-local --connection local-ollama --provider Ollama --model llama3.2
 
+Ollama unloads a model after five minutes by default. Reef sends
+`keep_alive` of `30m` on Chat Completions requests to loopback port `11434`,
+which is the Ollama preset. That asks Ollama to keep the model loaded for
+30 minutes after the request. Set `OLLAMA_KEEP_ALIVE` on the Ollama server
+when every client, including a preload, should use another duration. A
+negative value keeps the model loaded until Ollama exits. This request stays
+on the Core host. It is not sent from the guest.
+
 # Register a Custom HTTPS compatible endpoint
 python -B -m reef.core --root "$CORE_ROOT" register-api-key \
   --provider Custom --connection my-gateway --protocol openai-chat \

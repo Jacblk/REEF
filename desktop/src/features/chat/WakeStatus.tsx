@@ -52,10 +52,10 @@ export function WakeStatus({ message, displayName, reload }: {
 }) {
   const { t, lang, openMemberWorkspace, connection } = useApp();
   const labels: Record<string, string> = {
-    refused: t.chat.wakeFailed, pending: t.chat.wakePending, dispatching: t.chat.wakePending,
-    accepted: t.chat.wakePending, queued: t.chat.wakePending, admitted: t.chat.running,
+    refused: t.chat.wakeFailed, pending: t.chat.wakeQueued, dispatching: t.chat.wakePending,
+    accepted: t.chat.wakePending, queued: t.chat.wakeQueued, admitted: t.chat.running,
     running: t.chat.running, completed: t.chat.completed, ended: t.chat.ended, cancelled: t.chat.stopped,
-    held: t.chat.paused, auth_required: t.chat.paused, waiting_permission: t.chat.paused,
+    held: t.chat.wakeDeferred, auth_required: t.chat.paused, waiting_permission: t.chat.paused,
     failed: t.chat.failed, unknown: t.chat.uncertain, isolated: t.chat.isolated,
   };
   const wakes = message.wakes ?? (message.wake ? [message.wake] : []);
