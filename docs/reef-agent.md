@@ -31,19 +31,21 @@ with an API key, `CodexCLI` with a linked ChatGPT login, `AnthropicMessagesModel
 `DeepSeekResponsesModel`, or `ChatToolsModel` for OpenAI-compatible remote HTTPS
 or local loopback endpoints).
 
-On Linux, `CodexCLI` uses the host's [official client](browser-signin.md#local-use)
-for a single model step. Each short-lived process must confirm an ephemeral
-thread with no environments, isolated dynamic tools and an empty tool list.
-Reef supplies a constrained JSON request. A returned tool proposal still
-requires ordinary Reef authorization and dispatch. The client cannot select
-a different provider or account. An incomplete exchange stays uncertain.
+On Linux, `CodexCLI` runs the [official client](browser-signin.md#local-use)
+for one model step. Core gives each registration its own Codex home. This
+standalone operator uses `CODEX_HOME` when set, and `~/.codex` otherwise.
+A check runs `codex login status` and `codex debug models`. A step runs
+`codex exec` and stops when that process reports a local tool or a second
+model turn. A returned tool proposal still requires ordinary Reef
+authorization and dispatch. The client cannot select a different provider
+or account. An incomplete exchange stays uncertain.
 
 The standalone operator links the current Codex user and workspace with
 `login` and retains a private identity digest. `status` shows the local link.
-`models` rechecks identity and usage. `logout` removes only this profile's
-link, leaving the CLI signed in and the identity pinned. No member receives
-the CLI login or its configuration. Keep the delegated workspace separate
-from the agent root and the CLI home.
+`models` rechecks identity and the model catalog. `logout` removes only this
+profile's link, leaving the CLI signed in and the identity pinned. No member
+receives the CLI login or its configuration. Keep the delegated workspace
+separate from the agent root and the CLI home.
 
 ## Local operator
 

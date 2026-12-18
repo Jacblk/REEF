@@ -36,7 +36,7 @@ not established by that run.
 ## Subscription and interrupted chat checks
 
 The [Codex CLI checks](../tests/core/test_codex_cli.py) use an executable
-protocol fixture to validate identity pinning, allowance, model choice,
+fixture to validate identity pinning, separate account homes, model choice,
 credential changes and original-operation recovery. The [Grok and Kimi
 Code checks](../tests/core/test_coding_subscriptions.py) exercise device
 login, cancellation, renewal, session isolation and member tool proposals.

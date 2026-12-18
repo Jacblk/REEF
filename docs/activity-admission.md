@@ -250,6 +250,14 @@ documented integrations. Check installed versions on the host separately.
 | Grok | `grok-cli` | `1.0.112` | Host operator | Private feed or offline import, with a separate Grok CLI sign-in |
 | Kimi-Code | `kimi-code-cli` | `2.10.0` | Host operator | Private feed or offline import, with a separate Kimi Code sign-in |
 
+The OpenAI pin is the npm release in
+[the profile-local install](browser-signin.md#optional-profile-local-cli-installation).
+That release must provide `codex login status`, `codex debug models` and
+`codex exec --json`. GitHub Copilot stays on `microsoft-copilot-sdk==2.0.6`.
+Grok stays on `@xai-official/grok@1.0.112` and Kimi Code on
+`@moonshot-ai/kimi-code@2.10.0`, matching
+[model authentication](model-authentication.md).
+
 See [model authentication](model-authentication.md) for adapter installation
 and login. The service reports only the reader's linked or verified routes
 in `subscription_evidence`. `partial` means at least one current proof is

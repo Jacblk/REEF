@@ -46,12 +46,13 @@ The client must support `codex login status`, `codex debug models` and
 `codex exec --json` for a ChatGPT login. A member step is one `codex exec` in
 that registration's home. If the process reports a local command or a second
 model turn, Core stops it and does not treat the step as completed. See the
-[protocol notes](subscription-provider-research.md) for the earlier app-server
-checks.
+[earlier app-server review](subscription-provider-research.md#earlier-app-server-review)
+for the checks that preceded this path. The documented install pin remains
+`@openai/codex@0.179.0-alpha.3`.
 
 ### Optional profile-local CLI installation
 
-The npm release tested for tool isolation is a **prerelease**. If you
+The pinned npm release is a **prerelease**. If you
 accept that version, the example below installs it in a new directory
 under an existing Linux Core profile. It leaves the system-wide CLI
 unchanged. Use a trusted Node.js installation and run the commands as the

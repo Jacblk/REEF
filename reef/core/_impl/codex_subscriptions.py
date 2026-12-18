@@ -1,4 +1,4 @@
-"""Link a Core route to one user and workspace of the host's Codex CLI."""
+"""Link a Core registration to one ChatGPT user and workspace in its own Codex home."""
 
 import threading
 

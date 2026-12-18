@@ -56,8 +56,8 @@ export function AuthorizationPanel({ initialProvider }: { initialProvider: strin
   const codex = account?.provider === "OpenAI";
   const retired = codex && codexProblem(account) === "codex_relink_required";
   const instructions = zh
-    ? "在 Core 主机上用运行 Core 的系统用户执行 codex login，选择 ChatGPT 登录。Reef 通过官方 CLI 调用模型，不复制登录凭证。"
-    : "On the Core host, run codex login as the Core user and choose ChatGPT. Reef uses the official CLI and does not copy its credentials.";
+    ? "在 Core 主机上，于该登记的私有 Codex 目录中执行 codex login，并选择 ChatGPT 登录。Reef 通过官方 CLI 调用模型，不复制登录凭证。"
+    : "On the Core host, run codex login inside this registration's private Codex home and choose ChatGPT. Reef uses the official CLI and does not copy its credentials.";
   const keys = snapshot.connections.filter((c) => c.auth_method === "api_credentials");
   const members = account ? snapshot.account_bindings.filter((item) => item.account_id === account.account_id) : [];
   const observation = account?.account_ref ? snapshot.resources?.observations.find((o) =>

@@ -902,7 +902,7 @@ def account_connection_copy(snapshot):
         lines.append("API-key connections use core-saved keys via " + command + " or `reef.core login <service>`.")
     has_oauth = any(item.get("auth_method") == "oauth" for item in connections)
     if has_oauth or not connections:
-        lines.append("OpenAI subscriptions use the Codex CLI login on the Core host.")
+        lines.append("OpenAI subscriptions use a private Codex CLI login for each registration.")
     return "\n".join(lines)
 
 
@@ -5856,7 +5856,7 @@ class ReefDesktop:
         elif check.get("reason") == "codex_relink_required":
             message = "This sign-in is retired. Register a Codex account and rebind the member."
         else:
-            message = "Run codex login on the Core host as the Core user, then choose Link Codex CLI."
+            message = "Run codex login in this registration's Codex home as the Core user, then choose Link Codex CLI."
             if check.get("reason"):
                 message += "  " + check["reason"]
         if current.get("state") == "verified" and current.get("renewal"):

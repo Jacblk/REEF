@@ -18,8 +18,8 @@ full design history maintained on `design`.
 
 The brains module exposes reusable `ReefAgentBackend`, `CodexCLI` and
 `OpenAIResponsesModel` implementations. Core owns the harness and member
-authorization. The official Codex CLI owns its ChatGPT session and serves
-isolated model steps. The API-key adapter uses the public Responses API. Workspace tools execute as root inside the member's Debian guest.
+authorization. The official Codex CLI owns each registration's ChatGPT session
+and serves one model step from that registration's home. The API-key adapter uses the public Responses API. Workspace tools execute as root inside the member's Debian guest.
 Core handles member requests to save, restore or start the VM independently of
 the guest dispatcher. Credentials never
 enter the guest image, disk or tool channel. This ownership does not require

@@ -104,7 +104,7 @@ python3 -B -m reef.core --root "$REEF_CORE_ROOT" set-api-key --connection my-gat
 python3 -B -m reef.core --root "$REEF_CORE_ROOT" connections
 ```
 
-在桌面端 **设置与系统 → 授权中心** 可以关联 Linux Core 主机上的 Codex CLI 登录，或通过设备码登录 GitHub Copilot、Grok Build 和 Kimi Code。Codex、Grok 和 Kimi Code 需在 Core 主机安装官方客户端。详见 [模型连接与认证](docs/model-authentication.md) 和 [订阅账号](docs/browser-signin.md)。
+在桌面端 **设置与系统 → 授权中心** 可以为每个登记关联各自的 Codex CLI 登录，或通过设备码登录 GitHub Copilot、Grok Build 和 Kimi Code。Codex、Grok 和 Kimi Code 需在 Core 主机安装官方客户端。详见 [模型连接与认证](docs/model-authentication.md) 和 [订阅账号](docs/browser-signin.md)。
 
 #### 第 4 步：启动 Core 后台服务
 

@@ -53,7 +53,7 @@ and never opens a network listening port:
 - **Remote sign-in** on macOS, Windows and Linux uses the installed `/usr/local/bin/reef-ssh` command. The native password path verifies a pinned host fingerprint. The owner can choose a system OpenSSH key with an already verified host. Passwords stay out of saved profiles. Managed users change their initial password before opening a workspace.
 - **Manual SSH key profiles** run `ssh -T -o BatchMode=yes ... python3 -B <checkout>/tools/reef_desktop_bridge.py --root <core_root>` over stdio. A manually configured local or SSH key profile can select `--socket` for an existing UID binding. Profile data and databases stay on the Linux host.
 - **Dual-lane safety dispatch:** Direct human containment (`lifecycle_control`), activity stop, interrupt, and receipt lookup run on a dedicated priority worker pool so a slow Stage B termination review cannot block urgent controls.
-- **Account access over SSH** stays on the Core host. The desktop can open a provider's fixed device verification page. Codex uses the official client on the host. No login port forwarding is needed.
+- **Account access over SSH** stays on the Core host. The desktop can open a provider's fixed device verification page. Codex signs in with the official client in each registration's home on the host. No login port forwarding is needed.
 - **Privacy & non-destructive close:** Closing the desktop window disconnects the bridge without stopping Core or cancelling workers. Private `reviewer_note` text is fetched on demand into local modal memory only and cleared immediately on close, blur, disconnect, or unmount.
 
 ```sh
@@ -104,7 +104,7 @@ Use matching desktop, bridge and Core versions. Open **Settings**.
   filter them, create a connection, save a key or choose a default. Changing a
   default leaves existing member bindings intact.
 - **Authorization center** manages subscription accounts and saved API keys.
-  Link the host's Codex CLI login for OpenAI. GitHub Copilot,
+  Link each OpenAI registration's Codex CLI login. GitHub Copilot,
   Grok Build and Kimi Code use a device code on a provider-specific page
   without an SSH tunnel. Install [the official coding clients](model-authentication.md#grok-build-and-kimi-code-on-linux)
   on the Linux host that runs Core. An unavailable client has setup instructions
@@ -962,7 +962,7 @@ Do not set `DISPLAY=:0` or disable X access controls. Reef accepts loopback
 X11 forwarding in an SSH session and refuses direct network displays.
 Only the window is forwarded. Core and the Unix socket stay on the host.
 Keep SSH connected while using the window. For [Codex sign-in](browser-signin.md),
-run `codex login` on the Reef host as the user running Core.
+run `codex login` in that registration's Codex home on the Reef host, as the user running Core.
 
 ### Windows Remote Desktop
 

@@ -113,7 +113,7 @@ python3 -B -m reef.core --root "$REEF_CORE_ROOT" connections
 ```
 
 Once connected, you can also use **Settings & System → Model providers**.
-Manage API keys, link the Core host's Codex CLI login or start device sign-in for GitHub Copilot,
+Manage API keys, link each registration's Codex CLI login or start device sign-in for GitHub Copilot,
 [Grok Build and Kimi Code](docs/model-authentication.md#grok-build-and-kimi-code-on-linux)
 under **Authorization center**. Codex, Grok Build and Kimi Code require their official clients
 on the Linux Core host. Use **Members → Change model** to

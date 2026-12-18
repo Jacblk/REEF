@@ -205,20 +205,30 @@ above are support guidance.
 
 ## Replacing the OpenAI browser flow
 
-The [official authentication guide](https://developers.openai.com/codex/auth/)
-describes CLI-managed login and credential storage. Reuse the host session
-through the [app-server protocol](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/README.md).
-The client owns sign-in and renewal. Reef reads a bounded account and workspace
-projection and pins the identity digest. There is no token importer or
+Each registration now keeps `accounts/<account_id>/codex` as its `CODEX_HOME`.
+The official CLI owns that login. A check runs `codex login status` and
+`codex debug models`. A member step runs one `codex exec` in that home and
+stops when the process reports a local tool or a second model turn. Reef
+reads the stored ChatGPT identity claims. The documented install pin remains
+[`@openai/codex@0.179.0-alpha.3`](browser-signin.md#optional-profile-local-cli-installation).
+See [local use](browser-signin.md#local-use).
+
+### Earlier app-server review
+
+The review at `a34725a` considered one host session through the
+[app-server protocol](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/README.md).
+The client owned sign-in and renewal. Reef read a bounded account and workspace
+projection and pinned the identity digest. There was no token importer or
 fallback to a separately billed API key.
 
-The [isolated dynamic tools option](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/README.md#L403-L416)
-allows a fresh ephemeral thread without built-in tools. Check the echoed
-isolation settings and require [workspace identity](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/README.md#L918-L945),
-model and effort support, and [current usage evidence](activity-admission.md#provider-evidence).
+The review used the [isolated dynamic tools option](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/README.md#L403-L416)
+for a fresh ephemeral thread without built-in tools. It required the echoed
+isolation settings, [workspace identity](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/README.md#L918-L945),
+model and effort support, and the usage evidence described at that time in
+[provider evidence](activity-admission.md#provider-evidence).
 The [usage check in app-server](https://github.com/openai/codex/blob/74d685f14c11ba00b6e2b53e727348cf23be168d/codex-rs/app-server/src/request_processors/account_processor.rs#L1323-L1350)
-ties ordinary usage permission to the active account. Only after these
-checks can the adapter start a single turn to propose text or Reef tool calls.
+tied ordinary usage permission to the active account. Those checks were
+the gate before one turn that could propose text or Reef tool calls.
 
 The Linux CLI `0.179.0-alpha.3` with an empty home returned the expected
 signed-out status, twelve catalog entries and an isolated thread. The
@@ -228,7 +238,8 @@ account and usage response with zero inference requests. A second local
 test used a mock model endpoint and confirmed a single request with zero
 CLI tools and the selected model and effort. Those tests substituted the
 test endpoint outside the product. [Offline tests](../tests/core/test_codex_cli.py)
-also simulate account, allowance, transport and tool handling. A real subscribed account,
+now exercise separate account homes, identity, the model catalog and one
+`codex exec` step. A real subscribed account,
 provider-side billing and the target VM remain separate acceptance work.
 
 ## What to verify before release

@@ -33,7 +33,7 @@ does not rewrite member selections.
   center**. Check the origin before saving a key for a custom endpoint.
   Environment lookup is opt-in and uses the Core service environment.
 - For a local server, loopback means the Core host, including over SSH.
-- For a subscription, register in **Authorization center**. Link the Core host's Codex CLI login or use the device sign-in offered for the selected provider.
+- For a subscription, register in **Authorization center**. Link that registration's Codex CLI login, or use the device sign-in offered for the selected provider.
   Select a verified registration explicitly in **Members → Change model**.
   Switching to a direct connection releases the previous account binding.
   Verification alone does not establish subscription availability, spending
@@ -283,9 +283,10 @@ billing paths automatically.
   server's own availability still apply.
 - **API keys** require a valid key for the selected connection. An operator
   replaces a rejected key or restores provider access.
-- **OpenAI via Codex CLI** checks the signed-in user, workspace, provider,
-  model, reasoning effort and tool isolation before dispatch. It does not
-  request allowance windows. Plan labels are informational.
+- **OpenAI via Codex CLI** checks the signed-in user, workspace,
+  model and reasoning effort in that registration's Codex home before dispatch.
+  A member step stops when the CLI reports a local tool or a second model turn.
+  The check does not request allowance windows. Plan labels are informational.
   Core accepts only the CLI's own dated evidence on this route. A failed
   check blocks the request. The CLI handles renewal.
 - **Client-managed subscriptions** rely on the provider's SDK or CLI to
