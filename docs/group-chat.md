@@ -130,9 +130,11 @@ does not send, so an input-method commit stays in the draft. Escape closes the
 picker. Later keys leave it closed until `@` is typed again. Closing or
 refreshing a picker never sends a message.
 
-The visible desktop independently refreshes the conversation directory,
-pending invitations and selected roster every five seconds while idle.
-A slow refresh finishes before the next round. For a directory with
+The visible desktop uses one clock. It reads the open transcript every
+second unless the reader has scrolled away from the latest line. It
+refreshes the conversation directory, pending invitations and selected
+roster every five seconds. A slow directory read finishes before the next
+directory beat. For a directory with
 several pages open, each background tick reads at most one page. The
 desktop follows fresh cursors to the previous depth and replaces the
 loaded window together. Loading another page manually takes precedence.

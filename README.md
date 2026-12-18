@@ -230,7 +230,7 @@ There is also a standalone filesystem-only agent loop CLI (`python3 -B -m reef.b
 - [Interface & behavior contracts](docs/contracts.md)
 - [Development & testing workflow](docs/development.md)
 - [Validation scope & evidence limits](docs/validation.md)
-- [Speed and ease of use](docs/speed-usability-research.md) — tags, comparable open-source software, and a proposed order of work. No runtime change.
+- [Speed and ease of use](docs/speed-usability-research.md) — outgoing lines, one conversation watch, Ollama keep-alive, and the comparison notes.
 - [Member memory glossary](GLOSSARY.md)
 - [Publication preservation & provenance](PUBLICATION_NOTES.md)
 

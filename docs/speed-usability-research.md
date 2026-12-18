@@ -21,7 +21,7 @@ product and would not shorten an ordinary reply.
 | Must every reply wait for a machine? | [OpenHands](#openhands-keeps-the-sandbox-off-the-ordinary-path) | Chat and credentials stay on the host. Start the guest when a tool needs it. |
 | Is a faster VMM the chat fix? | [Firecracker](#firecracker-e2b-and-qemu-microvm-solve-a-shorter-job), [E2B](#firecracker-e2b-and-qemu-microvm-solve-a-shorter-job), [QEMU microvm](#firecracker-e2b-and-qemu-microvm-solve-a-shorter-job) | Keep the durable Debian disk. Measure boot-to-dispatcher before changing the machine type. |
 | What actually slows the guest? | [QEMU cache modes](#qemu-documents-the-disk-cache-and-the-user-network) and [passt](#qemu-documents-the-disk-cache-and-the-user-network) | Disk cache and user-mode NAT affect guest work, not the host model call. |
-| How do local models avoid a cold load? | [Ollama keep-alive](#ollama-keeps-a-model-resident-and-reef-does-not-ask-it-to) | The server default is five minutes. REEF's OpenAI-compatible call does not send `keep_alive`. |
+| How do local models avoid a cold load? | [Ollama keep-alive](#ollama-keeps-a-model-resident-and-reef-does-not-ask-it-to) | The server default is five minutes. This tree sends `keep_alive` of `30m` on loopback port 11434. |
 | What must the member reread? | [Long-term memory note](long-term-memory-research.md) | Keep the already chosen rule: a small selection, details on demand. |
 
 ## Tags
@@ -42,9 +42,12 @@ proposal to split the repository.
 | Agent loop | One model step, then Reef tools | [Reef-owned execution](reef-agent.md); Codex `exec` is closed at the end of the step | OpenHands |
 | Memory | Immutable revisions and disclosure | [Memory research](long-term-memory-research.md) | Letta, Graphiti, Codex, Mem0, Hermes, OpenClaw |
 | Approvals | Separate local decision model | [Laya measurements](local-decisions-benchmark.md): about 172 ms to 1.0 s, one active inference | Ollama's warm-process idea, applied only to this service |
-| Clients | Electron over a local socket or SSH | Snapshot, directory, and history each repeat every 5 seconds | Zulip long-poll |
+| Clients | Electron over a local socket or SSH | One clock: history every 1 second, directory every 5 seconds; the service snapshot stays at 5 seconds | Zulip long-poll |
 
-## What the current path does
+## What the path did at f6fb49f
+
+The notes in this section describe `f6fb49f`, before the desktop and Ollama
+changes in [What changed](#what-changed).
 
 A chat send does not draw the new line until Core returns a saved receipt
 and the desktop reloads history. The draft stays up while that request is
@@ -72,8 +75,8 @@ and not shown. Nothing in the desktop listens for those deltas.
 
 Ollama is registered as OpenAI-compatible chat at
 `http://localhost:11434/v1/chat/completions`
-([api_providers.py](../reef/core/_impl/api_providers.py)). That payload has
-no `keep_alive` field.
+([api_providers.py](../reef/core/_impl/api_providers.py)). At `f6fb49f` that
+payload has no `keep_alive` field.
 
 The guest is a full Debian 13 disk on `q35` with KVM, virtio-blk
 (`cache=none`), virtio-net, and QEMU user NAT. QMP can report a running VM
@@ -265,11 +268,10 @@ seconds, a negative number to stay loaded, or `0` to unload.
 
 The server variable applies no matter which endpoint the client uses. The
 per-request field is specified for the native generate and chat APIs. REEF
-calls `/v1/chat/completions` and does not send `keep_alive`, so a quiet
-member falls off the default five-minute timer between turns. The first
-practical step is to say that in the local-model setup and to point at
-`OLLAMA_KEEP_ALIVE` or a preload. Adding a native-API field is a later,
-separate choice.
+calls `/v1/chat/completions` and, at `f6fb49f`, does not send `keep_alive`,
+so a quiet member falls off the default five-minute timer between turns.
+[Model connections](model-authentication.md) now record `OLLAMA_KEEP_ALIVE`,
+and Chat Completions calls to loopback port 11434 send `keep_alive` of `30m`.
 
 Subscription steps have the same cold-start shape for a different reason.
 Each Codex step launches `exec --ephemeral` and closes it. Homes are already
@@ -279,6 +281,9 @@ to stay inside one home. Sharing one CLI process across accounts would undo
 that isolation. Measure process startup before building a supervisor.
 
 ## Plan
+
+The order below is the one that was followed. The result is in
+[What changed](#what-changed).
 
 ### Speed
 
@@ -353,11 +358,16 @@ shows a provisional “writing” line. A reconnect shows only published
 messages. Saved, queued, and deferred wakes use different words. Preview is
 labeled as sample data. A new local Reef opens on the conversation, with the
 existing member proposal one step away. Chat Completions calls to loopback
-port 11434 send Ollama `keep_alive` of `30m`.
+port 11434 send Ollama `keep_alive` of `30m`
+([model connections](model-authentication.md)). The operator notes are in
+[private chat](private-chat.md), [group chat](group-chat.md),
+[desktop service](desktop-service.md), and
+[desktop release](desktop-release.md).
 
 ## Sources
 
-REEF paths are at `f6fb49f`. External pages were read on 18 December 2026
+Comparison paths are at `f6fb49f`. [What changed](#what-changed) describes
+this tree. External pages were read on 18 December 2026
 and can move:
 
 - Open WebUI Ollama router and nginx streaming notes, linked above.

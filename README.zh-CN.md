@@ -208,7 +208,7 @@ python3 -B -m reef.members --root .reef-members-local/registry read \
 - [接口与行为契约](docs/contracts.md)
 - [开发与分支工作流](docs/development.md)
 - [验证范围与历史证据说明](docs/validation.md)
-- [速度与使用便捷度](docs/speed-usability-research.md) — 多角度标签、对照开源软件，以及建议的实施顺序。不改变运行行为。
+- [速度与使用便捷度](docs/speed-usability-research.md) — 发出的消息立即显示、对话共用一只刷新钟、Ollama keep-alive，以及对照说明。
 - [成员记忆术语表](GLOSSARY.md)
 - [发布留存与溯源说明](PUBLICATION_NOTES.md)
 
