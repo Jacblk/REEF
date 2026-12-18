@@ -136,7 +136,6 @@ class PrivateChatTests(unittest.TestCase):
             self.assertEqual(sweep.call_count, 1)
 
     def test_message_is_saved_once_and_busy_wakes_never_reactivate(self):
-        member = self.member()
         entered, release = threading.Event(), threading.Event()
 
         def controlled(request):
@@ -148,6 +147,10 @@ class PrivateChatTests(unittest.TestCase):
 
         self.steps.append(controlled)
         with CoreService(self.core) as service:
+            # A member who already exists at open receives a one-time startup
+            # notice on the next autonomy tick. Register after open so that
+            # notice cannot be counted as a second wake for this message.
+            member = self.member()
             opened = service.request("conversation_open", member_id=member, operation_id=uuid4().hex)
             conversation = opened["result"]["conversation_id"]
             operation = uuid4().hex
@@ -174,7 +177,8 @@ class PrivateChatTests(unittest.TestCase):
                 self.assertEqual((wake["state"], wake["reason"]), ("refused", "member_busy"))
             finally:
                 release.set()
-            self.assertEqual(self.completed(service, first["result"]["wake"]["operation_id"])["result"]["state"], "settled")
+            chat_wake = first["result"]["wake"]["operation_id"]
+            self.assertEqual(self.completed(service, chat_wake)["result"]["state"], "settled")
             blocked = service.request("conversation_lookup", operation_id=blocked_op)
             self.assertEqual(blocked["result"]["wake"]["state"], "refused", blocked)
             again = service.request("conversation_send", conversation_id=conversation,
@@ -182,15 +186,31 @@ class PrivateChatTests(unittest.TestCase):
             self.assertEqual(again["result"]["wake"]["reason"], "member_busy", again)
             messages = service.request("conversation_history", conversation_id=conversation, before=0, limit=32)
             self.assertEqual(len(messages["result"]["messages"]), 2)
+            # The idle autonomy tick must not replay the refused wake.
+            time.sleep(1.2)
         self.assertEqual(len(self.model_requests), 1)
+        self.assertIn("a private question", str(self.model_requests[0]["input_items"]))
+        self.assertNotIn("one-time wake notice", str(self.model_requests))
 
-        with CoreService(self.reopen()) as service:
+        # The restarted service owes the original startup notice. Finish that
+        # notice on its own operation and keep the refused chat wake refused.
+        reopened = self.reopen()
+        self.steps.append(self.final("Rest"))
+        with CoreService(reopened) as service:
+            service.poll_startup_wakes()
+            notice = reopened.startup_wake(member)
+            self.assertNotEqual(notice["operation_id"], chat_wake)
+            if notice["state"] == "accepted":
+                self.completed(service, notice["operation_id"])
+            self.assertEqual(reopened.startup_wake(member)["state"], "completed")
             self.assertEqual(service.request("conversation_lookup", operation_id=blocked_op)["result"]["wake"]["reason"], "member_busy")
             page = service.request("conversation_history", conversation_id=conversation, before=0, limit=32)
             by_body = {row["body"]: row for row in page["result"]["messages"]}
             self.assertEqual(by_body["a private question"]["wake"]["activity_state"], "completed")
             self.assertEqual(by_body["a later question"]["wake"]["reason"], "member_busy")
-        self.assertEqual(len(self.model_requests), 1)
+        self.assertEqual(len(self.model_requests), 2)
+        self.assertIn("one-time wake notice", str(self.model_requests[1]["input_items"]))
+        self.assertNotIn("a later question", str(self.model_requests[1]["input_items"]))
 
     def test_no_allowance_keeps_message_and_recovery_never_replays_wake(self):
         from tests.core._resource_fixture import observe

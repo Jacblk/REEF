@@ -67,7 +67,8 @@ def run(options):
         if options.root is None and getattr(options, "socket", None) is None:
             raise ValueError("Either --root or --socket is required for service commands")
         arguments = {name: getattr(options, name) for name in (
-            "section", "item_id", "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb", "expected_first", "target_first",
+            "section", "item_id", "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb",
+            "nested_virtualization", "force", "expected_first", "target_first",
             "target_version", "verified_runtime",
             "member_id", "human_id", "linux_uid", "login_name", "operation_id", "target_operation_id", "confirmation", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
@@ -414,7 +415,8 @@ def run(options):
         return core.execute("habitats", options.action.replace("-", "_"), command, options.operation_id)
     if options.action in {"allocate", "configure-habitat", "start", "stop", "habitat", *_DISK_ACTIONS}:
         action = {"habitat": "read", "configure-habitat": "configure"}.get(options.action, options.action)
-        settings = {name: getattr(options, name) for name in ("memory_mb", "vcpus", "disk_mb", "append_disk_mb")
+        settings = {name: getattr(options, name)
+                    for name in ("memory_mb", "vcpus", "disk_mb", "append_disk_mb", "nested_virtualization", "force")
                     if getattr(options, name, None) is not None}
         return core.execute("habitats", action, {"member_id": options.member, **settings},
                             getattr(options, "operation_id", None))

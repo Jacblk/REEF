@@ -50,6 +50,12 @@ class MemberHabitatAdapter:
         "start": CommandSpec(
             "Ask Core to start your allocated QEMU from its current disk. Use a new session for guest tools.", {},
             mutating=True, effects=("qemu_process_start",)),
+        "stop": CommandSpec(
+            "Ask Core to stop your running QEMU without modifying your saved snapshot. "
+            "Core requests a graceful shutdown first. If the guest does not exit in time, "
+            "stop fails without cutting power unless you issue a fresh request with force=true.",
+            {"force": Field(bool, required=False)},
+            mutating=True, effects=("qemu_graceful_stop", "qmp_quit")),
     }
 
     def __init__(self, context, core):
@@ -70,7 +76,8 @@ class MemberHabitatAdapter:
         if habitat["member_id"] != self.context.principal:
             return Outcome("rejected", reason="member_operation_mismatch")
         view = {key: habitat[key] for key in ("member_id", "state", "memory_mb", "vcpus", "disk_bytes",
-            "data_disk_bytes", "host_port_start", "host_port_end", "external_network") if key in habitat}
+            "data_disk_bytes", "host_port_start", "host_port_end", "external_network",
+            "nested_virtualization", "io_error") if key in habitat}
         return Outcome("known", {"habitat": view, **{key: result[key] for key in
             ("action", "operation_state", "reason", "shortfall_bytes", "disk_review",
              "confirmation", "accept_disk_loss") if key in result}})
@@ -80,7 +87,10 @@ class MemberHabitatAdapter:
             self.commands[action].validate(arguments)
         except (ValueError, TypeError, KeyError):
             return Outcome("rejected", reason="invalid_command")
-        return self._project(self.core.execute("habitats", action, {**arguments, "member_id": self.context.principal},
+        payload = {**arguments, "member_id": self.context.principal}
+        if action == "stop":
+            payload.setdefault("force", False)
+        return self._project(self.core.execute("habitats", action, payload,
             self._operation(operation_id) if operation_id else None))
 
     def lookup(self, operation_id):

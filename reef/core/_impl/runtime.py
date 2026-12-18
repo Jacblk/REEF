@@ -646,7 +646,8 @@ class Core:
             if not locked:
                 return None
             current = self.habitats.allocation(self.context, member_id)
-            if current.start_id == start_id and current.state == "running" and self.habitats.verify(current):
+            if current.start_id == start_id and ((current.state == "running" and self.habitats.verify(current))
+                                                 or current.io_error):
                 return self.habitats.execute(self.context, "stop", {"member_id": member_id}, operation_id,
                     stop_guard=lambda original: original == start_id and self._decision_clock() < expires_at_ns)
 
@@ -3169,7 +3170,7 @@ class Core:
         def authorize(ctx, capability, action, arguments, operation_id):
             return (ctx == bound and self._member_available(member_id)
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
-                     or capability == "habitat" and action in {"read", "start", "snapshot", "restore", "lookup"}
+                     or capability == "habitat" and action in {"read", "start", "stop", "snapshot", "restore", "lookup"}
                      or capability == "workspace" and channel is not None and not self._decisions.blocks_admission(member_id)
                         and action in {"list", "read", "write", "run", "status", "lookup"}
                      or capability == "resources" and action in {"read", "events"}

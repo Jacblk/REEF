@@ -22,6 +22,19 @@ def _habitat_options(command, *, birth=False, configure=False):
         command.add_argument("--disk-mb", type=int, help="First disk size in MiB, set only at allocation")
     if configure:
         command.add_argument("--append-disk-mb", type=int, help="Attach a new persistent data disk in MiB")
+        nested = command.add_mutually_exclusive_group()
+        nested.add_argument("--nested-virtualization", dest="nested_virtualization", action="store_true",
+                            default=None, help="Admin-only offline opt-in to expose host VMX/SVM to this guest")
+        nested.add_argument("--no-nested-virtualization", dest="nested_virtualization", action="store_false",
+                            help="Disable nested virtualization on this offline guest (default)")
+
+
+def _stop_options(command):
+    stop_mode = command.add_mutually_exclusive_group()
+    stop_mode.add_argument("--force", dest="force", action="store_true", default=None,
+                           help="Fall back to QMP quit if graceful shutdown times out")
+    stop_mode.add_argument("--graceful-only", dest="force", action="store_false",
+                           help="Refuse power-cut if graceful shutdown times out")
 
 
 def parser():
@@ -120,6 +133,7 @@ def parser():
     service.add_argument("--login-name", help="New managed Linux account name")
     service.add_argument("--linux-uid", dest="linux_uid", type=int, help="Non-root Linux UID for human_add")
     _habitat_options(service, birth=True, configure=True)
+    _stop_options(service)
     service.add_argument("--expected-first", type=int)
     service.add_argument("--target-first", type=int)
     service.add_argument("--destination", help="New private local recovery staging directory")
@@ -376,6 +390,8 @@ def parser():
                 child.add_argument("--target-first", required=True, type=int)
         if action in {"allocate", "configure-habitat"}:
             _habitat_options(child, birth=action == "allocate", configure=action == "configure-habitat")
+        if action == "stop":
+            _stop_options(child)
         if action not in {"read", "events", "habitat"}:
             child.add_argument("--operation-id", required=True)
         if action in {"run", "resume", "interrupt"}:

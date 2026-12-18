@@ -581,12 +581,21 @@ The member controls the entire Debian 13 amd64 guest as root, including the
 kernel, dispatcher and guest journal. Core binds each workspace mutation ID to
 a request digest before sending it. A repeated ID can only look up the original
 request, even after guest rollback. Guest evidence grants no host authority.
+QEMU runs with nested virtualization masked by default (`-cpu host,-vmx,-svm`)
+and `werror=enospc` on all guest drives; only a human administrator can toggle
+`nested_virtualization` offline through `habitat_configure`.
 The guest has user-mode NAT with a fixed 128-port TCP and UDP forwarding
 block. Core provides no host filesystem share or model credentials.
 
-The member-scoped `habitat` capability accepts `read`, `snapshot`, `restore`
-and `start` without target arguments. Core checks eligibility, host dispatches,
-original execution and disk content before replacing the working disk. The
+The member-scoped `habitat` capability accepts `read`, `snapshot`, `restore`,
+`start` and `stop` without target arguments. Core checks eligibility, host
+dispatches, original execution and disk content before replacing the working
+disk. `habitat.stop` requests a graceful ACPI shutdown first without modifying
+the saved snapshot; if the guest does not exit before the timeout, member
+`stop` settles as `failed` (`graceful_stop_timed_out`) without cutting power
+unless the member issues a fresh request with `force=true`. Emergency
+`HostPressure` stops and confirmed `snapshot`/`restore` operations fall back
+to QMP `quit` after the graceful timeout. The
 one saved disk starts at the birth image. Successful save and restore leave
 the VM offline. They exclude RAM, Core journals and separate private memory.
 These controls do not establish immunity to a hypervisor vulnerability,

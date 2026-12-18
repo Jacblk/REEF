@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager, ExitStack, nullcontext
 from dataclasses import replace
+import inspect
 import json
 import os
 from pathlib import Path
@@ -299,7 +300,8 @@ class QemuManager:
                   for identity, size in snapshots.data_volumes(profile)),
             digest(profile["deployment"]) if "deployment" in profile else None,
             profile.get("deployment", {}).get("qemu_binary"), profile.get("deployment", {}).get("qemu_sha256"),
-            profile.get("host_port_width"))
+            profile.get("host_port_width"),
+            bool(profile.get("nested_virtualization", False)))
 
     @staticmethod
     def _instance(db, row, start_id):
@@ -332,6 +334,7 @@ class QemuManager:
             if observation.get("state") not in {"running", "stopped", "unknown"}:
                 raise ValueError("Invalid runtime observation")
             fields = ("pid", "process_start", "host_boot")
+            io_error = observation["state"] == "unknown" and observation.get("io_error") is True
             if observation["state"] == "running" and not _complete_process(*(observation.get(k) for k in fields)):
                 raise ValueError("Incomplete running observation")
             if value.pid is not None:
@@ -341,13 +344,13 @@ class QemuManager:
                     raise ValueError("Original process identity changed")
             elif observation["state"] == "stopped":
                 raise ValueError("No recorded process to confirm stopped")
-            elif observation["state"] == "running":
+            elif observation["state"] == "running" or (io_error and _complete_process(*(observation.get(k) for k in fields))):
                 if value.process_start is not None or value.host_boot is not None:
                     raise ValueError("Incomplete original process identity")
                 value = replace(value, **{k: observation[k] for k in fields})
-            return replace(value, state=observation["state"])
+            return replace(value, state=observation["state"], io_error=io_error)
         except Exception:
-            return replace(value, state="unknown")
+            return replace(value, state="unknown", io_error=False)
 
     def allocation(self, context, member_id, *, allow_unallocated=False):
         """Read private routing metadata for the trusted core, without dispatch."""
@@ -664,7 +667,7 @@ class QemuManager:
                     return Outcome("rejected", reason="disk_loss_confirmation_required")
                 return self._disk_operation(context, action, arguments, operation_id, key)
             if action == "stop":
-                return self._stop(context, member_id, operation_id, key, stop_guard=stop_guard)
+                return self._stop(context, arguments, operation_id, key, stop_guard=stop_guard)
             target = arguments if action in {"allocate", "configure"} else member_id
             if action in {"migrate_deployment", "rollback_deployment"}:
                 return deployments.migrate(self, context, action, arguments, operation_id, key)
@@ -755,6 +758,7 @@ class QemuManager:
             profile = {"image_sha256": self.image_sha256, "snapshot_sha256": self.image_sha256,
                        "memory_mb": arguments.get("memory_mb", self.memory_mb),
                        "vcpus": arguments.get("vcpus", self.vcpus), "disk_bytes": disk_bytes,
+                       "nested_virtualization": False,
                        "host_port_start": first, "host_port_width": PORTS_PER_MEMBER, "installation_step": "reserved",
                        "installation_template": str(self.image), "deployment": self.deployment}
             self._reserve(db, context, "allocate", member_id, operation_id, key, arguments=arguments)
@@ -903,7 +907,7 @@ class QemuManager:
                 snapshots.check_disks(current)
             except (OSError, ValueError):
                 return Outcome("rejected", reason="habitat_disk_unavailable")
-            for field in ("memory_mb", "vcpus"):
+            for field in ("memory_mb", "vcpus", "nested_virtualization"):
                 if field in arguments:
                     profile[field] = arguments[field]
             if "append_disk_mb" in arguments:
@@ -1225,7 +1229,24 @@ class QemuManager:
         except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
             return Outcome("unknown", reason="original_habitat_unresolved")
 
-    def _stop(self, context, member_id, operation_id, key, *, stop_guard):
+    def _call_stop(self, allocation, *, authorize, force):
+        params = inspect.signature(self.driver.stop).parameters
+        if "force" in params or any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()):
+            return self.driver.stop(allocation, authorize=authorize, force=force)
+        return self.driver.stop(allocation, authorize=authorize)
+
+    @staticmethod
+    def _stop_request(original):
+        member = original["member_id"]
+        for candidate in ({"member_id": member}, {"member_id": member, "force": True},
+                          {"member_id": member, "force": False}):
+            if digest(candidate) == original["request_hash"]:
+                return candidate
+        raise ValueError("Mismatched original stop request")
+
+    def _stop(self, context, arguments, operation_id, key, *, stop_guard):
+        member_id = arguments["member_id"]
+        force = arguments.get("force", True)
         row, instance = self._rows(member_id)
         if row is None or row["scope"] != context.scope:
             return Outcome("rejected", reason="habitat_not_started")
@@ -1237,7 +1258,7 @@ class QemuManager:
                 if stop_guard is not None and stop_guard(pending["operation_key"][:32]) is not True:
                     return Outcome("rejected", reason="stop_authority_expired")
                 self._not_dispatched(db, pending, "start_cancelled")
-                self._reserve(db, context, "stop", member_id, operation_id, key, phase="reserved")
+                self._reserve(db, context, "stop", member_id, operation_id, key, arguments=arguments, phase="reserved")
                 self._not_dispatched(db, {"operation_key": key, "member_id": member_id, "action": "stop"},
                                      "start_cancelled")
                 return Outcome("unknown", reason="start_cancelled")
@@ -1246,38 +1267,54 @@ class QemuManager:
         allocation = self._observe(self._object(row, instance))
         if stop_guard is not None and stop_guard(allocation.start_id) is not True:
             return Outcome("rejected", reason="stop_authority_expired")
+        if allocation.io_error and not force:
+            return Outcome("rejected", reason="io_error_requires_force_stop")
         with self._db(write=True) as db:
             if not self._unchanged(db, row):
                 return Outcome("rejected", reason="concurrent_habitat_operation")
             if db.execute("SELECT 1 FROM operations WHERE start_id=? AND action='stop' AND phase='intent'",
                           (instance["start_id"],)).fetchone():
                 return Outcome("rejected", reason="original_stop_unresolved")
-            self._reserve(db, context, "stop", member_id, operation_id, key, instance["start_id"])
-            if allocation.state == "running":
+            self._reserve(db, context, "stop", member_id, operation_id, key, instance["start_id"],
+                          arguments=arguments)
+            if allocation.state == "running" or (allocation.io_error and allocation.pid is not None):
                 self._pin_process(db, allocation, vars(allocation))
         self.checkpoint("stop_intent")
         if allocation.state == "stopped":
             return self._settle(key, self.lookup(context, operation_id))
-        if allocation.state != "running":
+        if allocation.state != "running" and not (allocation.io_error and force):
             return Outcome("unknown", reason="original_qemu_unconfirmed")
         try:
             def authorized():
-                return (self._admitted(context, "stop", member_id, operation_id)
+                return (self._admitted(context, "stop", member_id, operation_id, arguments)
                         and (stop_guard is None or stop_guard(allocation.start_id) is True))
 
-            self.driver.stop(allocation, authorize=authorized)
+            stop_result = self._call_stop(allocation, authorize=authorized, force=force)
             self.checkpoint("stop_dispatched")
+            if not force and isinstance(stop_result, dict) and stop_result.get("reason") == "graceful_stop_timed_out":
+                current = self._observe(allocation)
+                if current.state != "stopped":
+                    if current.state == "running" or current.io_error:
+                        return self._settle(key, Outcome("known", {
+                            "action": "stop", "operation_state": "failed",
+                            "reason": "graceful_stop_timed_out", "habitat": current.public(),
+                        }))
+                    return Outcome("unknown", reason="stop_outcome_unconfirmed")
             return self._settle(key, self.lookup(context, operation_id))
         except Exception:
             return Outcome("unknown", reason="stop_outcome_unconfirmed")
 
-    @staticmethod
-    def _change_request(original, result):
+    @classmethod
+    def _change_request(cls, original, result):
         """Validate an original runtime and request before projecting its receipt."""
         action, member = original["action"], original["member_id"]
         habitat = result["habitat"]
-        request = (installation.arguments(original, habitat) if action == "configure"
-                   else {"member_id": member})
+        if action == "configure":
+            request = installation.arguments(original, habitat)
+        elif action == "stop":
+            request = cls._stop_request(original)
+        else:
+            request = {"member_id": member}
         if action in {"snapshot", "restore"} and ("confirmation" in result or "accept_disk_loss" in result):
             if result["accept_disk_loss"] is not True:
                 raise ValueError("Missing disk loss decision")
@@ -1329,8 +1366,14 @@ class QemuManager:
                 or operation["operation_id"] != operation_id):
             return Outcome("unknown", reason="habitat_receipt_unconfirmed")
         if operation["action"] in {"start", "stop"}:
-            if operation["request_hash"] != digest({"member_id": operation["member_id"]}):
-                return Outcome("unknown", reason="habitat_receipt_unconfirmed")
+            if operation["action"] == "start":
+                if operation["request_hash"] != digest({"member_id": operation["member_id"]}):
+                    return Outcome("unknown", reason="habitat_receipt_unconfirmed")
+            else:
+                try:
+                    self._stop_request(operation)
+                except ValueError:
+                    return Outcome("unknown", reason="habitat_receipt_unconfirmed")
             if operation["phase"] in {"reserved", "not_dispatched"}:
                 if operation["start_id"] is not None:
                     return Outcome("unknown", reason="habitat_receipt_unconfirmed")
@@ -1421,14 +1464,14 @@ class QemuManager:
                         if not locked or not authorized():
                             return uncertain
                         current = self._observe(self._object(row, instance))
-                        if current.state == "running":
+                        if current.state == "running" or (current.io_error and current.pid is not None):
                             # A lost launch reply may leave QMP as the last
                             # live witness. Pin it before sending quit.
                             with self._db(write=True) as db:
                                 if not self._unchanged(db, row) or self._reserved_start(db, member_id):
                                     return uncertain
                                 self._pin_process(db, current, vars(current))
-                            self.driver.stop(current, authorize=authorized)
+                            self._call_stop(current, authorize=authorized, force=True)
                         elif current.state != "stopped":
                             return uncertain
                         stop_status = "stopped"

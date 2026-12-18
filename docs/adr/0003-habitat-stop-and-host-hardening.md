@@ -1,6 +1,6 @@
 # ADR 0003. Habitat stop control and host hardening
 
-**18 December 2026 · Design decisions accepted in discussion. Not yet implemented.**
+**18 December 2026 · Design decisions accepted in discussion. Partial implementation (PR-B1 implemented; PR-B2 pending).**
 
 This record covers member-initiated VM stop semantics, quiesced shutdown,
 sparse-disk `ENOSPC` protection, per-VM cgroup v2 telemetry, and nested

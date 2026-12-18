@@ -122,18 +122,22 @@ boots a guest or stops one to make an edit possible.
 | Memory | 128–16,384 MiB | Set a new size |
 | Boot disk | Pinned template size through 1 TiB | Fixed for the life of the allocation |
 | Data disks | None | Append one 32 MiB–1 TiB disk per request |
+| Nested virtualization | Disabled (`-cpu host,-vmx,-svm`) | Administrator-only offline toggle (`nested_virtualization`) |
 
 Omitted initial values come from the Core profile. A larger boot disk has
 zero-filled space after the copied Debian image. The member decides how to
 partition and use it. A smaller boot disk requires provisioning with a smaller
 template. Truncating an existing installation would put its filesystem at risk.
 
-The `habitats.read` response gives the boot capacity in `disk_bytes` and data
-capacities in `data_disk_bytes`, in attachment order. Core creates each new
-volume as a private sparse raw file. QEMU leaves the boot disk on virtio-blk
-and presents data disks through virtio-scsi. The member can format and mount
-them in the guest. Discard requests from the guest can release unused blocks
-on supporting host storage. Check actual host space after a discard.
+The `habitats.read` response gives the boot capacity in `disk_bytes`, data
+capacities in `data_disk_bytes` in attachment order, `nested_virtualization`,
+and `io_error`. Core creates each new volume as a private sparse raw file.
+QEMU leaves the boot disk on virtio-blk, presents data disks through
+virtio-scsi, and configures `werror=enospc` on all guest drives so host disk
+exhaustion pauses guest writes (`io-error`) rather than silently corrupting
+the guest filesystem. The member can format and mount data disks in the guest.
+Discard requests from the guest can release unused blocks on supporting host
+storage. Check actual host space after a discard.
 
 Neither the operator nor Core can remove a disk, shrink or extend an existing
 one, or supply an arbitrary path through the console. An unconfirmed runtime
@@ -147,7 +151,14 @@ append. Logical member removal retains all volumes.
 [Deployment sizing](activity-admission.md) includes the largest restartable
 allocation. New work pays for live and unresolved commitments. Starting a VM
 adds its own CPU and memory peak. A large idle guest has no live processor
-or memory charge after a confirmed stop or before its first launch.
+or memory charge after a confirmed stop or before its first launch. Members
+may voluntarily stop their own running guest via `habitat.stop` without
+modifying the saved snapshot. `LinuxQemuDriver.stop` sends ACPI
+`system_powerdown` first: member `habitat.stop` defaults to `force=false` and
+reports `graceful_stop_timed_out` without cutting power if the guest stays
+running, allowing an explicit follow-up with `force=true`; emergency
+`HostPressure` stops and confirmed `snapshot`/`restore` operations default to
+`force=true` and fall back to QMP `quit` after the graceful timeout.
 
 ### Network and ports
 

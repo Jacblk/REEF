@@ -174,12 +174,17 @@ class LinuxQemuDriver:
     relative_sockets = True
     socket_path_limit = 107  # Linux sockaddr_un.sun_path includes the trailing NUL.
 
-    def __init__(self, *, qemu_binary="qemu-system-x86_64", timeout_seconds=5, managed_guests=False):
+    def __init__(self, *, qemu_binary="qemu-system-x86_64", timeout_seconds=5, managed_guests=False,
+                 graceful_stop_seconds=None):
         if type(managed_guests) is not bool:
             raise ValueError("Invalid guest management mode")
+        if graceful_stop_seconds is not None and (
+                type(graceful_stop_seconds) not in (int, float) or graceful_stop_seconds <= 0):
+            raise ValueError("Invalid graceful stop timeout")
         self.managed_guests = managed_guests
         self.qemu_binary = qemu_binary
         self.timeout = timeout_seconds
+        self.graceful_stop_seconds = timeout_seconds if graceful_stop_seconds is None else graceful_stop_seconds
 
     @staticmethod
     def _binary(name):
@@ -210,7 +215,7 @@ class LinuxQemuDriver:
         if allocation.data_disks:
             volumes.extend(["-boot", "strict=on", "-device", "virtio-scsi-pci,id=reefdata"])
         for index, (path, _) in enumerate(allocation.data_disks):
-            volumes.extend(["-drive", f"file={option(path)},format=raw,if=none,id=data{index},cache=none,discard=unmap",
+            volumes.extend(["-drive", f"file={option(path)},format=raw,if=none,id=data{index},cache=none,discard=unmap,werror=enospc",
                             "-device", f"scsi-hd,drive=data{index},bus=reefdata.0,scsi-id=0,lun={index},"
                             f"serial=reefdata{index}"])
         validate_ports(allocation.host_port_start, allocation.host_port_width)
@@ -224,8 +229,9 @@ class LinuxQemuDriver:
             raise ValueError("qemu_binary_unverified")
         if allocation.qemu_sha256 is not None and binary_digest(binary) != allocation.qemu_sha256:
             raise ValueError("qemu_binary_changed")
+        cpu = "host" if allocation.nested_virtualization else "host,-vmx,-svm"
         return [binary, "-no-user-config", "-nodefaults", "-display", "none",
-                "-machine", "q35,accel=kvm,dump-guest-core=off,mem-merge=off", "-cpu", "host",
+                "-machine", "q35,accel=kvm,dump-guest-core=off,mem-merge=off", "-cpu", cpu,
                 "-m", str(allocation.memory_mb), "-smp", str(allocation.vcpus),
                 "-name", "reef-" + allocation.member_id, "-uuid", allocation.vm_uuid,
                 "-fw_cfg", "name=opt/reef/member,file=" + option(binding),
@@ -234,7 +240,7 @@ class LinuxQemuDriver:
                 "-serial", "null", "-chardev", "socket,id=reefctl,path=" + option(allocation.control_path)
                     + ",server=on,wait=off", "-serial", "chardev:reefctl",
                 "-qmp", "unix:" + option(allocation.qmp_path) + ",server=on,wait=off",
-                "-drive", "file=" + option(allocation.disk_path) + ",format=raw,if=none,id=state,cache=none",
+                "-drive", "file=" + option(allocation.disk_path) + ",format=raw,if=none,id=state,cache=none,werror=enospc",
                 "-device", "virtio-blk-pci,drive=state,bootindex=1",
                 *volumes,
                 "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
@@ -342,6 +348,8 @@ class LinuxQemuDriver:
                 status = qmp.command("query-status")
                 if status.get("running") is True and status.get("status") == "running":
                     return {"state": "running", **qmp.identity}
+                if status.get("status") == "io-error":
+                    return {"state": "unknown", "reason": "qemu_io_error", "io_error": True, **qmp.identity}
                 return {"state": "unknown", "reason": "qemu_not_running", **qmp.identity}
         except Exception:
             if allocation.pid is not None:
@@ -364,18 +372,45 @@ class LinuxQemuDriver:
                         return {"state": "stopped"}
             return {"state": "unknown", "reason": "original_qemu_unconfirmed"}
 
-    def stop(self, allocation, *, authorize):
+    def _wait_stopped(self, allocation, duration):
+        deadline = time.monotonic() + duration
+        last = {"state": "unknown"}
+        while True:
+            last = self.observe(allocation)
+            if last["state"] == "stopped":
+                return last
+            if time.monotonic() >= deadline:
+                return last
+            time.sleep(.02)
+
+    def _send_qmp_stop(self, allocation, command, *, authorize):
         with self._qmp(allocation) as qmp:
             if authorize() is not True:
                 raise PermissionError("Current habitat stop authority unavailable")
             try:
-                qmp.command("quit")
+                qmp.command(command)
             except (OSError, ValueError):
                 pass
-        deadline = time.monotonic() + self.timeout
-        while time.monotonic() < deadline:
-            result = self.observe(allocation)
+
+    def stop(self, allocation, *, authorize, force=True):
+        if type(force) is not bool:
+            raise ValueError("Invalid force stop flag")
+        if not allocation.io_error:
+            self._send_qmp_stop(allocation, "system_powerdown", authorize=authorize)
+            result = self._wait_stopped(allocation, self.graceful_stop_seconds)
             if result["state"] == "stopped":
                 return result
-            time.sleep(.02)
+            if not force:
+                return {"state": result["state"], "reason": "graceful_stop_timed_out"}
+        elif not force:
+            return {"state": "unknown", "reason": "graceful_stop_timed_out"}
+        try:
+            self._send_qmp_stop(allocation, "quit", authorize=authorize)
+        except PermissionError:
+            raise
+        except (OSError, ValueError):
+            pass
+        result = self._wait_stopped(allocation, self.timeout)
+        if result["state"] == "stopped":
+            return result
         return {"state": "unknown", "reason": "original_stop_unconfirmed"}

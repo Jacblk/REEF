@@ -8,7 +8,8 @@ _MEMBER = {"member_id": Field(str, pattern="[0-9a-f]{32}")}
 _REVIEW = {**_MEMBER, "review": Field(str, required=False, choices=("snapshot", "restore"))}
 _CONFIRM = {**_MEMBER, "confirmation": Field(str, required=False, pattern="[0-9a-f]{64}"),
             "accept_disk_loss": Field(bool, required=False)}
-_FIELDS = {"read": _REVIEW, "snapshot": _CONFIRM, "restore": _CONFIRM}
+_STOP = {**_MEMBER, "force": Field(bool, required=False)}
+_FIELDS = {"read": _REVIEW, "stop": _STOP, "snapshot": _CONFIRM, "restore": _CONFIRM}
 _HARDWARE = {**_MEMBER, "memory_mb": Field(int, required=False, minimum=128, maximum=16384),
              "vcpus": Field(int, required=False, minimum=1, maximum=16)}
 _DISK_MB = Field(int, required=False, minimum=32, maximum=1048576)
@@ -20,7 +21,7 @@ class HabitatsAdapter:
                                     mutating=action != "read", effects=effects)
                 for action, description, effects in (
                     ("start", "Core launch of the original member KVM habitat.", ("qemu_process_start",)),
-                    ("stop", "Core termination of the identity-verified original habitat.", ("qmp_quit",)),
+                    ("stop", "Core stop of the identity-verified original habitat, graceful first.", ("qemu_graceful_stop", "qmp_quit")),
                     ("snapshot", "Stop this QEMU and replace its saved snapshot with the current boot disk.",
                      ("qmp_quit", "snapshot_replace")),
                     ("restore", "Stop this QEMU and overwrite only its boot disk with the saved snapshot.",
@@ -30,9 +31,9 @@ class HabitatsAdapter:
         "Allocate a member habitat with a boot disk at least as large as the pinned template.",
         {**_HARDWARE, "disk_mb": _DISK_MB}, mutating=True, effects=("storage_reservation",))
     commands["configure"] = CommandSpec(
-        "Change offline CPU or memory settings or append a new data disk in MiB.",
-        {**_HARDWARE, "append_disk_mb": _DISK_MB}, mutating=True,
-        effects=("hardware_configuration", "storage_reservation"))
+        "Change offline CPU, memory or nested virtualization settings or append a new data disk in MiB.",
+        {**_HARDWARE, "append_disk_mb": _DISK_MB, "nested_virtualization": Field(bool, required=False)},
+        mutating=True, effects=("hardware_configuration", "storage_reservation"))
 
     _block = Field(int, minimum=1024, maximum=65536 - PORTS_PER_MEMBER)
     commands["migrate_ports"] = CommandSpec(

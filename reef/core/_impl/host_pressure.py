@@ -157,7 +157,7 @@ class HostPressure:
                 continue
             vm = self._habitat(member)
             owner = ledger.owner(member)
-            if not (owner and owner["worker"]) and vm.get("state") != "running":
+            if not (owner and owner["worker"]) and vm.get("state") != "running" and not vm.get("io_error"):
                 continue
             if self._shutdown.is_set() or not 0 <= time.time_ns() - at <= _FRESH_NS:
                 break

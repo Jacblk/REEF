@@ -213,3 +213,103 @@ class MemberHabitatTests(unittest.TestCase):
             result = existing.execute("habitat", command(action))
             self.assertEqual(result["status"], "rejected", result)
         self.assertEqual(len(self.driver.launches), 1)
+
+    def test_member_stop_graceful_timeout_refuses_power_cut_until_explicit_force_and_preserves_snapshot(self):
+        from reef.core._impl import operator
+
+        first, second = self.member("One"), self.member("Two")
+        owner = self.core.workspace(first)
+        other = self.core.workspace(second)
+        allocation = self.driver.launches[0]
+        snapshot_path = allocation.runtime_dir / "snapshot.raw"
+        before_snapshot = snapshot_path.read_bytes()[:64]
+
+        # Foreign member cannot stop another member's habitat.
+        self.assertEqual(other.execute("habitat", command("stop", member_id=first))["status"], "rejected")
+
+        # Simulate a guest that ignores graceful shutdown unless force=True.
+        stops = []
+
+        def two_stage_stop(vm, *, authorize, force=True):
+            if authorize() is not True:
+                raise PermissionError("Habitat authority revoked")
+            stops.append((vm.start_id, force))
+            if not force:
+                return {"state": "running", "reason": "graceful_stop_timed_out"}
+            self.driver.runtimes[vm.start_id] = {"state": "stopped"}
+            return {"state": "stopped"}
+
+        self.driver.stop = two_stage_stop
+
+        # Default member habitat.stop uses force=False and refuses to cut power on timeout.
+        graceful = command("stop")
+        timed_out = owner.execute("habitat", graceful)
+        self.assertEqual(timed_out["status"], "known", timed_out)
+        self.assertEqual(timed_out["result"]["operation_state"], "failed")
+        self.assertEqual(timed_out["result"]["reason"], "graceful_stop_timed_out")
+        self.assertEqual(timed_out["result"]["habitat"]["state"], "running")
+        self.assertTrue(owner.operation_complete(timed_out["operation"], timed_out))
+        self.assertEqual(owner.execute("habitat", graceful), timed_out)
+        self.assertEqual(owner.lookup(timed_out["operation"]), timed_out)
+        self.assertEqual(owner.execute("habitat", {**graceful, "arguments": {"force": True}})["reason"],
+                         "operation_conflict")
+
+        # Follow-up stop with fresh operation_id and force=True stops the VM cleanly.
+        forced = command("stop", force=True)
+        stopped = owner.execute("habitat", forced)
+        self.assertEqual(stopped["status"], "known", stopped)
+        self.assertEqual(stopped["result"]["operation_state"], "completed")
+        self.assertEqual(stopped["result"]["habitat"]["state"], "stopped")
+        self.assertEqual(stops, [(allocation.start_id, False), (allocation.start_id, True)])
+        self.assertEqual(snapshot_path.read_bytes()[:64], before_snapshot)
+
+        # CLI flags parse cleanly for nested_virtualization and stop force/graceful-only.
+        parsed_nested = operator.parser().parse_args([
+            "service", "habitat_configure", "--member", first, "--operation-id", uuid4().hex,
+            "--nested-virtualization",
+        ])
+        self.assertTrue(parsed_nested.nested_virtualization)
+        parsed_stop = operator.parser().parse_args([
+            "stop", "--member", first, "--operation-id", uuid4().hex, "--graceful-only",
+        ])
+        self.assertIs(parsed_stop.force, False)
+
+    def test_service_nested_virtualization_requires_admin_and_works_offline_for_regular_human_member(self):
+        import time
+        from reef.core import CoreService
+
+        with CoreService(self.core) as service:
+            added = service.request("human_add", display_name="Regular", linux_uid=20001, operation_id=uuid4().hex)
+            self.assertEqual(added["status"], "known", added)
+            regular_id = added["result"]["human"]["human_id"]
+
+            member = self.member("Owned")
+            self.core.humans.record_member_creator(member, regular_id)
+            allocation = self.driver.launches[0]
+            self.driver.runtimes[allocation.start_id] = {"state": "stopped"}
+
+            # Regular human creator cannot toggle nested_virtualization.
+            refused = service.request_as(
+                regular_id, "habitat_configure", member_id=member, nested_virtualization=True,
+                operation_id=uuid4().hex,
+            )
+            self.assertEqual(refused["status"], "rejected", refused)
+            self.assertEqual(refused["reason"], "admin_required")
+
+            # Administrator can toggle nested_virtualization offline even on a regular human's member.
+            enabled = service.request(
+                "habitat_configure", member_id=member, nested_virtualization=True, operation_id=uuid4().hex,
+            )
+            self.assertEqual(enabled["status"], "known", enabled)
+            op_id = enabled["result"]["operation_id"]
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                view = service.request("habitat", member_id=member)
+                if view["status"] == "known" and view["result"].get("nested_virtualization") is True:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(view["result"]["nested_virtualization"], view)
+            self.assertFalse(view["result"]["io_error"])
+            receipt = service.request("lookup", operation_id=op_id)
+            self.assertEqual(receipt["status"], "known", receipt)
+
