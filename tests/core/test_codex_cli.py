@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from reef.brains import agent, ReefAgentBackend
+from reef.brains import CodexCLI, agent, ReefAgentBackend
 from reef.core import Core, CoreService
 from tests.core import test_runtime as fixtures
 from tests.core import test_private_chat as chat
@@ -100,12 +100,14 @@ class CodexSubscriptionTests(unittest.TestCase):
             renewal = self.maintain(service, account, "account_refresh")
             self.assertEqual(renewal["result"]["authorization"]["state"], "ready")
             rendered = json.dumps([link, explicit, snapshot, service.request("snapshot")])
-            for private in ("private-workspace", "private-user", "sensitive", "ambient-credential"):
+            for private in ("private-workspace", "private-user", "sensitive", "ambient-credential",
+                            "access-secret", "refresh-secret"):
                 self.assertNotIn(private, rendered)
             recorded = (self.control / "requests").read_text()
-            self.assertNotIn("turn/start", recorded)
+            self.assertNotIn("exec", recorded)
             self.assertNotIn("account/rateLimits/read", recorded)
-            self.assertFalse((self.root / "accounts" / account).exists())
+            home = self.root / "accounts" / account / "codex"
+            self.assertEqual({Path(line) for line in (self.control / "homes").read_text().splitlines()}, {home})
             self.assertEqual(self.maintain(service, account, "account_logout")["status"], "known")
             before = (self.control / "requests").read_text()
             disconnected = service.request("subscription_check", account_id=account)
@@ -155,7 +157,7 @@ class CodexSubscriptionTests(unittest.TestCase):
                             self.connection(service, "model", model="gpt-nonexistent")):
                 self.assertEqual(self.assign(service, account, member, invalid)["reason"], "codex_model_unavailable")
             self.assertEqual(self.assign(service, account, member)["status"], "known")
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
 
     def connected(self, service):
         member = self.member(bind_account=False)
@@ -178,8 +180,9 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertNotIn("text", events[0])
             self.assertNotIn("Verified REEF tools.", json.dumps(events))
             self.assertNotIn("private thinking", json.dumps(events))
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
-            self.assertFalse((self.root / "accounts" / account).exists())
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
+            self.assertEqual({Path(line) for line in (self.control / "homes").read_text().splitlines()},
+                             {self.root / "accounts" / account / "codex"})
 
     def test_switch_between_link_and_dispatch_holds_original_without_sending_content(self):
         with CoreService(self.core) as service:
@@ -189,11 +192,11 @@ class CodexSubscriptionTests(unittest.TestCase):
             result = self.core.brain(member, "run", operation_id=operation, objective="Private objective", wait_seconds=8)
             self.assertEqual(result["result"]["operation_state"], "held", result)
             self.assertEqual(result["result"]["brain"]["reason"], "codex_account_mismatch")
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
             self.assertFalse(service.request("accounts")["result"]["accounts"][0]["subscription"]["eligible"])
             self.mode("")
             self.assertTrue(service.request("subscription_check", account_id=account)["result"]["eligible"])
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
             resumed = self.core.brain(member, "resume", operation_id=uuid4().hex,
                                       target_operation_id=operation, wait_seconds=8)
             self.assertEqual(resumed["result"]["operation_state"], "completed", resumed)
@@ -251,7 +254,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(service.request("snapshot")["result"]["service"]["subscription_evidence"],
                              {"state": "checked", "checked": 1, "unavailable": 0})
             recorded = (self.control / "requests").read_text()
-            self.assertNotIn("turn/start", recorded)
+            self.assertNotIn("exec", recorded)
             self.assertNotIn("account/rateLimits/read", recorded)
 
     def test_standalone_agent_reuses_one_login_and_never_switches_the_pinned_workspace(self):
@@ -273,12 +276,15 @@ class CodexSubscriptionTests(unittest.TestCase):
         self.mode("workspace")
         self.assertEqual(command("login")["reason"], "codex_account_mismatch")
         self.assertFalse(command("status")["result"]["linked"])
-        self.assertEqual((self.control / "requests").read_text().count("turn/start"), 1)
+        self.assertEqual((self.control / "requests").read_text().count("exec"), 1)
 
     def test_untrusted_cli_home_never_starts_an_account_check(self):
-        self.native.chmod(0o777)
         with CoreService(self.core) as service:
             account = self.register(service)
+            account_root = self.root / "accounts" / account
+            account_root.parent.mkdir(mode=0o700, exist_ok=True)
+            account_root.mkdir(mode=0o700)
+            (account_root / "codex").mkdir(mode=0o777)
             denied = self.maintain(service, account)
             self.assertEqual(denied["reason"], "codex_home_untrusted")
             self.assertFalse((self.control / "requests").exists())
@@ -294,7 +300,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.mode("")
             self.assertTrue(service.request("subscription_check", account_id=account)["result"]["eligible"])
             self.assertEqual(self.core.brain(member, "run", **request), refused)
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
 
     def test_terminal_auth_rejection_waits_for_explicit_recovery(self):
         with CoreService(self.core) as service:
@@ -306,7 +312,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             proof = service.request("accounts")["result"]["accounts"][0]["subscription"]
             self.assertEqual(proof["reason"], "auth_required")
             self.assertFalse(proof["eligible"])
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 1)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 1)
 
     def test_quota_failure_has_no_automatic_retry_or_charge_fallback(self):
         with CoreService(self.core) as service:
@@ -319,7 +325,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             proof = service.request("accounts")["result"]["accounts"][0]["subscription"]
             self.assertTrue(proof["eligible"], proof)
             self.assertIsNone(proof.get("reason"), proof)
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 1)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 1)
 
     def test_cli_exit_before_input_restarts_preflight_without_repeating_a_turn(self):
         with CoreService(self.core) as service:
@@ -332,8 +338,8 @@ class CodexSubscriptionTests(unittest.TestCase):
             receipt = self.completed(service, op)["result"]
             self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
             methods = (self.control / "requests").read_text()[offset:].splitlines()
-            self.assertEqual(methods.count("thread/start"), 3)
-            self.assertEqual(methods.count("turn/start"), 2)
+            self.assertEqual(methods.count("debug/models"), 3)
+            self.assertEqual(methods.count("exec"), 2)
             self.assertNotIn("account/rateLimits/read", methods)
             self.assertNotIn("fenced_by", receipt["outcome"])
 
@@ -347,7 +353,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             receipt = self.completed(service, op)["result"]
             self.assertEqual(receipt["outcome"]["operation_state"], "held", receipt)
             self.assertEqual(receipt["outcome"]["reason"], "codex_cli_check_failed")
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
             self.assertNotIn("fenced_by", receipt["outcome"])
 
     def paused_chat(self, service, *, retries=1, failure="offline"):
@@ -362,7 +368,7 @@ class CodexSubscriptionTests(unittest.TestCase):
         receipt = self.completed(service, original)["result"]
         self.assertEqual(receipt["outcome"]["operation_state"], "held", receipt)
         self.assertEqual(receipt["outcome"]["reason"], "codex_cli_check_failed")
-        self.assertNotIn("turn/start", (self.control / "requests").read_text())
+        self.assertNotIn("exec", (self.control / "requests").read_text())
         return member, account, conversation, original
 
     def chat_wake(self, service, conversation):
@@ -388,7 +394,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(wake["operation_id"], original)
             self.assertTrue(wake["automatic"])
             self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
             first = service.request("lookup", operation_id=original)["result"]
             self.assertEqual(first["outcome"]["operation_state"], "held")
             resumes = [row for row in service.request("snapshot")["result"]["operations"]
@@ -408,7 +414,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(wake["operation_id"], original)
             self.assertTrue(wake["automatic"])
             self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
 
     def test_stopping_a_paused_chat_cancels_automatic_recovery_and_updates_history(self):
         with CoreService(self.core) as service:
@@ -423,7 +429,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
             self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "cancelled")
             self.mode("")
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
         with CoreService(self.native_core()) as service:
             self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "cancelled")
             self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
@@ -445,7 +451,7 @@ class CodexSubscriptionTests(unittest.TestCase):
                 service._pauses.poll()
                 held.assert_called_once_with(member)
             self.assertIsNone(pause.refresh)
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
             self.assertEqual(self.chat_wake(service, conversation)["operation_id"], original)
             self.assertIs(service._pauses.pending[member], pause)
 
@@ -458,7 +464,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(wake["operation_id"], original)
             self.assertTrue(wake["automatic"])
             self.assertTrue(service.request("accounts")["result"]["accounts"][0]["subscription"]["eligible"])
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
 
     def test_resume_from_a_chat_cannot_act_on_a_newer_paused_turn(self):
         with CoreService(self.core) as service:
@@ -467,7 +473,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             stale = service.request("resume", member_id=member, operation_id=uuid4().hex,
                                     target_operation_id=uuid4().hex)
             self.assertEqual(stale["reason"], "target_activity_changed", stale)
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
             request = dict(member_id=member, operation_id=uuid4().hex, target_operation_id=original)
             self.assertEqual(service.request("resume", **request)["status"], "known")
             result = self.completed(service, request["operation_id"])["result"]
@@ -475,7 +481,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "completed")
             self.assertEqual(service.request("resume", **request)["result"], result)
             self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
 
     def check_manual_resume(self, *, manual=False, retries=1):
         with CoreService(self.core, auto_isolate_models=not manual) as service:
@@ -505,7 +511,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertIsNotNone(retry)
             self.assertEqual(retry["attempt"], 2)
             self.assertGreater(retry["next_check_ns"], time.time_ns() + 2_000_000_000)
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
         self.mode("")
         self.core = self.native_core()
         with CoreService(self.core) as service:
@@ -514,7 +520,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(wake["operation_id"], original)
             self.assertTrue(wake["automatic"])
             self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
 
     def test_restart_recovers_a_pause_even_when_core_died_before_writing_the_service_reply(self):
         original = uuid4().hex
@@ -542,7 +548,7 @@ class CodexSubscriptionTests(unittest.TestCase):
                 os._exit(2)
         _, code = os.waitpid(child, 0)
         self.assertEqual(os.waitstatus_to_exitcode(code), 42)
-        self.assertNotIn("turn/start", (self.control / "requests").read_text())
+        self.assertNotIn("exec", (self.control / "requests").read_text())
         self.mode("")
         self.core = self.native_core()
         with CoreService(self.core) as service:
@@ -556,7 +562,7 @@ class CodexSubscriptionTests(unittest.TestCase):
                     break
                 time.sleep(.05)
             self.assertEqual(outcome["operation_state"], "completed")
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
 
     def test_losing_worker_capacity_during_resume_preserves_the_pending_chat_across_restart(self):
         def reserve(slots):
@@ -574,7 +580,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "held")
             self.assertEqual(service.request("snapshot")["result"]["members"][0]["activity_recovery"]
                              ["operation_id"], original)
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
         self.mode("")
         self.core = self.native_core()
         with CoreService(self.core) as service:
@@ -582,7 +588,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             wake = self.wait_for_wake(service, conversation, "completed")
             self.assertEqual(wake["operation_id"], original)
             self.assertTrue(wake["automatic"])
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
 
     def crash_before_control_claim(self, action, *, stage="service"):
         with CoreService(self.core) as service:
@@ -626,7 +632,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(self.chat_wake(service, conversation)["activity_state"], "cancelled")
             self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
             self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
 
     def test_restart_keeps_original_pause_if_resume_was_accepted_but_never_claimed(self):
         self.assert_unstarted_resume_recovers("service")
@@ -654,7 +660,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             wake = self.wait_for_wake(service, conversation, "completed")
             self.assertEqual(wake["operation_id"], original)
             self.assertTrue(wake["automatic"])
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 2)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 2)
 
     def test_operator_can_stop_while_core_is_reading_the_paused_turn_journal(self):
         entered, release = threading.Event(), threading.Event()
@@ -683,7 +689,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.completed(service, original)
             self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
             self.assertEqual(self.core.resource_snapshot(member)["occupancy"]["account_owners"], 0)
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
 
     def test_lost_reply_releases_the_shared_account_without_another_turn_or_login(self):
         with CoreService(self.core) as service:
@@ -702,14 +708,14 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(self.core.member_account(member), binding)
             self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
             self.assertEqual(service.request("run", **args)["result"], receipt)
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 1)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 1)
             self.mode("")
             fresh = uuid4().hex
             new = service.request("run", member_id=other, operation_id=fresh, objective="Offline independent task")
             self.assertEqual(new["status"], "known", new)
             result = self.completed(service, fresh)["result"]["outcome"]
             self.assertEqual(result["operation_state"], "completed", result)
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 3)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 3)
 
     def test_uncertain_dispatch_stays_unknown_on_replay_and_after_restart(self):
         with CoreService(self.core) as service:
@@ -729,7 +735,7 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(current["generation"], result["result"]["brain"]["generation"] + 1)
             self.assertEqual(current["connection"], result["result"]["brain"]["connection"])
             self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 0)
-            self.assertEqual((self.control / "requests").read_text().splitlines().count("turn/start"), 1)
+            self.assertEqual((self.control / "requests").read_text().splitlines().count("exec"), 1)
 
     def test_legacy_route_is_inert_and_binding_requires_a_new_explicit_registration(self):
         with CoreService(self.core) as service:
@@ -757,7 +763,7 @@ class CodexSubscriptionTests(unittest.TestCase):
                 account_id=replacement, connection_id="native", expected_generation=1, expected_version=1)
             self.assertEqual(rebound["status"], "known", rebound)
             self.assertEqual(self.core.member_account(member)["account_id"], replacement)
-            self.assertNotIn("turn/start", (self.control / "requests").read_text())
+            self.assertNotIn("exec", (self.control / "requests").read_text())
 
     def test_stale_or_unsupported_model_cannot_be_advertised_as_ready(self):
         with CoreService(self.core) as service:
@@ -775,3 +781,38 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertFalse(any(ready().values()))
             self.assertEqual(self.maintain(service, account, "account_logout")["status"], "known")
             self.assertFalse(any(ready().values()))
+
+    def test_local_command_or_second_turn_does_not_complete_the_forward(self):
+        for failure in ("command", "second-turn"):
+            with self.subTest(failure=failure):
+                with CoreService(self.core) as service:
+                    member, _ = self.connected(service)
+                    self.mode(failure)
+                    result = self.core.brain(member, "run", operation_id=uuid4().hex,
+                                             objective="Offline tools", wait_seconds=8)
+                    self.assertEqual(result["result"]["operation_state"], "unknown", result)
+                    self.assertNotIn("local", json.dumps(result))
+                    self.assertNotIn("Verified REEF tools.", json.dumps(result))
+
+    def test_two_accounts_forward_at_the_same_time(self):
+        homes = []
+        for name in ("a" * 32, "b" * 32):
+            home = self.root / "accounts" / name / "codex"
+            home.parent.mkdir(mode=0o700, parents=True)
+            home.mkdir(mode=0o700)
+            homes.append(home)
+        self.mode("overlap")
+
+        def forward(home):
+            client = CodexCLI(self.root, home=home)
+            report = client.inspect()
+            self.assertIsNone(report["reason"], report)
+            model = client.model(report["account_ref"], "high")
+            return model.step(model="gpt-test", input_items=[{"role": "user", "content": "Offline"}],
+                              tools=[], guard=lambda *_: True, timeout_seconds=20)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(forward, home) for home in homes]
+            results = [item.result(timeout=30) for item in futures]
+        self.assertEqual([item["usage"] for item in results],
+                         [{"input_tokens": 11, "output_tokens": 5}, {"input_tokens": 11, "output_tokens": 5}])

@@ -19,7 +19,8 @@ class CodexSubscriptions:
         self.client = CodexCLI(core.root)
         self.enabled = enabled
         self._configuration_lock = configuration_lock
-        self._probe = threading.Lock()
+        self._guard = threading.Lock()
+        self._probes = {}
 
     @property
     def available(self):
@@ -74,13 +75,21 @@ class CodexSubscriptions:
             return "account_provider_mismatch"
         return self.issue(self.summary(account), connection)
 
+    def home_client(self, account):
+        """One Codex home per registration, shared by every member bound to it."""
+        folder = self.core._account_dir(account) / "codex"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        return self.client.bound(folder)
+
     def check(self, route, *, link=False, interrupted=lambda: False):
-        if not self._probe.acquire(blocking=False):
+        with self._guard:
+            probe = self._probes.setdefault(route, threading.Lock())
+        if not probe.acquire(blocking=False):
             return reply("rejected", reason="codex_check_busy")
         try:
             return self._check(route, link, interrupted)
         finally:
-            self._probe.release()
+            probe.release()
 
     def _check(self, route, link, interrupted):
         core = self.core
@@ -93,7 +102,7 @@ class CodexSubscriptions:
                 return reply("rejected", reason=reason or "account_provider_mismatch")
             reference = account.get("account_ref")
             observed = core._decision_clock()
-            report = self.client.inspect(reference, interrupted=interrupted)
+            report = self.home_client(account).inspect(reference, interrupted=interrupted)
             if interrupted():
                 return reply("rejected", reason="service_stopping")
             identity = report.pop("account_ref", None)

@@ -11,17 +11,18 @@ renewal and requests. The desktop never handles its login credentials.
 ## Local use
 
 1. Install a trusted [Codex CLI](https://developers.openai.com/codex/cli/)
-   on the Linux machine running Core. Use the same operating-system user
-   and `CODEX_HOME` as the service. Run `codex login` and select ChatGPT.
-   If already signed in, reuse that login. A Windows login outside a Linux
-   VM, a laptop connected over SSH and the account inside the VM are separate.
-   Core never copies credentials between them.
+   on the Linux machine running Core. Use the same operating-system user as
+   the service. Each Codex registration keeps its own private `CODEX_HOME`
+   under that registration. Run `codex login` in that home and select ChatGPT.
+   A Windows login outside a Linux VM, a laptop connected over SSH and the
+   account inside the VM are separate. Core never copies credentials between
+   them.
 2. Restart Core after installation or changes to its environment. It checks
    `REEF_CODEX_CLI` (absolute executable path), then the Core profile's
    `adapters/codex/bin/codex`, then its `PATH`. The selected installation
    must be trusted and executable with a clean environment. If using an npm
-   wrapper, make Node available next to it or on the system path. The client
-   uses `CODEX_HOME` or the Core user's default `~/.codex` directory.
+   wrapper, make Node available next to it or on the system path. Member
+   requests run `codex exec` with that registration's `CODEX_HOME`.
    Use an absolute, canonical directory owned by the Core user. Symlinks
    and paths another user can replace are rejected. Keep that directory
    private and outside every delegated workspace.
@@ -41,12 +42,12 @@ renewal and requests. The desktop never handles its login credentials.
    CLI signed in. Reconnecting requires the original user and workspace.
    Use the official CLI separately to change its login.
 
-The client must support `app-server` with workspace identity, the first-party
-provider, a model catalog and explicit tool isolation. A local
-signed-out protocol check with `0.179.0-alpha.3` confirmed the catalog and
-isolated ephemeral thread. The `0.177.4` schema lacks the required isolation
-confirmation. A newer version also has to pass these checks. See the
-[protocol notes](subscription-provider-research.md) for the scope of testing.
+The client must support `codex login status`, `codex debug models` and
+`codex exec --json` for a ChatGPT login. A member step is one `codex exec` in
+that registration's home. If the process reports a local command or a second
+model turn, Core stops it and does not treat the step as completed. See the
+[protocol notes](subscription-provider-research.md) for the earlier app-server
+checks.
 
 ### Optional profile-local CLI installation
 
@@ -65,11 +66,11 @@ ln -s "$(command -v node)" "$adapter/bin/node"
 "$adapter/bin/codex" --version
 ```
 
-This installation still uses the Core user's Codex login. If sign-in
-is needed, run `"$adapter/bin/codex" login` and select ChatGPT. Restart
-Core with the same `CODEX_HOME` and no conflicting `REEF_CODEX_CLI`.
+This installation is the Codex binary Core will run. Sign in separately
+inside each registration's `CODEX_HOME` with `"$adapter/bin/codex" login`
+and select ChatGPT. Restart Core with no conflicting `REEF_CODEX_CLI`.
 A successful version check only confirms the launcher works. Linking in
-Reef checks account identity, model support and isolation. The CLI check
+Reef checks account identity and model support. The CLI check
 does not measure a balance or tell you whether a request will incur charges.
 
 ### Upgrade from the retired OpenAI sign-in
@@ -116,10 +117,11 @@ dispatch. Expired or inconclusive evidence blocks inference.
 Registrations start empty. A new member has no subscription binding.
 Registration metadata lives separately from model connections, member
 identity and credentials. Device clients use separate private storage per
-registration. All Codex registrations on a Core instance see its one
-configured CLI login. Core pins a digest of both user and workspace. Two
-labels for the same identity share accounting and whole-turn ownership.
-Switching the host login cannot silently switch a member to another account.
+registration. Each Codex registration has its own `CODEX_HOME`, so two
+members can forward through different ChatGPT logins at the same time.
+Core pins a digest of both user and workspace. Two labels for the same
+identity share accounting and whole-turn ownership. Replacing the login
+inside one home cannot silently switch a member to another account.
 
 Each member has one effective account binding and version. Multiple members can
 select the same registration. A human-controlled change records the old binding

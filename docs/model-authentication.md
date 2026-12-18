@@ -13,7 +13,7 @@ explicit connection.
 | --- | --- | --- | --- |
 | Provider API key | `api_credentials` | Core-private `credentials/<connection_id>/api-key.json` (`0o600`, DPAPI on Windows); optional opt-in host env var via `--allow-env` | Official HTTPS presets (OpenAI, Anthropic, DeepSeek, OpenRouter, Gemini, Kimi, Qwen, GLM, MiniMax, xAI, Groq, Mistral) and Custom HTTPS/loopback endpoints |
 | Local loopback server | `none` | None required | Loopback-only local servers (`localhost`, `127.0.0.1`, `::1`), including Ollama, LM Studio, and Custom loopback Chat Completions servers |
-| OpenAI via Codex CLI | `oauth` | The official CLI on the Linux Core host owns the ChatGPT login. Reef pins a user and workspace digest | ChatGPT subscription via `register-openai` and a linked CLI account |
+| OpenAI via Codex CLI | `oauth` | Each registration has a private `CODEX_HOME` on the Linux Core host. The official CLI owns that login. Reef pins a user and workspace digest | ChatGPT subscription via `register-openai` and a linked CLI account |
 | GitHub Copilot (optional) | `oauth` | Per-registration SDK storage under the Core root, enabled by the host owner | GitHub device authorization with explicit file storage consent |
 | Grok Build or Kimi Code (optional) | `oauth` | A private home per registration on the Linux Core host | Official CLI device authorization with explicit file storage consent |
 
@@ -308,18 +308,23 @@ has no saved turn to resume. Its original refusal stands.
 
 ## OpenAI via Codex CLI on Linux
 
-Use the [setup and migration guide](browser-signin.md#local-use). Sign in once
-on the Core host as its service user. Register an account in the authorization
-center. Use the [protected commands](browser-signin.md#protected-command-interface)
+Use the [setup and migration guide](browser-signin.md#local-use). Sign in
+inside that registration's private Codex home on the Core host. Register an
+account in the authorization center. Use the [protected commands](browser-signin.md#protected-command-interface)
 while the service runs. For direct operator access with the service stopped
 and an existing registration, an example is shown below.
 
 ```sh
-codex login
+python -B -m reef.core --root "$CORE_ROOT" login codex --account "$ACCOUNT_ID"
+CODEX_HOME="$CORE_ROOT/accounts/$ACCOUNT_ID/codex" codex login
 python -B -m reef.core --root "$CORE_ROOT" login codex --account "$ACCOUNT_ID"
 python -B -m reef.core --root "$CORE_ROOT" register-openai --connection codex --model "$MODEL" --reasoning-effort "$EFFORT"
 python -B -m reef.core --root "$CORE_ROOT" models --connection codex --account "$ACCOUNT_ID"
 ```
+
+The first `login codex` creates that registration's home and reports
+`codex_cli_login_required` until the official CLI has a ChatGPT login there.
+A second registration repeats these commands with its own account ID.
 
 The `codex` preset uses `codex-cli`. The stored `auth_method="oauth"` category
 preserves connection fingerprints across upgrades. Only a linked CLI account

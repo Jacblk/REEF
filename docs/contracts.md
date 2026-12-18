@@ -536,9 +536,10 @@ rather than being silently dropped.
 See [context compaction](reef-agent.md#context-compaction) for limits and sources.
 
 `OpenAIResponsesModel` implements API-key Responses requests with validated
-streaming completion. `CodexCLI` uses the installed official app-server for
-isolated ChatGPT model steps. It checks identity, tool isolation, model,
-effort and included usage before sending input. See the [agent guide](reef-agent.md).
+streaming completion. `CodexCLI` runs the installed official `codex exec` in
+that account's private `CODEX_HOME`. It checks the ChatGPT identity, model and
+effort before sending input, and stops the process if the CLI runs a local tool
+or a second model turn. See the [agent guide](reef-agent.md).
 
 In Core, `CoreModelAccess` binds the account and workspace digest without
 reading CLI credentials. Its member proxy validates the registry identity,

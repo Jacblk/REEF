@@ -2865,7 +2865,7 @@ class Core:
                 return (current_account.get("codex_linked") is True
                         and current_account["account_ref"] == binding["account_ref"]
                         and self.member_account(member_id) == binding)
-            options.update(client=self._codex.client, expected_ref=binding["account_ref"], linked=linked)
+            options.update(client=self._codex.home_client(account), expected_ref=binding["account_ref"], linked=linked)
         else:
             root = self._account_dir(account)
         access = self._model_access_factory(root,
