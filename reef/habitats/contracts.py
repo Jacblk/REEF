@@ -32,6 +32,8 @@ class QemuAllocation:
     qemu_binary: str | None = None
     qemu_sha256: str | None = None
     host_port_width: int | None = PORTS_PER_MEMBER
+    nested_virtualization: bool = False
+    io_error: bool = False
 
     @property
     def socket_path_bytes(self):
@@ -55,4 +57,5 @@ class QemuAllocation:
                 "data_disk_bytes": list(self.data_disk_bytes), "deployment_version": self.deployment_version,
                 "start_id": self.start_id, "vm_uuid": self.vm_uuid, "pid": self.pid,
                 "host_port_start": self.host_port_start, "host_port_end": self.host_port_end,
-                "external_network": self.host_port_start is not None, "host_filesystem_shared": False}
+                "external_network": self.host_port_start is not None, "host_filesystem_shared": False,
+                "nested_virtualization": self.nested_virtualization, "io_error": self.io_error}

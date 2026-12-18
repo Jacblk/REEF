@@ -775,7 +775,7 @@ class CoreService:
                     type(arguments.get("cursor")) is not int or arguments["cursor"] < 0):
                 raise ValueError("Invalid resource read")
         elif action in {"allocate", "habitat_configure", "migrate_ports", "release_ports",
-                        "migrate_deployment", "rollback_deployment"}:
+                        "migrate_deployment", "rollback_deployment", "stop"}:
             settings = {key: value for key, value in arguments.items() if key != "operation_id"}
             if "operation_id" not in arguments or action == "habitat_configure" and len(settings) < 2:
                 raise ValueError("Hardware settings and an operation ID are required")
@@ -1098,9 +1098,13 @@ class CoreService:
                 return self._domain_reply(actor_human_id, action, arguments, reply)
             if action in _ADMIN_ONLY_ACTIONS and not is_admin:
                 return _reply("rejected", reason="admin_required")
+            if action == "habitat_configure" and "nested_virtualization" in arguments and not is_admin:
+                return _reply("rejected", reason="admin_required")
             if action in _CREATOR_ONLY_MEMBER_ACTIONS and "member_id" in arguments:
-                if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
-                    return _reply("rejected", reason="member_creator_required")
+                if not (action == "habitat_configure" and is_admin
+                        and set(arguments) - {"member_id", "operation_id"} == {"nested_virtualization"}):
+                    if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
+                        return _reply("rejected", reason="member_creator_required")
             if action in _CREATOR_OR_ADMIN_MEMBER_ACTIONS and "member_id" in arguments and not is_admin:
                 if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
                     return _reply("rejected", reason="member_creator_required")
@@ -1341,7 +1345,7 @@ class CoreService:
                 view["decision_model_configured"] = self.core._decision_model is not None
                 view.update({key: habitat[key] for key in (
                     "memory_mb", "vcpus", "disk_bytes", "data_disk_bytes", "host_port_start", "host_port_end",
-                    "external_network", "host_filesystem_shared") if key in habitat})
+                    "external_network", "host_filesystem_shared", "nested_virtualization", "io_error") if key in habitat})
                 return _reply(outcome["status"], view, outcome.get("reason"))
         except ModelNotConfigured:
             return _reply("rejected", reason="model_not_configured")

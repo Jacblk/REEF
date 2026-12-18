@@ -30,6 +30,7 @@ def arguments(operation, profile):
     elif action == "configure":
         if profile["data_disk_bytes"]:
             options.append(("append_disk_mb", profile["data_disk_bytes"][-1] // 1048576))
+        options.append(("nested_virtualization", bool(profile.get("nested_virtualization", False))))
     else:
         raise ValueError("Expected a hardware request")
     for mask in range(1 << len(options)):
