@@ -347,6 +347,49 @@ class CodingSubscriptionTests(unittest.TestCase):
                 self.assertEqual((control / "requests").read_text().splitlines(), ["call", "call"])
                 self.assertNotIn("fenced_by", receipt["outcome"])
 
+    @unittest.skipUnless(sys.platform == "linux", "Host CLI profiles use Linux locks")
+    def test_two_accounts_forward_grok_at_the_same_time(self):
+        self.forward_two("Grok", "grok", "grok-4.7")
+
+    @unittest.skipUnless(sys.platform == "linux", "Host CLI profiles use Linux locks")
+    def test_two_accounts_forward_kimi_at_the_same_time(self):
+        self.forward_two("Kimi-Code", "kimi-code", "kimi-for-coding")
+
+    def forward_two(self, provider, slug, model):
+        from concurrent.futures import ThreadPoolExecutor
+        from tests.core._resource_fixture import observe, prepare
+        service = self.clients()
+        prepare(self.core)
+        members = []
+        for index, name in enumerate(("Fern", "Moss")):
+            member = self.member(name=name, bind_account=False)
+            account = self.register(service, provider)
+            self.approve(slug, "person-" + name)
+            self.wait(service, self.begin(service, account), "succeeded")
+            connection = slug if index == 0 else slug + "-other"
+            registered = service.request("connection_register", provider=provider, auth_method="oauth",
+                                        connection_id=connection, model=model)
+            self.assertEqual(registered["status"], "known", registered)
+            assigned = service.request("connection_assign", connection_id=connection, member_id=member,
+                                       account_id=account, expected_generation=0, expected_version=0,
+                                       operation_id=uuid4().hex)
+            self.assertEqual(assigned["status"], "known", assigned)
+            self.assertEqual(observe(self.core, account)["status"], "known")
+            members.append(member)
+        (self.root / "adapters" / slug / "bin" / "mode").write_text("overlap", encoding="ascii")
+
+        def forward(member, connection):
+            access, _ = self.core._member_model_access(member, connection)
+            return access.for_member(member, lambda *_: True).step(
+                model=model, input_items=[{"role": "user", "content": "Offline"}], tools=[],
+                guard=lambda *_: True, timeout_seconds=20)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(forward, member, slug if index == 0 else slug + "-other")
+                       for index, member in enumerate(members)]
+            results = [item.result(timeout=30) for item in futures]
+        self.assertEqual([item["usage"]["output_tokens"] for item in results], [5, 5])
+
     def assert_no_transcript(self, account_id, marker):
         for item in (self.root / "accounts" / account_id).rglob("*"):
             if item.is_file() and marker.encode("utf8") in item.read_bytes():

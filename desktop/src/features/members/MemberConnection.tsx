@@ -184,7 +184,7 @@ export function MemberConnection({ member }: { member: MemberSummary }) {
               </Button>}
           </> : <p className="text-xs text-[var(--text-secondary)]">
             {accounts.length ? (zh ? "请选择账号以检查此模型能否调用。" : "Select an account to check this model.") :
-              (zh ? "请先在授权中心关联 Core 主机的 Codex CLI。" : "Link Codex CLI on the Core host in Authorization center first.")}
+              (zh ? "请先在授权中心关联该登记的 Codex CLI。" : "Link this registration's Codex CLI in Authorization center first.")}
           </p>)}
           {route && !codex && <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
             {oauth ? (zh ? "后续活动将使用所选订阅账号，费用以供应商规定为准。" : "Future activities use this account. Provider charges may apply.")

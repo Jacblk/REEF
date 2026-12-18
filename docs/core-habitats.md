@@ -360,9 +360,10 @@ python -m reef.core --root "$CORE_ROOT" login codex --account "$ACCOUNT_ID"
 python -m reef.core --root "$CORE_ROOT" models --connection openai-main --account "$ACCOUNT_ID"
 ```
 
-For Codex, first use `codex login` on the Linux Core host and register a
-label in the [authorization center](browser-signin.md#local-use). Use that
-registration's `ACCOUNT_ID`. A model catalog does not establish entitlement.
+For Codex, run `codex login` inside that registration's private home and
+register a label in the [authorization center](browser-signin.md#local-use).
+Use that registration's `ACCOUNT_ID`. A model catalog does not establish
+entitlement.
 
 Choose and retain a distinct 32-character lowercase hexadecimal operation ID for
 each mutation below. Read `MEMBER_ID` from the original create result. Commands
@@ -439,8 +440,9 @@ does not replay an unfinished guest or model operation or restore VM memory.
 
 ## Codex CLI maintenance
 
-The CLI manages sign-in and renewal. The service rechecks usage evidence for
-linked accounts without running inference. A Core upgrade does not modify
+The CLI manages sign-in and renewal. The service rechecks the linked identity
+and model catalog in each registration's Codex home without running inference.
+A Core upgrade does not modify
 the operator's systemd units. If an old Reef OAuth timer was installed,
 stop it under the service user's account and let any running job settle.
 
@@ -709,8 +711,8 @@ crash recovery, bounded-input failures and summary-quality limitations.
 
 ## Change model profiles and display names
 
-An operator can register an immutable OpenAI model profile that shares the core's
-linked Codex CLI account. Model and explicit reasoning effort belong to the new
+An operator can register an immutable OpenAI model profile. The member's bound
+registration supplies that profile's ChatGPT login. Model and explicit reasoning effort belong to the new
 connection fingerprint and are passed to the provider without substitution.
 Existing default and DeepSeek connection fingerprints remain unchanged. Profile
 registration does not prove provider admission: an account catalog can advertise
@@ -719,8 +721,8 @@ changed to another value.
 Literal `ultra` is not an accepted Responses reasoning effort. Codex implements
 that client policy with effort normalization and proactive task delegation;
 Reef's single-step transport rejects it instead of treating it as `max`. See the
-[Codex effort conversion](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models/reasoning_effort.rs)
-and [delegation policy](https://github.com/openai/codex/blob/main/codex-rs/core/src/session/multi_agents.rs).
+[Codex effort conversion](https://github.com/openai/codex/blob/3acc7769ec599234d775046da8b7b8ff9bd12bd0/codex-rs/protocol/src/openai_models/reasoning_effort.rs)
+and [delegation policy](https://github.com/openai/codex/blob/3acc7769ec599234d775046da8b7b8ff9bd12bd0/codex-rs/core/src/session/multi_agents.rs).
 
 ```sh
 python -m reef.core --root "$CORE_ROOT" register-openai --connection astra-xhigh --model gpt-6-astra --reasoning-effort xhigh

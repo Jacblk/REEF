@@ -184,6 +184,41 @@ class CopilotConnectionTests(unittest.TestCase):
         self.assertEqual(service.request("run", **command)["result"], first)
         self.assertEqual(self.core.member_account(member), assigned["result"]["binding"])
 
+    def test_two_accounts_forward_at_the_same_time(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from tests.core._resource_fixture import observe, prepare
+        service, first = self.adapter()
+        prepare(self.core)
+        second = service.request("account_register", alias="Other", provider="GitHub-Copilot",
+                                 operation_id=uuid4().hex)["result"]["account"]["account_id"]
+        self.login(service, first, login="fixture-user")
+        self.login(service, second, login="other-user")
+        self.core.register_copilot("copilot", model="auto")
+        self.core.register_copilot("copilot-other", model="auto")
+        members = []
+        for account, connection, name in ((first, "copilot", "Fern"), (second, "copilot-other", "Moss")):
+            member = self.member(name=name, bind_account=False)
+            assigned = service.request("connection_assign", connection_id=connection, member_id=member,
+                                       account_id=account, expected_generation=0, expected_version=0,
+                                       operation_id=uuid4().hex)
+            self.assertEqual(assigned["status"], "known", assigned)
+            self.assertEqual(observe(self.core, account)["status"], "known")
+            members.append(member)
+        (self.root / "copilot-overlap").write_text("1", encoding="ascii")
+
+        def forward(member, connection):
+            access, _ = self.core._member_model_access(member, connection)
+            return access.for_member(member, lambda *_: True).step(
+                model="auto", input_items=[{"role": "user", "content": "Offline"}], tools=[],
+                guard=lambda *_: True, timeout_seconds=20)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(forward, member, connection)
+                       for member, connection in zip(members, ("copilot", "copilot-other"))]
+            results = [item.result(timeout=30) for item in futures]
+        self.assertEqual([item["usage"] for item in results],
+                         [{"input_tokens": 15, "output_tokens": 7}, {"input_tokens": 15, "output_tokens": 7}])
+
     def test_one_turn_still_requires_subscription_evidence_and_the_same_sdk_identity(self):
         from tests.core._resource_fixture import assert_expiry_and_renewal
         from reef.brains import AuthRequired, ModelStepError

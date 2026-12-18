@@ -75,7 +75,24 @@ def emit(data):
     print(json.dumps(data), flush=True)
 
 
+def wait_for_other_account():
+    if mode != "overlap":
+        return
+    account = state.parents[2].name if len(state.parents) > 2 else state.name
+    live = control / "live"
+    live.mkdir(mode=0o700, exist_ok=True)
+    (live / account).write_text(str(state), encoding="utf8")
+    deadline = time.time() + 8
+    while time.time() < deadline and len([item for item in live.iterdir() if item.is_file()]) < 2:
+        time.sleep(.02)
+    if len([item for item in live.iterdir() if item.is_file()]) < 2:
+        raise SystemExit(1)
+
+
 def respond(prompt):
+    wait_for_other_account()
+    if mode == "overlap":
+        return json.dumps({"answer": "together"})
     assert identity.exists()
     assert "Offline" not in str(args)
     payload = json.loads(prompt.split("\n")[-1])

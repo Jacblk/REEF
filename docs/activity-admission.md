@@ -85,16 +85,17 @@ block a dispatch. Local token counts are not converted into subscription percent
 Core does not configure or enforce a weekly allowance fraction, and a core profile
 budget does not include a cumulative token ceiling.
 
-For [Codex CLI](browser-signin.md#local-use), Core uses `account/read`,
-`model/list` and an isolated `thread/start` on
-the official client. This check never starts a turn and does not call
-`account/rateLimits/read`. The identity must
-match the linked user and workspace. Recognized plan labels from the identity
-response are for display only. Core does not request usage windows or reset times. A positive check is time-limited and cannot reserve future access or
-guarantee the provider's billing decisions. Recheck the identity and model catalog
-before each model send. If that send is refused because the provider reports no
-remaining quota, that request fails. The refusal is not stored as the next
-admission lock.
+For [Codex CLI](browser-signin.md#local-use), each registration has its own
+`CODEX_HOME`. A check runs `codex login status` and `codex debug models` in that
+home. It does not start `codex exec` and does not read usage windows. The
+identity must match the linked user and workspace. Recognized plan labels from
+the stored ChatGPT claims are for display only. Core does not request usage
+windows or reset times. A positive check is time-limited and cannot reserve
+future access or guarantee the provider's billing decisions. Recheck the
+identity and model catalog before each model send. A member step then runs
+`codex exec` in the same home. If that send is refused because the provider
+reports no remaining quota, that request fails. The refusal is not stored as
+the next admission lock.
 
 Without current trusted evidence, Core refuses affected dispatches with factual
 reasons such as `provider_availability_unknown`, `auth_required`,
@@ -248,6 +249,14 @@ documented integrations. Check installed versions on the host separately.
 | GitHub-Copilot | `copilot-sdk` | `2.0.6` | Host operator | Private feed or offline import, plus the pinned FreeHand bridge for session verification |
 | Grok | `grok-cli` | `1.0.112` | Host operator | Private feed or offline import, with a separate Grok CLI sign-in |
 | Kimi-Code | `kimi-code-cli` | `2.10.0` | Host operator | Private feed or offline import, with a separate Kimi Code sign-in |
+
+The OpenAI pin is the npm release in
+[the profile-local install](browser-signin.md#optional-profile-local-cli-installation).
+That release must provide `codex login status`, `codex debug models` and
+`codex exec --json`. GitHub Copilot stays on `microsoft-copilot-sdk==2.0.6`.
+Grok stays on `@xai-official/grok@1.0.112` and Kimi Code on
+`@moonshot-ai/kimi-code@2.10.0`, matching
+[model authentication](model-authentication.md).
 
 See [model authentication](model-authentication.md) for adapter installation
 and login. The service reports only the reader's linked or verified routes

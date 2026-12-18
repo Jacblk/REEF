@@ -38,6 +38,18 @@ def main():
         elif operation == "call":
             if not identity.exists():
                 raise RuntimeError("Expected an authenticated request")
+            for parent in state.parents:
+                if not (parent / "copilot-overlap").is_file():
+                    continue
+                live = parent / "copilot-live"
+                live.mkdir(exist_ok=True)
+                (live / state.parents[1].name).write_text("1", encoding="ascii")
+                deadline = time.time() + 8
+                while time.time() < deadline and len(list(live.iterdir())) < 2:
+                    time.sleep(.02)
+                if len(list(live.iterdir())) < 2:
+                    raise SystemExit(1)
+                break
             if request["model"] == "timeout":
                 time.sleep(2)
             if request["model"] == "malformed":

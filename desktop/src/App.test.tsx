@@ -349,7 +349,7 @@ describe("REEF Desktop human-centered UI & safety invariants", () => {
     await user.click(await screen.findByRole("button", { name: "Add account" }));
     const dialog = within(screen.getByRole("dialog"));
     expect(dialog.getByRole("option", { name: "OpenAI · Codex CLI" })).toBeInTheDocument();
-    expect(dialog.getByText(/codex login/)).toHaveTextContent("Core host");
+    expect(dialog.getByText(/codex login/)).toHaveTextContent("private Codex home");
     await user.type(dialog.getByLabelText("Account label"), "Local");
     await user.click(dialog.getByRole("button", { name: "Register account" }));
     await user.click(await screen.findByRole("button", { name: "Link Codex CLI" }));

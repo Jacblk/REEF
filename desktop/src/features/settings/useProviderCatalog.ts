@@ -12,8 +12,8 @@ export function subscriptionName(provider: string) {
 
 export function cliSetup(provider: string, zh: boolean) {
   if (provider === "OpenAI") return zh
-    ? "请在 Linux Core 主机安装官方 Codex CLI，并以运行 Core 的系统用户执行 codex login，选择 ChatGPT 登录。若 Core 找不到程序，请将 REEF_CODEX_CLI 设为其绝对路径并重启 Core。"
-    : "Install the official Codex CLI on the Linux Core host. As the Core user, run codex login and choose ChatGPT. If needed, set REEF_CODEX_CLI to its absolute path and restart Core.";
+    ? "请在 Linux Core 主机安装官方 Codex CLI。在每个登记的私有 Codex 目录中执行 codex login，并选择 ChatGPT 登录。若 Core 找不到程序，请将 REEF_CODEX_CLI 设为其绝对路径并重启 Core。"
+    : "Install the official Codex CLI on the Linux Core host. Run codex login inside each registration's private Codex home and choose ChatGPT. If needed, set REEF_CODEX_CLI to its absolute path and restart Core.";
   const grok = provider === "Grok";
   const name = subscriptionName(provider);
   const location = grok ? "adapters/grok/bin/grok" : "adapters/kimi-code/bin/kimi";
