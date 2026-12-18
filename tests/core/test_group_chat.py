@@ -118,8 +118,10 @@ class GroupChatTests(unittest.TestCase):
         self.assertEqual(self.model_requests, [])
 
     def test_only_structured_mentions_dispatch_including_member_authors(self):
-        member, other = self.member(), self.member("Moss")
         with CoreService(self.core) as service:
+            # Members registered before open receive the one-time startup notice
+            # on the next autonomy tick. That notice is not a mention dispatch.
+            member, other = self.member(), self.member("Moss")
             group = self.create(service)
             for target in (member, other):
                 self.join(service, group, target)
@@ -135,7 +137,11 @@ class GroupChatTests(unittest.TestCase):
             self.completed(service, agent["result"]["wakes"][0]["operation_id"])
             history = service.request("conversation_history", conversation_id=group, before=0, limit=32)
             self.assertEqual(history["result"]["messages"][-1]["author_id"], member)
+            time.sleep(1.2)
         self.assertEqual(len(self.model_requests), 1)
+        observed = str(self.model_requests[0]["input_items"])
+        self.assertIn("A member chooses to contribute", observed)
+        self.assertNotIn("one-time wake notice", observed)
 
     def test_receipt_pages_require_the_original_send_lookup_grant(self):
         from reef.capabilities import Session
