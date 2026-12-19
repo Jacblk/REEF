@@ -4,8 +4,10 @@ Reef can now own the complete agent loop. `ReefAgentBackend` calls an injected
 one-step model, compiles the current member's capability catalog, executes the
 model's selected calls through `Session`, records their outcomes, and continues.
 The model can finish without tools, choose another tool after an ordinary error,
-or discover additional capabilities while working. No task workflow is built
-into the loop.
+or discover additional capabilities while working. The catalog omits commands
+that current state would refuse. Unparsed tool-call syntax in model text stays
+in the private turn journal as diagnostic feedback and is not treated as a chat message. No task
+workflow is built into the loop.
 
 ## Execution modes
 

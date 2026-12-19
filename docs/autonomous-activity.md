@@ -26,9 +26,15 @@ The scheduler considers these notices after reviewing interrupted activities.
 If a member's own opportunity is already due and admitted, its turn carries
 the notice. Otherwise Core can make one independent consultation through the
 member's configured model. The member may simply rest. There is no assigned
-task, default timer or automatic QEMU launch. The member can use
+task, default timer or automatic QEMU launch. Startup and autonomous wake
+payloads keep provider protocol roles, and they frame the turn as the
+member's own wake: Core labels prior self-authored context `Self` and
+incoming triggers `Other`, states that the member is not an assistant, and
+leaves resting valid. Core does not inject goals, personality mandates,
+productivity targets or survival threats. The member can use
 `habitat.read` and explicitly request `habitat.start` for an allocated guest.
-Only a verified guest exposes workspace tools. A timer blocked on an offline
+Only a verified guest exposes workspace tools. Inapplicable commands stay
+out of `describe()` and the harness catalog. A timer blocked on an offline
 guest keeps its own identity. The startup notice does not consume that timer.
 
 With [managed startup](desktop-service.md#boot-startup), Core uses a

@@ -26,6 +26,7 @@ from reef.brains._impl.progress import ProgressReminder
 from reef.brains._impl import memory_context as lineage
 from reef.brains._impl import input_budget as capacity
 from reef.brains._impl import inference, journal_capacity, journal_evidence, transcripts
+from reef.brains._impl.tool_syntax import unparsed_tool_syntax
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, INCOMPLETE_STOP_REASONS, MODEL_REQUEST_MAX_BYTES,
                                   InputBudgetPolicy, ModelRequestBlocked, ModelRequestPolicy, ModelStepError,
                                   provider_diagnostic)
@@ -1791,7 +1792,11 @@ class ReefAgentBackend:
             document["steps"][-1].update(phase="completed", status="incomplete", delivery="response_received",
                                          stop_reason=result["stop_reason"], output=output,
                                          usage=usage, response_id=result.get("response_id"))
-            document.update(state="failed", phase="failed", reason="output_truncated", final="".join(texts))
+            joined = "".join(texts)
+            if unparsed_tool_syntax(joined):
+                document["diagnostic"] = {"kind": "unparsed_tool_syntax", "text": joined}
+                joined = ""
+            document.update(state="failed", phase="failed", reason="output_truncated", final=joined)
             return
         document["context"].extend(output)
         if dependencies is not None:
@@ -1812,6 +1817,24 @@ class ReefAgentBackend:
                     document["pending_progress_note"] = reminder_note
         if calls:
             document.update(state="running", phase="tools")
+        elif unparsed_tool_syntax("".join(texts)):
+            # Keep the raw syntax as private journal evidence. It is not a
+            # conversational final and must not be forwarded into chat.
+            joined = "".join(texts)
+            document["diagnostic"] = {"kind": "unparsed_tool_syntax", "text": joined}
+            if document.get("unparsed_tool_feedback"):
+                document.update(state="completed", phase="complete", final="")
+            else:
+                feedback = {"role": "user", "content": json.dumps({
+                    "type": "unparsed_tool_syntax", "continuity": "Self",
+                    "note": "Unparsed tool-call syntax was kept in this private turn "
+                            "and was not sent to any conversation."}, sort_keys=True)}
+                document["context"].append(feedback)
+                if "context_segments" in document:
+                    document["context_segments"].append(
+                        {"kind": "input", "items": [feedback], "dependencies": []})
+                document["unparsed_tool_feedback"] = True
+                document.update(state="running", phase="ready", final="")
         elif "".join(texts).strip():
             document.update(state="completed", phase="complete", final="".join(texts))
         else:

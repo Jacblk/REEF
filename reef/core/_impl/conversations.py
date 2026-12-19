@@ -18,6 +18,7 @@ import threading
 import time
 
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef.brains import unparsed_tool_syntax
 from . import collaboration, conversation_storage, conversation_transfer
 from .page_cursor import parse_cursor
 
@@ -339,6 +340,11 @@ class ConversationStore:
 
     def _is_human(self, actor):
         return self.is_human(actor)
+
+    def _unparsed_member_text(self, actor, text):
+        if not self._is_human(actor) and unparsed_tool_syntax(text):
+            return _reply("rejected", reason="unparsed_tool_syntax")
+        return None
 
     def _actor(self, actor):
         _identifier(actor)
@@ -1099,6 +1105,8 @@ class ConversationStore:
         if type(mentions) not in (tuple, list) or type(body) is not str or "\x00" in body or not (body or mentions):
             raise ValueError("Invalid message part")
         body.encode("utf8")
+        if refused := self._unparsed_member_text(actor, body):
+            return refused
         mentions = sorted({_identifier(member) for member in mentions})
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
@@ -1144,6 +1152,8 @@ class ConversationStore:
             body, mentions = conversation_transfer.assemble(db, last)
             if body.blank:
                 return _reply("rejected", reason="empty_message")
+            if refused := self._unparsed_member_text(actor, "".join(body.pieces())):
+                return refused
             result = self._send(actor, last["conversation_id"], body, operation_id,
                                 mentions, last["membership_id"], fingerprint)
             if result["status"] == "known":
@@ -1162,6 +1172,8 @@ class ConversationStore:
         if type(body) is not str or not body.strip() or "\x00" in body:
             raise ValueError("A nonempty text message is required")
         body.encode("utf8")
+        if refused := self._unparsed_member_text(actor, body):
+            return refused
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
         identity = ["send", actor, conversation_id, body]
