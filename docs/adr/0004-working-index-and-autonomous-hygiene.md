@@ -1,6 +1,6 @@
 # ADR 0004. Working index, cue-first recall, and autonomous turn hygiene
 
-**18 December 2026 · Design decisions accepted in discussion. Not yet implemented.**
+**18 December 2026 · Design decisions accepted in discussion. PR-C1 implemented; PR-C2 remains.**
 
 This record extends [ADR 0001](0001-member-controlled-memory.md) and
 [autonomous activity](../autonomous-activity.md) based on failure modes

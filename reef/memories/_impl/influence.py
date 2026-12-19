@@ -11,6 +11,7 @@ RELATIONS = {"correction", "supplement", "coexistence", "replacement", "qualific
 CERTAINTY = {"unknown", "possible", "likely", "certain"}
 STANDINGS = {"considering", "adopted", "historical"}
 HISTORY = {"recollection", "event_assignment"}
+INDEX_FIELDS = {"focus", "next_step", "dropped_assumptions", "pointers"}
 
 
 def reference(record):
@@ -41,12 +42,39 @@ def validate_views(store, changes):
                 raise ValueError("An explicit reason requires the member's own words and certainty")
 
 
+def _bounded_text(value, limit):
+    return type(value) is str and value.strip() and len(value.encode("utf-8")) <= limit
+
+
+def validate_working_index(store, record):
+    fields = record.get("influence")
+    body = record.get("body")
+    if (type(fields) is not dict or "topics" in record or type(body) is not str
+            or set(fields) - {"depends_on"} != (set(fields) - {"depends_on"}) & INDEX_FIELDS
+            or not _bounded_text(fields.get("focus"), 256)
+            or len(body.encode("utf-8")) > 1024):
+        raise ValueError("A working index needs a bounded focus")
+    if "next_step" in fields and not _bounded_text(fields["next_step"], 256):
+        raise ValueError("A working index next step must stay bounded")
+    assumptions = fields.get("dropped_assumptions", [])
+    if ("dropped_assumptions" in fields and (type(assumptions) is not list or len(assumptions) > 8
+            or any(not _bounded_text(item, 256) for item in assumptions))):
+        raise ValueError("Dropped assumptions must stay bounded")
+    pointers = fields.get("pointers", [])
+    if "pointers" in fields and (type(pointers) is not list or not 1 <= len(pointers) <= 8):
+        raise ValueError("A working index may point at a few exact revisions")
+    for ref in pointers:
+        store._reference(ref)
+
+
 def validate(store, record, *, retained):
     kind = record["kind"]
     fields = record.get("influence", {})
     if type(fields) is not dict:
         raise ValueError("Invalid influence fields")
-    if kind == "change":
+    if kind == "working_index":
+        validate_working_index(store, record)
+    elif kind == "change":
         if (not retained or set(fields) != {"target", "recorded_ns", "head"}
                 or record["body"] not in STANDINGS or type(fields["recorded_ns"]) is not int
                 or type(fields["head"]) is not int):
@@ -105,6 +133,8 @@ def dependencies(record):
         yield fields["target"]
         if "alternative" in fields:
             yield fields["alternative"]
+    if record["kind"] == "working_index":
+        yield from fields.get("pointers", ())
 
 
 def _reverse(member, ref):
