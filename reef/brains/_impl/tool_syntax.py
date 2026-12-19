@@ -5,8 +5,9 @@ import re
 
 _MARKERS = (
     re.compile(r"<\s*/?\s*(?:tool_call|function_call)\b", re.I),
-    re.compile(r"<\s*invoke\b", re.I),
-    re.compile(r'"type"\s*:\s*"function_call"'),
+    re.compile(r"<\s*(?:invoke|function)\b", re.I),
+    re.compile(r'\{\s*"type"\s*:\s*"function_call"'),
+    re.compile(r'"tool_calls"\s*:\s*\['),
 )
 
 

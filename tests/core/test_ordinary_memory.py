@@ -265,6 +265,16 @@ class OrdinaryContextTests(unittest.TestCase):
         manual = [json.loads(item["content"]) for item in self.projector.prepare(self.call, self.session)["items"]
                   if "conversation_message" in item.get("content", "")]
         self.assertTrue(all("continuity" not in item for item in manual))
+        self.call.memory_wake_sources = ("startup",)
+        identity = self.store.execute(self.context, "commit", {"expected_head": 0, "record": {
+            "record_id": uuid4().hex, "kind": "self_description", "body": "I keep a quiet studio."},
+            "adopt": True, "initial": "optional"}, uuid4().hex)
+        self.assertEqual(identity.status, "known", identity)
+        labeled = [json.loads(item["content"]) for item in self.projector.prepare(self.call, self.session)["items"]
+                   if json.loads(item["content"]).get("record", {}).get("kind") == "self_description"
+                   or json.loads(item["content"]).get("mode") == "current"]
+        self.assertTrue(labeled)
+        self.assertTrue(all(item.get("continuity") == "Self" for item in labeled))
 
     def test_explicit_source_read_has_lineage_even_outside_current_chat_page(self):
         token = self.projector.chat_dependency(self.source)

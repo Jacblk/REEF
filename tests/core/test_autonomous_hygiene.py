@@ -177,3 +177,29 @@ class AutonomousHygieneTests(unittest.TestCase):
         bodies = [item["body"] for item in history["result"]["messages"]]
         self.assertEqual(bodies, ["I used workspace.write after starting QEMU."])
         self.assertFalse(any("<tool_call>" in body or "<function_call>" in body for body in bodies))
+        prose = session.execute("conversations", {"version": 1, "action": "send",
+            "arguments": {"conversation_id": conversation,
+                          "body": 'The protocol uses "type": "function_call" items.'},
+            "operation_id": uuid4().hex})
+        self.assertEqual(prose["status"], "known", prose)
+
+    def test_startup_wake_labels_self_authored_memory_in_the_real_payload(self):
+        member = self.member(start=False)
+        session = self.core.workspace(member, discover=False)
+        saved = session.execute("memories", {"version": 1, "action": "commit",
+            "arguments": {"expected_head": 0, "record": {
+                "record_id": uuid4().hex, "kind": "self_description",
+                "body": "I keep a quiet studio."}, "adopt": True, "initial": "optional"},
+            "operation_id": uuid4().hex})
+        self.assertEqual(saved["status"], "known", saved)
+        self.steps.append(self.final("I will rest."))
+        with CoreService(self.core) as service:
+            service.poll_startup_wakes()
+            self.wait_for(lambda: self.core.startup_wake(member),
+                          lambda wake: wake["state"] == "completed")
+        items = [json.loads(item["content"]) for item in self.model_requests[0]["input_items"]
+                 if item.get("role") == "user" and str(item.get("content", "")).startswith("{")]
+        selves = [item for item in items if item.get("continuity") == "Self"]
+        self.assertTrue(selves)
+        self.assertTrue(any(item.get("record", {}).get("kind") == "self_description"
+                            or item.get("mode") == "current" for item in selves))

@@ -160,7 +160,7 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         return tuple(sources or ["manual"])
 
     @staticmethod
-    def _member_first_wake(wake_sources):
+    def _startup_or_autonomous_wake(wake_sources):
         return bool(set(wake_sources) & {"startup", "timer", "message", "invitation", "resource"})
 
     def _prepare_chat(self, call, session, dependencies):
@@ -258,7 +258,7 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             if message.get("next_part") is not None:
                 projected.update(message_id=message["message_id"], next_part=message["next_part"],
                                  continuation="Use conversations.read with message_id and part for the rest.")
-            if self._member_first_wake(wake_sources):
+            if self._startup_or_autonomous_wake(wake_sources):
                 projected["continuity"] = "Self" if message.get("author_id") == call.member_id else "Other"
             projected["source"] = reference
             prepared["items"].append({"role": "user", "content": json.dumps(
@@ -270,7 +270,22 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         manifest["eligible_dependencies"] = sorted(eligible)
         self.order_prepared(prepared, automatic)
         self.prefer_cues(prepared, getattr(call, "memory_input_bytes", None))
+        self.label_wake_continuity(prepared, wake_sources)
         return prepared
+
+    @classmethod
+    def label_wake_continuity(cls, prepared, wake_sources):
+        """Mark self-authored wake context without changing provider roles."""
+        if not cls._startup_or_autonomous_wake(wake_sources):
+            return
+        for index, item in enumerate(prepared["items"]):
+            payload = json.loads(item["content"])
+            if payload.get("type") == "conversation_message" or "continuity" in payload:
+                continue
+            if payload.get("type") in {"member_memory", "member_memory_cue"} or payload.get("mode") == "current":
+                payload["continuity"] = "Self"
+                prepared["items"][index] = {"role": item["role"],
+                                            "content": json.dumps(payload, sort_keys=True)}
 
     @staticmethod
     def _preview(text, limit=256):

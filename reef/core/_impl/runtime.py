@@ -1274,7 +1274,7 @@ class Core:
             "or manage your groups. No reply or task acceptance is required. "
             "Use autonomy.configure for your future wake rules or a one-time wake time. "
             "A final summary is private activity evidence, not a sent chat message. "
-            "Source metadata (not message content): " + canonical(source))
+            "Other trigger metadata (not message content): " + canonical(source))
 
     @owned_mutation
     def select_autonomous(self, candidates, operation_id, *, commit_guard=None):
