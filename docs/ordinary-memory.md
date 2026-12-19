@@ -48,6 +48,15 @@ form supports adoption and initial use. Members can save an `experience`,
 `observation`, `feeling`, `wish`, `reflection` or `self_description` as
 well as the views and practice records below. Only a self-description
 can be the current identity.
+
+A member can keep one continuity note as a `working_index`. The body is at
+most 1,024 UTF-8 bytes. `influence.focus` is required and at most 256 bytes.
+Optional `next_step` is also at most 256 bytes. `dropped_assumptions` holds
+up to eight notes of 256 bytes each. `pointers` names one to eight exact
+revisions the index depends on. A working index cannot carry topics.
+`adopt: true` selects that revision for optional initial use and replaces
+any earlier working-index selector. A later explicit `selection` can drop
+or require it. Sealing or forgetting a pointer withholds the index.
 Personal records may omit `source`. Supplying a conversation reference invokes
 the [chat source checks](private-chat.md#ordinary-selected-memory).
 
@@ -103,10 +112,22 @@ of its objective, including adjacent Chinese character pairs. A directed
 private message or group mention uses its currently readable trigger
 instead. Up to four
 matching references can join the member's explicit selections as optional
-context. Exact language, source checks and availability travel through the
-usual final disclosure checks. The member can use the example to decide
-whether to try another programming project. Core makes no automatic adoption,
-behavior change or causal claim about the member's judgment.
+context. Those automatic matches enter the request as compact cues: exact
+`record_id`, `revision`, `kind`, current standing when the record is a view,
+matching topics, a practice summary when applicable, and a bounded preview.
+The preview is the member's `influence.cue` when present, otherwise the
+first 256 UTF-8 bytes of the body. Exact language, source, standing and
+disclosure dependencies stay bound to every cue. The member retrieves the
+full body later through `memories.read`. Explicit pinned selections keep
+their existing full-text or member-chosen cue presentation.
+
+Prepared context keeps a stable prefix order: current self-description,
+current working index, other explicit selections, automatic recall cues,
+then conversation excerpts and the current trigger. Exact language, source
+checks and availability travel through the usual final disclosure checks.
+The member can use the example to decide whether to try another programming
+project. Core makes no automatic adoption, behavior change or causal claim
+about the member's judgment.
 
 ### How a member changes a view
 
@@ -260,7 +281,7 @@ restarting it. Ending a trial never adopts the new routine.
 
 Each record may name up to 16 exact earlier revisions in
 `influence.depends_on`. The links for relationships, changes, explanations,
-trials and choices also require their targets. Core checks dependencies
+trials, choices and working-index pointers also require their targets. Core checks dependencies
 transitively. Sealing, withdrawal, loss of a required key, revoked source
 use and forgetting withhold dependent text and its contributions. An
 independent outcome can share the event without a dependency. A seal that

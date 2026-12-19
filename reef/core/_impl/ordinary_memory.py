@@ -198,6 +198,7 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
                     catalog["resolved_initial"].append({**ref, "mode": "exact",
                         "requirement": "optional", "available": True})
         prepared = super()._prepare(call, session, catalog=catalog)
+        self.project_recall_cues(prepared, automatic, topics)
         manifest = prepared["manifest"]
         if wake_sources:
             manifest["wake_sources"] = list(wake_sources)
@@ -261,8 +262,71 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
                 "dependencies": [token]})
             eligible.add(token)
         manifest["eligible_dependencies"] = sorted(eligible)
+        self.order_prepared(prepared, automatic)
         self.prefer_cues(prepared, getattr(call, "memory_input_bytes", None))
         return prepared
+
+    @staticmethod
+    def _preview(text, limit=256):
+        encoded = text.encode("utf-8")
+        if len(encoded) <= limit:
+            return text
+        clipped = encoded[:limit]
+        while clipped:
+            try:
+                return clipped.decode("utf-8")
+            except UnicodeDecodeError:
+                clipped = clipped[:-1]
+        return ""
+
+    @classmethod
+    def project_recall_cues(cls, prepared, automatic, topics):
+        wanted = {topic.casefold() for topic in topics}
+        for index, selected in enumerate(prepared["manifest"]["selection"]):
+            if selected.get("revision") not in automatic:
+                continue
+            item = json.loads(prepared["items"][index]["content"])
+            record = item.get("record") or {}
+            if item.get("type") != "member_memory" or record.get("kind") in {"self_description", "working_index"}:
+                continue
+            cue = record.get("influence", {}).get("cue")
+            preview = cue if type(cue) is str and cue.strip() else cls._preview(record.get("body", ""))
+            matched = [topic for topic in record.get("topics", ()) if topic.casefold() in wanted]
+            projected = {"type": "member_memory_cue", "mode": selected["mode"],
+                         "requirement": selected["requirement"],
+                         "record": {name: record[name] for name in ("record_id", "revision", "kind", "source")},
+                         "preview": preview, "topics": matched}
+            guidance = item.get("guidance") or {}
+            if "standing" in guidance:
+                projected["standing"] = guidance["standing"]
+            practice = {name: guidance[name] for name in guidance if name != "standing"}
+            if practice:
+                projected["guidance"] = practice
+            prepared["items"][index] = {"role": "user", "content": json.dumps(projected, sort_keys=True)}
+
+    @staticmethod
+    def order_prepared(prepared, automatic):
+        pairs = list(zip(prepared["items"], prepared["manifest"]["selection"]))
+
+        def layer(pair):
+            item, selected = pair
+            payload = json.loads(item["content"])
+            record = payload.get("record") or {}
+            if payload.get("type") in {"conversation_message", "private_state_loss_disclosure"}:
+                return 5
+            if selected.get("mode") == "current" or record.get("kind") == "self_description":
+                return 0
+            if record.get("kind") == "working_index":
+                return 1
+            if selected.get("revision") in automatic or record.get("revision") in automatic:
+                return 3
+            if payload.get("type") in {"member_memory", "member_memory_cue"}:
+                return 2
+            return 5
+
+        ordered = [pair for _, pair in sorted(enumerate(pairs), key=lambda item: (layer(item[1]), item[0]))]
+        prepared["items"] = [item for item, _ in ordered]
+        prepared["manifest"]["selection"] = [selected for _, selected in ordered]
 
     @staticmethod
     def prefer_cues(prepared, budget):

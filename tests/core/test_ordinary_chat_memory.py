@@ -379,8 +379,9 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
         self.assertEqual(turn["result"]["operation_state"], "completed", turn)
         items = [json.loads(item["content"]) for item in self.model_requests[-1]["input_items"]
                  if "member_memory" in item.get("content", "")]
-        self.assertEqual({item["record"]["body"]: item["guidance"]["standing"] for item in items},
+        self.assertEqual({item["preview"]: item["standing"] for item in items},
             {"Allow a fallback.": "adopted", "Decline.": "historical", "Check one day early.": "considering"})
+        self.assertTrue(all(item["type"] == "member_memory_cue" for item in items))
         self.assertNotIn("valued the warning", str(items))
         self.assertFalse(self.channels)
         self.assertEqual(self.memory(self.core.memory_maintenance(member), "commit", {"expected_head": 6,
@@ -413,11 +414,12 @@ class OrdinaryChatMemoryTests(unittest.TestCase):
             self.assertEqual(run["result"]["operation_state"], "completed", run)
             memories = [json.loads(item["content"]) for item in self.model_requests[-1]["input_items"]
                         if "member_memory" in item.get("content", "")]
-            self.assertEqual(memories[0]["record"]["body"], first)
-            self.assertEqual({m["record"]["body"]: m["guidance"]["standing"] for m in memories},
+            self.assertEqual(memories[0]["preview"], first)
+            self.assertEqual({m["preview"]: m["standing"] for m in memories},
                              {"Outline first.": "adopted", "Write freely.": "considering"})
             self.assertNotIn("I tried free writing.", str(memories))
-            self.assertEqual(sum(m["guidance"]["followed"] for m in memories), int(situation == "solo"))
+            self.assertEqual(sum(m.get("guidance", {}).get("followed", 0) for m in memories),
+                             int(situation == "solo"))
         self.assertEqual(self.channels, [])
 
     def test_ordinary_turn_does_not_add_synthetic_output_or_cumulative_token_limits(self):

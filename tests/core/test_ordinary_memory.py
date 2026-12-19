@@ -75,8 +75,9 @@ class OrdinaryContextTests(unittest.TestCase):
             "views": [{"reference": refs[0], "standing": "historical"}]}, uuid4().hex)
         prepared = self.projector.prepare(self.call, self.session)
         visible = [json.loads(item["content"]) for item in prepared["items"]]
-        self.assertEqual({item["guidance"]["standing"] for item in visible},
+        self.assertEqual({item["standing"] for item in visible},
                          {"adopted", "historical", "considering"})
+        self.assertTrue(all(item["type"] == "member_memory_cue" for item in visible))
         self.assertIn("View 0", str(visible))
         self.assertNotIn("Full details", str(visible))
         manifest = {**prepared["manifest"], "purpose": "inference",
@@ -160,6 +161,83 @@ class OrdinaryContextTests(unittest.TestCase):
         self.assertEqual(changed, {**history, "count": 1})
         refreshed = self.projector.prepare_for_context(self.call, self.session, deps)
         self.assertFalse(set(deps) <= set(refreshed["manifest"]["eligible_dependencies"]))
+
+    def test_automatic_recall_injects_cues_and_keeps_pinned_full_text(self):
+        self.readable = False
+        self.call.memory_topics = ("project",)
+        pinned = self.store.execute(self.context, "commit", {"expected_head": 0, "record": {
+            "record_id": uuid4().hex, "kind": "experience", "body": "Pinned full details stay verbatim.",
+            "topics": ["project"]}, "adopt": True, "initial": "required"}, uuid4().hex)
+        self.assertEqual(pinned.status, "known", pinned)
+        recalled = self.store.execute(self.context, "commit", {"expected_head": 1, "record": {
+            "record_id": uuid4().hex, "kind": "judgment", "topics": ["project"],
+            "body": "Full details " + "b" * 3000, "influence": {"cue": "A compact project cue."}}}, uuid4().hex)
+        self.assertEqual(recalled.status, "known", recalled)
+        prepared = self.projector.prepare(self.call, self.session)
+        visible = [json.loads(item["content"]) for item in prepared["items"]]
+        self.assertEqual(visible[0]["type"], "member_memory")
+        self.assertEqual(visible[0]["record"]["body"], "Pinned full details stay verbatim.")
+        cue = next(item for item in visible if item.get("record", {}).get("revision")
+                   == recalled.result["record"]["revision"])
+        self.assertEqual(cue["type"], "member_memory_cue")
+        self.assertEqual(cue["preview"], "A compact project cue.")
+        self.assertEqual(cue["topics"], ["project"])
+        self.assertEqual(cue["standing"], "considering")
+        self.assertNotIn("Full details", str(visible))
+        selected = next(item for item in prepared["manifest"]["selection"]
+                        if item.get("revision") == recalled.result["record"]["revision"])
+        self.assertTrue(any(token.startswith("record:") for token in selected["dependencies"]))
+        self.assertTrue(any(token.startswith("sources:") for token in selected["dependencies"]))
+        self.assertTrue(any(token.startswith("auto:guidance:") for token in selected["dependencies"]))
+        read = self.session.execute("memories", {"version": 1, "action": "read",
+                                                 "arguments": recalled.result["record"]})
+        self.assertEqual(read["result"]["record"]["body"], "Full details " + "b" * 3000)
+
+    def test_prepared_context_keeps_stable_prefix_order(self):
+        self.call.memory_topics = ("piano",)
+        identity = self.store.execute(self.context, "commit", {"expected_head": 0, "record": {
+            "record_id": uuid4().hex, "kind": "self_description", "body": "I keep a quiet studio."},
+            "adopt": True, "initial": "optional"}, uuid4().hex)
+        self.assertEqual(identity.status, "known", identity)
+        index = self.store.execute(self.context, "commit", {"expected_head": 1, "record": {
+            "record_id": uuid4().hex, "kind": "working_index", "body": "Continue the piano notes.",
+            "influence": {"focus": "Finish the piano exercise.", "next_step": "Play the scale."}},
+            "adopt": True}, uuid4().hex)
+        self.assertEqual(index.status, "known", index)
+        pinned = self.store.execute(self.context, "commit", {"expected_head": 2, "record": {
+            "record_id": uuid4().hex, "kind": "experience", "body": "Pinned practice note."},
+            "adopt": True}, uuid4().hex)
+        self.assertEqual(pinned.status, "known", pinned)
+        selected = self.store.execute(self.context, "commit", {"expected_head": 3, "selection": [
+            {"mode": "exact", "requirement": "optional", **index.result["record"]},
+            {"mode": "exact", "requirement": "optional", **pinned.result["record"]},
+            {"mode": "current", "requirement": "optional"}]}, uuid4().hex)
+        self.assertEqual(selected.status, "known", selected)
+        recalled = self.store.execute(self.context, "commit", {"expected_head": 4, "record": {
+            "record_id": uuid4().hex, "kind": "experience", "body": "A piano invitation arrived.",
+            "topics": ["piano"]}}, uuid4().hex)
+        self.assertEqual(recalled.status, "known", recalled)
+        prepared = self.projector.prepare(self.call, self.session)
+        visible = [json.loads(item["content"]) for item in prepared["items"]]
+        kinds = []
+        for item in visible:
+            if item.get("type") == "conversation_message":
+                kinds.append("conversation")
+            elif item.get("record", {}).get("kind") == "self_description" or item.get("mode") == "current":
+                kinds.append("self_description")
+            elif item.get("record", {}).get("kind") == "working_index":
+                kinds.append("working_index")
+            elif item.get("type") == "member_memory_cue":
+                kinds.append("cue")
+            elif item.get("type") == "member_memory":
+                kinds.append("pinned")
+        self.assertEqual(kinds, ["self_description", "working_index", "pinned", "cue", "conversation"])
+        self.assertEqual(visible[1]["record"]["influence"]["focus"], "Finish the piano exercise.")
+        self.assertEqual(visible[2]["record"]["body"], "Pinned practice note.")
+        self.assertEqual(visible[3]["type"], "member_memory_cue")
+        self.assertEqual(visible[3]["preview"], "A piano invitation arrived.")
+        self.assertNotIn("body", visible[3]["record"])
+        self.assertIn("A short lived conversation statement.", visible[4]["body"])
 
     def test_explicit_source_read_has_lineage_even_outside_current_chat_page(self):
         token = self.projector.chat_dependency(self.source)

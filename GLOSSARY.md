@@ -213,6 +213,12 @@ without accepting it.
 A brief reminder that helps a member decide whether to revisit an
 experience in more detail.
 
+**Working index**
+
+A bounded continuity note a member keeps for later wakes. It can name the
+current focus, the next step, dropped assumptions and a few exact memory
+pointers. It does not adopt a view or assign a goal.
+
 **Elapsed time**
 
 The time that passes between two events, including periods of rest.

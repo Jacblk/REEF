@@ -646,7 +646,8 @@ class MemoryStore:
             recall.terms(member, record["topics"])
         kinds = {"self_description", "experience"}
         if self.ordinary:
-            kinds.update(("observation", "feeling", "wish", "reflection", "change", "relationship"))
+            kinds.update(("observation", "feeling", "wish", "reflection", "change", "relationship",
+                          "working_index"))
             kinds.update(influence.VIEWS)
             kinds.update(influence.HISTORY)
             kinds.update(practice.KINDS)
@@ -873,6 +874,18 @@ class MemoryStore:
                 selection = [{"mode": "current" if record["kind"] == "self_description" else "exact",
                               "requirement": arguments["initial"],
                               **({} if record["kind"] == "self_description" else reference)}]
+            elif (record and record["kind"] == "working_index" and arguments.get("adopt")
+                    and "selection" not in arguments):
+                kept = []
+                for item in selection:
+                    retained = (records.get((item["record_id"], item["revision"]))
+                                if item["mode"] == "exact" else None)
+                    if retained and retained.get("record") and retained["record"]["kind"] == "working_index":
+                        continue
+                    kept.append(item)
+                if len(kept) >= 32:
+                    return Outcome("rejected", reason="invalid_arguments")
+                selection = [*kept, {"mode": "exact", "requirement": "optional", **reference}]
             for selected in selection:
                 if selected["mode"] == "exact":
                     retained = records.get((selected["record_id"], selected["revision"]))
