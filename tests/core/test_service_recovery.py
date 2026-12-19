@@ -190,7 +190,7 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             self.wait_receipt(service, stop, "settled")
 
     def test_stop_receipt_settles_while_original_request_is_still_unwinding(self):
-        member, original, stop_id = self.member(), uuid4().hex, uuid4().hex
+        original, stop_id = uuid4().hex, uuid4().hex
         entered, release = threading.Event(), threading.Event()
 
         def before_send(request):
@@ -199,6 +199,9 @@ class CoreServiceRecoveryTests(unittest.TestCase):
 
         self.before_model = before_send
         with CoreService(self.core) as service:
+            # Register after open so the one-time startup notice cannot be
+            # counted as a send from the cancelled original request.
+            member = self.member()
             try:
                 service.request("run", member_id=member, operation_id=original, objective="Stop before send")
                 self.assertTrue(entered.wait(5))
@@ -214,7 +217,8 @@ class CoreServiceRecoveryTests(unittest.TestCase):
                 release.set()
             ended = self.wait_receipt(service, original, "settled")
             self.assertEqual(ended["outcome"]["operation_state"], "cancelled", ended)
-        self.assertEqual(self.model_requests, [])
+        self.assertEqual(fixtures.dispatched_work(self.model_requests), [])
+        self.assertNotIn("Stop before send", str(self.model_requests))
 
     def wait_receipt(self, service, operation_id, state):
         deadline = time.monotonic() + 10
@@ -278,9 +282,11 @@ class CoreServiceRecoveryTests(unittest.TestCase):
         self.assertEqual(self.model_requests, [])
 
     def test_reconnect_preserves_receipts_redacts_contents_and_resets_cursor(self):
-        member_id, operation_id = self.member(), uuid4().hex
+        operation_id = uuid4().hex
         self.steps.append(self.final("Confidential model answer"))
         with CoreService(self.core) as service:
+            # Register after open so the first session's event list stays the original run.
+            member_id = self.member()
             original_cursor = service.request("snapshot")["result"]["cursor"]
             service.request("run", member_id=member_id, operation_id=operation_id,
                             objective="Confidential human objective")
@@ -305,8 +311,8 @@ class CoreServiceRecoveryTests(unittest.TestCase):
             self.assertEqual(stale["reason"], "snapshot_required", stale)
             snapshot = service.request("snapshot")["result"]
             self.assertNotEqual(snapshot["cursor"]["epoch"], cursor["epoch"])
-            self.assertEqual(snapshot["operations"][0]["operation_id"], operation_id)
-            self.assertEqual(snapshot["operations"][0]["state"], "settled")
+            original = next(item for item in snapshot["operations"] if item["operation_id"] == operation_id)
+            self.assertEqual(original["state"], "settled")
             self.assertEqual(service.request("events", cursor=snapshot["cursor"])["result"]["events"], [])
             future = {**snapshot["cursor"], "after": snapshot["cursor"]["after"] + 1}
             self.assertEqual(service.request("events", cursor=future)["reason"], "snapshot_required")

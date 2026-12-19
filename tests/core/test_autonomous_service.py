@@ -37,6 +37,7 @@ class AutonomousServiceTests(unittest.TestCase):
 
     def test_default_rest_and_status_reads_never_create_model_activity(self):
         member = self.member()
+        self.consume_startup_steps = True
         self.steps.append(self.final("Keep resting"))
         with CoreService(self.core) as service:
             service.poll_startup_wakes()

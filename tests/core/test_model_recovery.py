@@ -475,7 +475,17 @@ class DeepSeekRecoveryTests(unittest.TestCase):
         self.core.bind_model(self.target, "deepseek-flash")
 
     def exchange(self, endpoint, body, *args, **kwargs):
-        self.sent.append(json.loads(body))
+        payload = json.loads(body)
+        standalone = "This is your one-time wake notice" in str(payload)
+        if standalone and not self.consume_startup_steps:
+            self.startup_requests.append(payload)
+            response = {"id": "resp_startup", "status": "completed",
+                        **fixtures.CoreRuntimeTests.final("Rest")}
+            return 200, ("event: response.completed\ndata: " + json.dumps({
+                "type": "response.completed", "response": response}) + "\n\n").encode()
+        self.sent.append(payload)
+        if standalone:
+            self.startup_requests.append(payload)
         if len(self.sent) == 1:
             return 200, b'event: response.created\ndata: {"type":"response.created"}\n\n'
         response = {"id": "resp_second", "status": "completed",
@@ -825,6 +835,7 @@ class DeepSeekRecoveryTests(unittest.TestCase):
             self.assertEqual(history()["activity_state"], "isolated")
 
     def test_startup_invitation_can_be_isolated_without_replaying_the_wake(self):
+        self.consume_startup_steps = True
         with CoreService(self.core) as service:
             service.poll_startup_wakes()
             original = self.core.startup_wake(self.target)["operation_id"]
@@ -1020,11 +1031,16 @@ class DeepSeekRecoveryTests(unittest.TestCase):
 
     def assert_automatically_isolated(self, service, generation):
         deadline = time.monotonic() + 6
+        receipt = None
         while time.monotonic() < deadline:
-            receipt = service.request("lookup", operation_id=self.original)["result"]
-            if receipt["state"] == "settled":
+            # A busy or not-yet-visible lookup has no receipt body. Keep
+            # waiting for the original isolation instead of treating that as
+            # a settled result.
+            receipt = service.request("lookup", operation_id=self.original).get("result")
+            if receipt and receipt.get("state") == "settled":
                 break
             time.sleep(.03)
+        self.assertIsNotNone(receipt)
         self.assertEqual(receipt["state"], "settled", receipt)
         self.assertTrue(receipt["outcome"]["automatic"])
         self.assertEqual(service.request("read", member_id=self.target)["result"]["generation"], generation)

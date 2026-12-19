@@ -11,12 +11,15 @@ from tests.core import test_runtime as runtime
 
 
 class StartupWakeTests(unittest.TestCase):
-    setUp = fixtures.AutonomousServiceTests.setUp
     reopen = fixtures.AutonomousServiceTests.reopen
     member = fixtures.AutonomousServiceTests.member
     final = staticmethod(fixtures.AutonomousServiceTests.final)
     configure = fixtures.AutonomousServiceTests.configure
     wait_for = fixtures.AutonomousServiceTests.wait_for
+
+    def setUp(self):
+        fixtures.AutonomousServiceTests.setUp(self)
+        self.consume_startup_steps = True
 
     def read(self, member):
         return self.core.workspace(member, discover=False).execute("autonomy", {
@@ -159,13 +162,17 @@ class StartupWakeTests(unittest.TestCase):
             self.assertEqual(service.request("lookup", operation_id=op)["reason"], "operation_not_found")
             self.assertEqual(self.core.resource_snapshot()["occupancy"]["account_owners"], 1)
         self.core = self.reopen()
+        self.steps.append(self.final("Rest"))
         with CoreService(self.core):
             activity = self.core.resource_snapshot(member)["activities"][0]
             self.assertEqual(activity["operation_id"], op)
             self.assertEqual(activity["state"], "ended")
             self.assertEqual(activity["reason"], "unused_grant_reconciled")
             self.assertNotEqual(self.read(member)["startup_wake"]["operation_id"], op)
-        self.assertEqual(self.model_requests, [])
+        # The unused original wake is not replayed. A later service start may
+        # deliver its own one-time notice.
+        self.assertTrue(all("one-time wake notice" in str(request["input_items"])
+                            for request in self.model_requests))
 
     def test_lost_timer_submission_marks_the_combined_notice_unknown_without_retry(self):
         member = self.member()

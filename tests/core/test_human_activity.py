@@ -21,8 +21,9 @@ class HumanActivityTests(unittest.TestCase):
     serving = transport.CoreServiceTransportTests.serving
 
     def test_objective_limit_before_reservation(self):
-        member = self.member()
         with CoreService(self.core) as service:
+            # Register after open so a startup notice cannot reserve an activity.
+            member = self.member()
             refused = service.request("run", member_id=member, operation_id=uuid4().hex,
                                       objective="a" * 4097)
         self.assertEqual(refused["status"], "rejected", self.core.resource_snapshot()["activities"])
@@ -30,8 +31,9 @@ class HumanActivityTests(unittest.TestCase):
         self.assertEqual(self.model_requests, [])
 
     def test_thread_start_failure_returns_permit(self):
-        member = self.member()
         with CoreService(self.core) as service:
+            # Register after open so the failed run is the only reserved activity.
+            member = self.member()
             with patch.object(threading.Thread, "start", side_effect=RuntimeError("No thread")):
                 service.request("run", member_id=member, operation_id=uuid4().hex, objective="Start")
         activity, = self.core.resource_snapshot()["activities"]
@@ -204,11 +206,13 @@ class HumanActivityTests(unittest.TestCase):
         self.assertEqual(self.model_requests, [])
 
     def test_legacy_missing_habitat_rechecks_only_the_original_session_on_explicit_work(self):
-        member, op = self.member(start=False), uuid4().hex
+        op = uuid4().hex
         # Simulate the old worker reaching session open before allocation.
         with (patch("reef.core._impl.activity.habitat_ready", return_value=True),
               patch.object(self.core, "workspace", side_effect=ValueError("Legacy missing guest")),
               CoreService(self.core) as service):
+            # Register after open so the first session does not owe a startup notice.
+            member = self.member(start=False)
             service.request("run", member_id=member, operation_id=op, objective="Premature")
         with CoreService(self.reopen()) as service:
             receipt = service.request("lookup", operation_id=op)["result"]
@@ -218,12 +222,25 @@ class HumanActivityTests(unittest.TestCase):
                 control = uuid4().hex
                 service.request(action, member_id=member, operation_id=control)
                 self.wait_receipt(service, control, "settled")
-            self.assertEqual(self.model_requests, [])
+            # The restarted service may deliver the one-time startup notice.
+            # Finish that notice on its own operation so it cannot consume the
+            # later explicit run's fixture reply.
+            self.assertEqual(fixtures.dispatched_work(self.model_requests), [])
+            notice = self.core.startup_wake(member)
+            if notice is not None and notice["state"] == "pending":
+                self.steps.append(self.final("Rest after startup"))
+                service.poll_startup_wakes()
+                notice = self.core.startup_wake(member)
+            if notice is not None and notice["state"] == "accepted":
+                self.wait_receipt(service, notice["operation_id"], "settled")
+            self.assertEqual(fixtures.dispatched_work(self.model_requests), [])
             self.steps.append(self.final("Fresh activity"))
             new = uuid4().hex
             service.request("run", member_id=member, operation_id=new, objective="Independent")
             self.wait_receipt(service, new, "settled")
-        self.assertEqual(len(self.model_requests), 1)
+        work = fixtures.dispatched_work(self.model_requests)
+        self.assertEqual(len(work), 1)
+        self.assertIn("Independent", str(work[0]["input_items"]))
 
     def test_finish_failure_recovers_from_saved_effects_only(self):
         member, op = self.member(), uuid4().hex
