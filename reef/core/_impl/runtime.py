@@ -399,7 +399,8 @@ class Core:
             # checks the durable intent again before using affected stores.
             logging.getLogger(__name__).warning("Private-state recovery deferred")
         try:
-            self._decisions.recover_member_births()
+            if self._decisions.births.path.exists():
+                self._decisions.recover_member_births()
         except (OSError, sqlite3.Error, ValueError, PermissionError):
             logging.getLogger(__name__).warning("Member birth recovery deferred")
 

@@ -1447,6 +1447,8 @@ class DecisionExecutor:
 
     def recover_member_births(self):
         recovered = []
+        if not self.births.path.exists():
+            return recovered
         for row in self.births.incomplete_member_births():
             operation_id = row.get("submit_operation_id")
             fingerprint = self.births.member_operation_fingerprint(operation_id)
