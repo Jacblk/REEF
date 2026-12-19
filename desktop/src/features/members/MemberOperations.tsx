@@ -9,7 +9,7 @@ import { Button, Card, ConfirmDialog } from "../../components/ui/Primitives";
 import { Label, Field, control } from "../../components/ui/Field";
 import { OperationReport } from "../../components/ui/OperationReport";
 
-type GuestAction = "start" | "stop" | "habitat_snapshot" | "habitat_restore" | "habitat_apply_suggestion" |
+type GuestAction = "start" | "stop" | "habitat_resume" | "habitat_snapshot" | "habitat_restore" | "habitat_apply_suggestion" |
   "migrate_ports" | "release_ports" | "migrate_deployment" | "rollback_deployment";
 type Work = GuestAction | "run" | "resume" | "interrupt" | "activity_stop";
 type Job = { action: Work; operationId: string; reply: ServiceReply };
@@ -256,6 +256,8 @@ export function GuestPanel({ memberId, habitat, canManage, reload, hardwareBusy 
     <div className="flex flex-wrap gap-2">
       {canManage && <Button size="sm" disabled={blocked || !offline} onClick={() => void guest.submit("start")}>
         {zh ? "启动虚拟机" : "Start VM"}</Button>}
+      {(canManage || admin) && habitat?.io_error && <Button size="sm" disabled={blocked} onClick={() => void guest.submit("habitat_resume")}>
+        {zh ? "恢复虚拟机" : "Resume VM"}</Button>}
       <Button size="sm" disabled={blocked || habitat?.initial} onClick={() => review("stop", zh ? "停止虚拟机" : "Stop VM",
         zh ? "停止该虚拟机可能导致未保存的工作丢失。" : "Stopping the VM can discard unsaved work.")}>{zh ? "停止虚拟机" : "Stop VM"}</Button>
       {canManage && <>
@@ -269,6 +271,9 @@ export function GuestPanel({ memberId, habitat, canManage, reload, hardwareBusy 
       <Button size="sm" onClick={async () => setReading(await request("habitat_capacity", { member_id: memberId }))}>
         {zh ? "容量与端口" : "Capacity and ports"}</Button>
     </div>
+    {habitat?.io_error && <p className="text-xs text-amber-800 dark:text-amber-200">
+      {zh ? "虚拟机因主机磁盘写满而暂停。请先释放空间，再恢复虚拟机。" : "The VM paused after a host storage write error. Free disk space, then resume the VM."}
+    </p>}
     {canManage && <div className="flex flex-wrap items-end gap-2">
       <div className="min-w-0 flex-1">
         <Field label={zh ? "原分配操作 ID" : "Original allocation ID"} value={allocation} onValue={v => setAllocation(v.trim())} />

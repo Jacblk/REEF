@@ -342,6 +342,7 @@ export interface HabitatDetail {
   initial: boolean;
   can_edit: boolean;
   can_suggest: boolean;
+  io_error: boolean;
   vcpus: number;
   memory_mb: number;
   disk_mb: number;

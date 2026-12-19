@@ -41,6 +41,7 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string; canManage?: bool
           initial,
           can_edit: canManage && (state === "unavailable" || state === "ready" || state === "stopped"),
           can_suggest: canManage && r.decision_model_configured === true && state !== "unknown",
+          io_error: r.io_error === true,
           vcpus: Number(initial ? defaults.vcpus : r.vcpus) || 1,
           memory_mb: Number(initial ? defaults.memory_mb : r.memory_mb) || 1024,
           disk_mb: initial
@@ -352,6 +353,7 @@ export const MemberEnvironmentTab: React.FC<{ memberId: string; canManage?: bool
           entries={[
             { key: "member_id", value: memberId },
             { key: "habitat_state", value: habitat?.state },
+            { key: "io_error", value: habitat ? String(habitat.io_error) : undefined },
             { key: "pending_operation_id", value: pendingOpId },
           ]}
         />

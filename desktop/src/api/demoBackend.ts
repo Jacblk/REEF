@@ -59,6 +59,7 @@ export class DemoCoreBackend {
       },
       habitat: {
         state: "running",
+        io_error: false,
         vcpus: 2,
         memory_mb: 2048,
         disk_bytes: 20480 * 1048576,
@@ -97,6 +98,7 @@ export class DemoCoreBackend {
       },
       habitat: {
         state: "stopped",
+        io_error: false,
         vcpus: 2,
         memory_mb: 2048,
         disk_bytes: 20480 * 1048576,
@@ -135,6 +137,7 @@ export class DemoCoreBackend {
       },
       habitat: {
         state: "ready",
+        io_error: false,
         vcpus: 1,
         memory_mb: 1024,
         disk_bytes: 20480 * 1048576,
@@ -465,6 +468,7 @@ export class DemoCoreBackend {
       },
       habitat: {
         state: "unavailable",
+        io_error: false,
         vcpus: 1,
         memory_mb: 1024,
         disk_bytes: 20480 * 1048576,
@@ -528,7 +532,7 @@ export class DemoCoreBackend {
       return known({ member_id, operation_id: args.operation_id });
     }
     if (action === "preview_deployment") return this.operations.deployment(this.members);
-    if (["member_remove", "member_rename", "read", "run", "resume", "interrupt", "start", "stop", "habitat_snapshot",
+    if (["member_remove", "member_rename", "read", "run", "resume", "interrupt", "start", "stop", "habitat_resume", "habitat_snapshot",
         "habitat_restore", "habitat_capacity", "habitat_apply_suggestion", "resume_allocation", "migrate_ports", "release_ports",
         "migrate_deployment", "rollback_deployment", "model_recovery_check", "model_recovery_fence"].includes(action)) {
       return this.operations.work(action, args, this.members);
@@ -811,6 +815,7 @@ export class DemoCoreBackend {
         reason: null,
         result: {
           habitat_state: member.habitat.state,
+          io_error: member.habitat.io_error === true,
           vcpus: member.habitat.vcpus,
           memory_mb: member.habitat.memory_mb,
           disk_bytes: member.habitat.disk_bytes,

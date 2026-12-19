@@ -193,6 +193,23 @@ it("requires explicit confirmation for disk replacement and reuses the original 
   expect(request).toHaveBeenCalledWith("resume_allocation", { member_id: expect.any(String), operation_id: id("c") }, "normal");
 });
 
+it("resumes an io-error paused VM from the habitat read", async () => {
+  const user = userEvent.setup();
+  const request = workspace((action) => {
+    if (action === "habitat") return known({
+      habitat_state: "unknown", io_error: true, vcpus: 1, memory_mb: 1024,
+      disk_bytes: 20480 * 1048576, data_disk_bytes: [], decision_model_configured: true,
+      defaults: { vcpus: 1, memory_mb: 1024, disk_mb: 20480 },
+    });
+  });
+  await user.click(await screen.findByRole("button", { name: /^Members/ }));
+  await user.click(await screen.findByRole("button", { name: /Linden/ }));
+  await user.click(screen.getByRole("button", { name: t.members.tabEnvironment }));
+  expect(await screen.findByText(/paused after a host storage write error/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Resume VM" }));
+  expect(request).toHaveBeenCalledWith("habitat_resume", { member_id: expect.any(String), operation_id: expect.any(String) }, "normal");
+});
+
 it("routes historical conversation receipts to the conversation reader including the next delivery page", async () => {
   const user = userEvent.setup();
   const request = workspace((action, args) => {

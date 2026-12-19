@@ -588,14 +588,21 @@ The guest has user-mode NAT with a fixed 128-port TCP and UDP forwarding
 block. Core provides no host filesystem share or model credentials.
 
 The member-scoped `habitat` capability accepts `read`, `snapshot`, `restore`,
-`start` and `stop` without target arguments. Core checks eligibility, host
-dispatches, original execution and disk content before replacing the working
-disk. `habitat.stop` requests a graceful ACPI shutdown first without modifying
-the saved snapshot; if the guest does not exit before the timeout, member
-`stop` settles as `failed` (`graceful_stop_timed_out`) without cutting power
-unless the member issues a fresh request with `force=true`. Emergency
+`start`, `stop` and `resume` without target arguments. Core checks eligibility,
+host dispatches, original execution and disk content before replacing the
+working disk. `habitat.stop` requests a graceful ACPI shutdown first without
+modifying the saved snapshot; if the guest does not exit before the timeout,
+member `stop` settles as `failed` (`graceful_stop_timed_out`) without cutting
+power unless the member issues a fresh request with `force=true`. Emergency
 `HostPressure` stops and confirmed `snapshot`/`restore` operations fall back
-to QMP `quit` after the graceful timeout. The
+to QMP `quit` after the graceful timeout. `habitat.resume` (and operator
+`habitat_resume`) sends QMP `cont` to a habitat paused in `io-error` only
+after host storage is below the 95% threshold and above the configured disk
+floor. At or above 95% filesystem utilization, Core blocks new allocations,
+data disk appends and ordinary launches while preserving a single emergency
+cleanup start slot when zero habitats are live. Service `habitat` reads attach
+per-VM Linux cgroup v2 telemetry (`cgroup`: working-set memory, `oom_kill`,
+and CPU PSI) without fabricating zeros when unavailable. The
 one saved disk starts at the birth image. Successful save and restore leave
 the VM offline. They exclude RAM, Core journals and separate private memory.
 These controls do not establish immunity to a hypervisor vulnerability,

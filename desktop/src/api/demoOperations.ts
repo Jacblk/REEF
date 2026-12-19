@@ -16,7 +16,7 @@ interface PreviewMember {
   brain_state: string;
   habitat_state: string;
   autonomy: { state: string; reason: string | null };
-  habitat: { state: string; vcpus: number; memory_mb: number; port_range: [number, number] | null };
+  habitat: { state: string; io_error?: boolean; vcpus: number; memory_mb: number; port_range: [number, number] | null };
 }
 
 // Mirror the example Linux ephemeral range in docs/habitat-operations.md.
@@ -297,13 +297,18 @@ export class DemoOperations {
         member.brain_state = "idle";
         member.autonomy = { state: "resting", reason: null };
         break;
-      case "start": habitat.state = "running"; break;
-      case "habitat_snapshot": this.snapshots.add(member.member_id); habitat.state = "stopped"; break;
+      case "start": habitat.state = "running"; habitat.io_error = false; break;
+      case "habitat_resume":
+        if (!habitat.io_error) return rejected("habitat_not_io_error");
+        habitat.state = "running";
+        habitat.io_error = false;
+        break;
+      case "habitat_snapshot": this.snapshots.add(member.member_id); habitat.state = "stopped"; habitat.io_error = false; break;
       case "habitat_restore":
         if (!this.snapshots.has(member.member_id)) return rejected("snapshot_unavailable");
         habitat.state = "stopped";
         break;
-      case "stop": habitat.state = "stopped"; break;
+      case "stop": habitat.state = "stopped"; habitat.io_error = false; break;
       case "habitat_apply_suggestion": Object.assign(habitat, { vcpus: 2, memory_mb: 4096 }); break;
       case "migrate_ports": case "release_ports": {
         const first = Number(args.target_first);

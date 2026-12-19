@@ -413,8 +413,9 @@ def run(options):
         if options.action == "migrate-ports":
             command["target_first"] = options.target_first
         return core.execute("habitats", options.action.replace("-", "_"), command, options.operation_id)
-    if options.action in {"allocate", "configure-habitat", "start", "stop", "habitat", *_DISK_ACTIONS}:
-        action = {"habitat": "read", "configure-habitat": "configure"}.get(options.action, options.action)
+    if options.action in {"allocate", "configure-habitat", "start", "stop", "resume-habitat", "habitat", *_DISK_ACTIONS}:
+        action = {"habitat": "read", "configure-habitat": "configure",
+                  "resume-habitat": "resume"}.get(options.action, options.action)
         settings = {name: getattr(options, name)
                     for name in ("memory_mb", "vcpus", "disk_mb", "append_disk_mb", "nested_virtualization", "force")
                     if getattr(options, name, None) is not None}

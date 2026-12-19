@@ -135,9 +135,24 @@ and `io_error`. Core creates each new volume as a private sparse raw file.
 QEMU leaves the boot disk on virtio-blk, presents data disks through
 virtio-scsi, and configures `werror=enospc` on all guest drives so host disk
 exhaustion pauses guest writes (`io-error`) rather than silently corrupting
-the guest filesystem. The member can format and mount data disks in the guest.
-Discard requests from the guest can release unused blocks on supporting host
-storage. Check actual host space after a discard.
+the guest filesystem. Once host space is reclaimed below the 95% storage
+threshold and above the configured disk floor, the member (`habitat.resume`),
+creator, or administrator (`service habitat_resume` / `resume-habitat`) can
+issue an explicit QMP `cont` resume without discarding RAM. The member can
+format and mount data disks in the guest. Discard requests from the guest can
+release unused blocks on supporting host storage. Check actual host space
+after a discard.
+
+Core tracks its own allocated habitat blocks (`st_blocks * 512`) alongside
+host filesystem utilization in `habitat_capacity`. At or above 95% host
+filesystem utilization (`habitat_storage_threshold_exceeded`), Core blocks new
+allocations, data disk appends, and ordinary launches, while reserving a single
+emergency cleanup start slot when zero habitats are live so an operator or
+member can still boot one guest to reclaim space without deadlock. The
+`CoreService` `habitat` read view also attaches per-VM Linux cgroup v2
+telemetry (`cgroup`: `working_set_bytes`, `oom_kill_count`, `cpu_pressure`),
+reporting `available: false` with `None` fields rather than fabricated zeros
+when cgroup v2 files are absent.
 
 Neither the operator nor Core can remove a disk, shrink or extend an existing
 one, or supply an arbitrary path through the console. An unconfirmed runtime

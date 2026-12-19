@@ -392,6 +392,32 @@ class LinuxQemuDriver:
             except (OSError, ValueError):
                 pass
 
+    def _wait_running(self, allocation, duration):
+        deadline = time.monotonic() + duration
+        last = {"state": "unknown"}
+        while True:
+            last = self.observe(allocation)
+            if last["state"] in {"running", "stopped"} or last.get("io_error"):
+                return last
+            if time.monotonic() >= deadline:
+                return last
+            time.sleep(.02)
+
+    def resume(self, allocation, *, authorize):
+        with self._qmp(allocation) as qmp:
+            status = qmp.command("query-status")
+            if status.get("status") != "io-error":
+                if status.get("running") is True and status.get("status") == "running":
+                    return {"state": "running", **qmp.identity}
+                raise ValueError("habitat_not_io_error")
+            if authorize() is not True:
+                raise PermissionError("Current habitat resume authority unavailable")
+            qmp.command("cont")
+        result = self._wait_running(allocation, self.timeout)
+        if result["state"] == "running" or result.get("io_error"):
+            return result
+        return {"state": result["state"], "reason": "original_resume_unconfirmed"}
+
     def stop(self, allocation, *, authorize, force=True):
         if type(force) is not bool:
             raise ValueError("Invalid force stop flag")

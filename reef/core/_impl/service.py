@@ -84,6 +84,7 @@ _RESUMED_TURN = """CAST(CASE WHEN json_valid(outcome) THEN
     CASE WHEN json_extract(outcome,'$.status') IS NOT 'rejected'
     THEN json_extract(outcome,'$.target_operation_id') END END AS TEXT)"""
 _HABITAT_ACTIONS = {"allocate": "allocate", "start": "start", "stop": "stop",
+                    "habitat_resume": "resume",
                     "habitat_configure": "configure", "migrate_ports": "migrate_ports",
                     "release_ports": "release_ports", "migrate_deployment": "migrate_deployment",
                     "rollback_deployment": "rollback_deployment",
@@ -133,7 +134,7 @@ _CREATOR_ONLY_MEMBER_ACTIONS = frozenset({
     "connection_assign", "state_loss_continue", "member_rename", "member_remove",
 })
 _CREATOR_OR_ADMIN_MEMBER_ACTIONS = frozenset({
-    "stop", "interrupt", "activity_stop", "read", "habitat",
+    "stop", "habitat_resume", "interrupt", "activity_stop", "read", "habitat",
     "habitat_suggest",
 })
 
@@ -1346,6 +1347,8 @@ class CoreService:
                 view.update({key: habitat[key] for key in (
                     "memory_mb", "vcpus", "disk_bytes", "data_disk_bytes", "host_port_start", "host_port_end",
                     "external_network", "host_filesystem_shared", "nested_virtualization", "io_error") if key in habitat})
+                if outcome["status"] == "known":
+                    view["cgroup"] = self.core.habitat_telemetry(arguments["member_id"])
                 return _reply(outcome["status"], view, outcome.get("reason"))
         except ModelNotConfigured:
             return _reply("rejected", reason="model_not_configured")
@@ -2495,7 +2498,7 @@ class CoreService:
 
                 if self._closing:
                     return refuse("service_stopping")
-                if action in {"run", "resume", "start"} and self.core.humans.activity_paused(member):
+                if action in {"run", "resume", "start", "habitat_resume"} and self.core.humans.activity_paused(member):
                     return refuse("human_suspended")
                 if action == "habitat_apply_suggestion" and self.core._decision_model is None:
                     return refuse("decision_model_not_configured")
@@ -3242,7 +3245,7 @@ class CoreService:
                                      and saved.get("reason") == "original_runtime_stopped")):
                         continue
                     outcome = _summary(_reply("known", saved))
-                elif selected in {"configure", "stop", "snapshot", "restore"}:
+                elif selected in {"configure", "stop", "resume", "snapshot", "restore"}:
                     result = self.core.habitats.reconcile_change(self.core.context, member, operation, selected)
                     if result.status != "known":
                         if action == "habitat_apply_suggestion" and "delegation" not in prior:

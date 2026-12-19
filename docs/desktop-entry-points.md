@@ -9,8 +9,8 @@ administrator account, personal workspaces and deletion semantics.
 
 | Inventory | Graphical entry | Checked routes |
 | --- | --- | --- |
-| Core service | Electron, allowlisted bridge and authorized Core handlers | 97 of 97, including two reads composed by the bridge |
-| Direct Core operator | Linux maintenance | 65 of 65 |
+| Core service | Electron, allowlisted bridge and authorized Core handlers | 98 of 98, including two reads composed by the bridge |
+| Direct Core operator | Linux maintenance | 71 of 71 |
 | Standalone registry | Linux maintenance → Standalone registry | 5 of 5 |
 | Standalone brain | Linux maintenance → Standalone agent | 11 of 11 |
 
@@ -25,7 +25,7 @@ service ownership, stop evidence and required decisions still apply.
 | Handle requests and approvals | [New Members](../desktop/src/features/onboarding/OnboardingView.tsx). Select an exact request for its timeline, pause a queued clock, choose a rejection reason, reorder an item or request an administrative review. Deferred decisions keep their actual state. |
 | Manage an identity or submit work | [Member identity](../desktop/src/features/members/MemberIdentity.tsx) and [operations](../desktop/src/features/members/MemberOperations.tsx). Create with a connection, rename, retire a stopped identity, run, read, interrupt and resume. Removal of an identity and permanent erasure have separate controls. |
 | Recover a paused message | [Chat](../desktop/src/features/chat/WakeStatus.tsx) and [Members](../desktop/src/features/members/MemberOperations.tsx) show pending automatic checks, manual resume and confirmed stop for the original turn. [Recovery rules](desktop-service.md#continue-a-paused-activity) cover restarts, prior effects and failed messages. |
-| Operate a guest | [Members](../desktop/src/features/members/MembersView.tsx) selects the exact ID across pages. The hardware and operations panels cover admission, allocation recovery, suggested settings, power, boot disk snapshot and restore. Port and deployment changes require administrator access. |
+| Operate a guest | [Members](../desktop/src/features/members/MembersView.tsx) selects the exact ID across pages. The hardware and operations panels cover admission, allocation recovery, suggested settings, power, io-error resume, boot disk snapshot and restore. Port and deployment changes require administrator access. |
 | Review member safety | [Safety](../desktop/src/features/members/MemberSafetyTab.tsx). Inspect private-state loss, decide whether to continue the same identity, review disclosures and submit multilingual reasons, expiry and deletion scopes. Review the actual decision outcome before proceeding. |
 | Manage model access | [Providers](../desktop/src/features/settings/ProvidersPanel.tsx) and [model settings](../desktop/src/features/settings/ModelSettings.tsx). Query models, configure request and context limits, refresh estimates and bind a verified account. Manual migration and model rotation are Linux maintenance commands. |
 | Trace an earlier operation | [Service history](../desktop/src/features/settings/ServiceHistory.tsx). Look up an ID in the relevant receipt namespace. Read events and page through scoped snapshot sections. Preserve the original ID when delivery is uncertain. |
