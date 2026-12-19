@@ -312,7 +312,7 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             item, selected = pair
             payload = json.loads(item["content"])
             record = payload.get("record") or {}
-            if payload.get("type") == "conversation_message":
+            if payload.get("type") in {"conversation_message", "private_state_loss_disclosure"}:
                 return 5
             if selected.get("mode") == "current" or record.get("kind") == "self_description":
                 return 0
@@ -322,7 +322,7 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
                 return 3
             if payload.get("type") in {"member_memory", "member_memory_cue"}:
                 return 2
-            return 4
+            return 5
 
         ordered = [pair for _, pair in sorted(enumerate(pairs), key=lambda item: (layer(item[1]), item[0]))]
         prepared["items"] = [item for item, _ in ordered]

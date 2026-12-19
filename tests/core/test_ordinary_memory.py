@@ -184,6 +184,11 @@ class OrdinaryContextTests(unittest.TestCase):
         self.assertEqual(cue["topics"], ["project"])
         self.assertEqual(cue["standing"], "considering")
         self.assertNotIn("Full details", str(visible))
+        selected = next(item for item in prepared["manifest"]["selection"]
+                        if item.get("revision") == recalled.result["record"]["revision"])
+        self.assertTrue(any(token.startswith("record:") for token in selected["dependencies"]))
+        self.assertTrue(any(token.startswith("sources:") for token in selected["dependencies"]))
+        self.assertTrue(any(token.startswith("auto:guidance:") for token in selected["dependencies"]))
         read = self.session.execute("memories", {"version": 1, "action": "read",
                                                  "arguments": recalled.result["record"]})
         self.assertEqual(read["result"]["record"]["body"], "Full details " + "b" * 3000)

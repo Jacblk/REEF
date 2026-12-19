@@ -100,6 +100,17 @@ class WorkingIndexTests(unittest.TestCase):
         self.head += 1
         self.assertEqual(self.store.execute(self.context, "read", saved["record"]).reason, "record_unavailable")
 
+    def test_forgetting_a_working_index_removes_the_revision_and_selection(self):
+        saved = self.save(**self.index())
+        reviewed = self.store.execute(self.context, "review_forgetting", {"reference": saved["record"]})
+        self.assertEqual(reviewed.status, "known", reviewed)
+        forgotten = self.store.execute(self.context, "forget", {
+            "reference": saved["record"], "confirmation": reviewed.result["confirmation"],
+            "accept_irreversible_loss": True, "remove_selection": True}, uuid4().hex)
+        self.assertEqual(forgotten.status, "known", forgotten)
+        self.assertEqual(self.store.execute(self.context, "read", saved["record"]).reason, "record_unavailable")
+        self.assertEqual(self.store.execute(self.context, "catalog", {}).result["selection"], [])
+
     def test_synthetic_store_rejects_a_working_index(self):
         root = Path(self.root.parent) / "synthetic"
         profile = SyntheticMemoryProfile(expires_ns=2**62, cleanup_owner="fixture")
