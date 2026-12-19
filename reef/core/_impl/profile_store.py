@@ -72,7 +72,7 @@ def validate_routes(profile):
         raise ValueError("Invalid Core connection section")
     connections = profile.get("connections", {})
     fields = {"provider", "model", "auth_method", "endpoint", "reasoning_effort", "effort_mode", "protocol", "allow_env",
-              "owner_human_id", "legacy_builtin"}
+              "owner_human_id", "legacy_builtin", "credential_ref"}
     required = {"provider", "model", "auth_method", "endpoint"}
     for name, route in connections.items():
         if (type(name) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", name) is None
@@ -90,6 +90,21 @@ def validate_routes(profile):
             raise ValueError("Invalid legacy connection")
         if "owner_human_id" in route:
             identifier(route["owner_human_id"])
+    for name, route in connections.items():
+        if "credential_ref" not in route:
+            continue
+        ref = route["credential_ref"]
+        if (ref == name or ref not in connections or "credential_ref" in connections[ref]
+                or "legacy_builtin" in route):
+            raise ValueError("Invalid connection credential reference")
+        parent = connections[ref]
+        if (parent.get("owner_human_id") != route.get("owner_human_id")
+                or parent["provider"] != route["provider"]
+                or parent["auth_method"] != route["auth_method"]
+                or parent["endpoint"] != route["endpoint"]
+                or parent.get("protocol") != route.get("protocol")
+                or bool(parent.get("allow_env", False)) != bool(route.get("allow_env", False))):
+            raise ValueError("Derived connection does not match its credential reference")
     if "default_connection" in profile and (
             type(profile["default_connection"]) is not str or profile["default_connection"] not in connections):
         raise ValueError("Invalid default model connection")

@@ -141,6 +141,8 @@ def _connection_manifest(core):
         route = {key: configured[key] for key in (
             "connection_id", "provider", "model", "endpoint", "auth_method")}
         route["owner_human_id"] = core._connection_owner(core.profile["connections"][connection_id])
+        if "credential_ref" in configured:
+            route["credential_ref"] = configured["credential_ref"]
         yield route
 
 

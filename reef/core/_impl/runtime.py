@@ -50,6 +50,10 @@ from .coding_cli import CodingAccess, accepts_model, configured_clients
 from .codex_subscriptions import CodexSubscriptions
 from .routes import (CODING_PROVIDERS, COPILOT, SUBSCRIPTION_PROVIDERS, api_key_route, direct_route,
                      matches_subscription, subscription_route)
+from .model_bindings import (ModelBindingError, UNSET as _EFFORT_UNSET, ensure_derived_connection,
+                             member_model_options as _member_model_options,
+                             prepare_derived_connection,
+                             snapshot_member_model_binding as _snapshot_member_model_binding)
 
 
 _HABITAT_OFFLINE = {"configure", "snapshot", "restore", "migrate_ports", "migrate_deployment", "rollback_deployment"}
@@ -153,6 +157,11 @@ def _checked_connection(connection_id, configured, providers, *, admin):
     allow_env = configured.get("allow_env", False)
     if type(allow_env) is not bool:
         raise PermissionError("Registered model connection unavailable")
+    if "credential_ref" in configured:
+        ref = configured["credential_ref"]
+        if (type(ref) is not str or _CONNECTION_ID.fullmatch(ref) is None or ref == connection_id
+                or "legacy_builtin" in configured):
+            raise PermissionError("Registered model connection unavailable")
     if direct_route(configured):
         try:
             validate_api_route(configured, providers)
@@ -172,7 +181,7 @@ def _checked_connection(connection_id, configured, providers, *, admin):
         and configured.get("endpoint") == "" and valid_model_name(configured.get("model"))
         and not allow_env and not {"reasoning_effort", "protocol"}.intersection(configured))
     coding = (configured.get("provider") in CODING_PROVIDERS and subscription_route(configured)
-        and set(configured) - {"owner_human_id"} == {"provider", "auth_method", "model", "endpoint"}
+        and set(configured) - {"owner_human_id", "credential_ref"} == {"provider", "auth_method", "model", "endpoint"}
         and configured["endpoint"] == "" and accepts_model(configured["provider"], configured["model"]))
     if not (openai or copilot or coding) or "protocol" in configured:
         raise PermissionError("Registered model connection unavailable")
@@ -2049,7 +2058,12 @@ class Core:
 
     @staticmethod
     def _request_policy(profile, connection_id):
-        entry = profile.get("request_policies", {}).get(connection_id)
+        policies = profile.get("request_policies", {})
+        entry = policies.get(connection_id)
+        if entry is None:
+            ref = (profile.get("connections", {}).get(connection_id) or {}).get("credential_ref")
+            if ref is not None:
+                entry = policies.get(ref)
         if entry is None:
             initial = profile["budgets"]["timeout_seconds"]
             return ModelRequestPolicy(first_response_seconds=initial, idle_seconds=initial)
@@ -2191,10 +2205,11 @@ class Core:
         return account_directory(self.root, account["account_id"], owner_human_id=owner)
 
     def _credentials_root(self, connection_id, configured):
+        credential_id = configured.get("credential_ref") or connection_id
         owner = self._connection_owner(configured)
         if self.humans.is_admin(owner):
-            return self.root / "credentials" / connection_id
-        return self.root / "humans" / owner / "credentials" / connection_id
+            return self.root / "credentials" / credential_id
+        return self.root / "humans" / owner / "credentials" / credential_id
 
     @owned_mutation
     def register_api_key(self, connection_id, provider, *, model=None, reasoning_effort=None,
@@ -2340,12 +2355,24 @@ class Core:
         self._current()
         if type(connection_id) is not str or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", connection_id) is None:
             raise PermissionError("Registered model connection unavailable")
-        configured = self.profile.get("connections", {}).get(connection_id)
+        connections = self.profile.get("connections", {})
+        configured = connections.get(connection_id)
         if not isinstance(configured, dict):
             raise PermissionError("Registered model connection unavailable")
         if actor_human_id is not None:
             owner_id = self._resolve_human(actor_human_id)
             if self._connection_owner(configured) != owner_id:
+                raise PermissionError("Registered model connection unavailable")
+        if "credential_ref" in configured:
+            ref = configured["credential_ref"]
+            parent = connections.get(ref) if type(ref) is str else None
+            if (ref == connection_id or not isinstance(parent, dict) or "credential_ref" in parent
+                    or parent.get("owner_human_id") != configured.get("owner_human_id")
+                    or parent.get("provider") != configured.get("provider")
+                    or parent.get("auth_method") != configured.get("auth_method")
+                    or parent.get("endpoint") != configured.get("endpoint")
+                    or parent.get("protocol") != configured.get("protocol")
+                    or bool(parent.get("allow_env", False)) != bool(configured.get("allow_env", False))):
                 raise PermissionError("Registered model connection unavailable")
         return _checked_connection(connection_id, configured, self._api_key_providers,
                                    admin=self.humans.is_admin(self._connection_owner(configured)))
@@ -2418,7 +2445,7 @@ class Core:
                 except Exception:
                     credential = {"state": "auth_required", "source": "", "ready": False,
                                   "saved": False, "variable": ""}
-            items.append({
+            entry = {
                 "connection_id": connection_id,
                 "provider": configured["provider"],
                 "protocol": proto,
@@ -2431,7 +2458,10 @@ class Core:
                 "allow_env": bool(configured.get("allow_env", False)),
                 "is_default_fallback": connection_id == default_id,
                 "credential": credential,
-            })
+            }
+            if "credential_ref" in configured:
+                entry["credential_ref"] = configured["credential_ref"]
+            items.append(entry)
         presets = preset_catalog(self._api_key_providers, copilot=bool(self._copilot_python),
                                  coding_clients=self._coding_clients,
                                  codex=self._codex.available if is_admin else False)
@@ -2448,6 +2478,8 @@ class Core:
         """Install an operator-supplied API key for a registered API-key connection."""
         owner_id = self._resolve_human(actor_human_id)
         configured = self.connection(connection_id, actor_human_id=owner_id)
+        if "credential_ref" in configured:
+            raise ValueError("Derived connections share their parent credential")
         if configured["auth_method"] != "api_credentials":
             raise ValueError("An API-key connection is required")
         access = self.model_access(connection_id)
@@ -2458,6 +2490,8 @@ class Core:
         """Remove the saved API key for a registered API-key connection."""
         owner_id = self._resolve_human(actor_human_id)
         configured = self.connection(connection_id, actor_human_id=owner_id)
+        if "credential_ref" in configured:
+            raise ValueError("Derived connections share their parent credential")
         if configured["auth_method"] != "api_credentials":
             raise ValueError("An API-key connection is required")
         access = self.model_access(connection_id)
@@ -2718,9 +2752,18 @@ class Core:
             arguments["account_id"] = identifier(account_id)
         return self._apply_assignment(arguments, operation_id, actor_human_id=owner_id)
 
-    def _apply_assignment(self, arguments, operation_id, *, actor_human_id=None):
-        owner_id = self._resolve_human(actor_human_id)
+    def _apply_assignment(self, arguments, operation_id, *, actor_human_id=None,
+                          expected_account_ref=None, pending_derived=None, require_active_human=False):
         member_id = arguments["member_id"]
+        if require_active_human and actor_human_id is not None:
+            identifier(actor_human_id)
+            record = self.humans.get(actor_human_id)
+            if record is not None and record["state"] == "suspended":
+                owner_id = actor_human_id
+            else:
+                owner_id = self._resolve_human(actor_human_id)
+        else:
+            owner_id = self._resolve_human(actor_human_id)
         account_id = arguments.get("account_id")
         expected_version = arguments["expected_version"]
         selecting = arguments["action"] == "assign_connection"
@@ -2732,18 +2775,24 @@ class Core:
             if member_id in self._brain_sessions:
                 return account_reply("rejected", reason="member_busy")
             with _configuration_lock(self.root):
+                self._current()
                 if not self._member_available(member_id):
                     raise PermissionError("Registered member unavailable")
                 value = self._accounts.read()
                 prior = self._accounts.receipt(value, operation_id, arguments)
                 if prior is not None and prior["status"] != "unknown":
                     return prior
+                if prior is None and require_active_human and self.humans.activity_paused(member_id):
+                    return account_reply("rejected", reason="human_suspended")
                 if account_id is not None:
                     target_account = self._accounts.account(value, account_id)
                     if self._account_owner(target_account) != owner_id:
                         raise PermissionError("Registered account unavailable")
                     if target_account["state"] != "verified":
                         return account_reply("rejected", reason="account_not_verified")
+                    if (prior is None and expected_account_ref is not None
+                            and target_account.get("account_ref") != expected_account_ref):
+                        return account_reply("rejected", reason="account_reference_mismatch")
                 binding = self._accounts.binding(value, member_id)
                 observed = self._read_brain(member_id)
                 if observed["status"] != "known":
@@ -2769,10 +2818,16 @@ class Core:
                                          else self._member_connection(member_id))
                     if connection_id is None:
                         return account_reply("rejected", reason="model_not_configured")
-                    try:
-                        configured = self.connection(connection_id, actor_human_id=owner_id)
-                    except ModelNotConfigured:
-                        return account_reply("rejected", reason="model_not_configured")
+                    if pending_derived is not None and connection_id == pending_derived[0]:
+                        configured = _checked_connection(
+                            connection_id, pending_derived[1], self._api_key_providers,
+                            admin=self.humans.is_admin(owner_id),
+                        )
+                    else:
+                        try:
+                            configured = self.connection(connection_id, actor_human_id=owner_id)
+                        except ModelNotConfigured:
+                            return account_reply("rejected", reason="model_not_configured")
                     if subscription_route(configured):
                         provider = configured["provider"]
                         if account_id is None:
@@ -2790,10 +2845,19 @@ class Core:
                                 return account_reply("rejected", reason=issue)
                         if not matches_subscription(configured, account):
                             return account_reply("rejected", reason="account_provider_mismatch")
-                    elif account_id is not None:
+                    elif account_id is not None or expected_account_ref is not None:
                         return account_reply("rejected", reason="account_requires_oauth_model")
                     if not self._accounts.can_admit(value):
                         return account_reply("rejected", reason="account_storage_headroom")
+                    if pending_derived is not None and connection_id == pending_derived[0]:
+                        derived_id, derived_route = pending_derived
+                        connections = dict(self.profile.get("connections", {}))
+                        if derived_id in connections:
+                            if connections[derived_id] != derived_route:
+                                raise PermissionError("Derived model connection conflict")
+                        else:
+                            connections[derived_id] = derived_route
+                            self._save_profile({**self.profile, "connections": connections})
                     intent = {"previous": binding, "generation": brain["generation"],
                               "connection_id": connection_id, "brain_operation_id": uuid4().hex}
                     value["bindings"][member_id] = {
@@ -3036,6 +3100,104 @@ class Core:
             self._save_profile({**self.profile, "member_connections": routes,
                                 "binding_reservations": reservations})
         return {"member_id": member_id, **configured}
+
+    def member_model_options(self, member_id):
+        """Return strictly non-secret model and tier options for one member's bound connection."""
+        return _member_model_options(self, member_id)
+
+    def snapshot_member_model_binding(self, member_id, *, model=None, reasoning_effort=_EFFORT_UNSET):
+        """Validate and snapshot a member's (credential_ref, model, reasoning_effort) selection."""
+        return _snapshot_member_model_binding(self, member_id, model=model, reasoning_effort=reasoning_effort)
+
+    @owned_mutation
+    def ensure_member_model_connection(self, *, credential_ref, model, reasoning_effort=_EFFORT_UNSET,
+                                       actor_human_id=None):
+        """Resolve or register an immutable derived connection sharing credential_ref without copying secrets."""
+        owner_id = self._resolve_human(actor_human_id)
+        return ensure_derived_connection(
+            self,
+            credential_ref=credential_ref,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            owner_human_id=owner_id,
+            lock_ctx=lambda: _configuration_lock(self.root),
+        )
+
+    @owned_mutation
+    def bind_member_model_tier(self, member_id, *, credential_ref, model, reasoning_effort=_EFFORT_UNSET,
+                               operation_id, expected_generation=0, expected_version=0,
+                               account_id=None, expected_account_ref=None, actor_human_id=None):
+        """Bind a member to an independent (credential_ref, model, reasoning_effort) route atomically."""
+        identifier(member_id)
+        identifier(operation_id)
+        if type(expected_version) is not int or expected_version < 0:
+            raise ValueError("A nonnegative binding version is required")
+        if expected_account_ref is not None and (type(expected_account_ref) is not str or not expected_account_ref):
+            raise ValueError("Invalid expected account reference")
+        if actor_human_id is not None:
+            identifier(actor_human_id)
+            record = self.humans.get(actor_human_id)
+            owner_id = actor_human_id if (record is not None and record["state"] == "suspended") else self._resolve_human(actor_human_id)
+        else:
+            owner_id = self._resolve_human(None)
+        if not self._member_available(member_id):
+            raise PermissionError("Registered member unavailable")
+        if self.humans.member_creator(member_id) != owner_id:
+            raise PermissionError("member_creator_required")
+        try:
+            connection_id, pending_route = prepare_derived_connection(
+                self,
+                credential_ref=credential_ref,
+                model=model,
+                reasoning_effort=reasoning_effort,
+                owner_human_id=owner_id,
+            )
+        except ModelBindingError as exc:
+            return account_reply("rejected", reason=exc.reason)
+        route = (
+            _checked_connection(connection_id, pending_route, self._api_key_providers,
+                                admin=self.humans.is_admin(owner_id))
+            if pending_route is not None
+            else self.connection(connection_id)
+        )
+        BrainsAdapter.commands["bind"].validate({
+            "member_id": member_id, "connection_id": connection_id,
+            "revision": 1, "expected_generation": expected_generation,
+        })
+        arguments = {
+            "action": "assign_connection", "member_id": member_id, "connection_id": connection_id,
+            "expected_generation": expected_generation, "expected_version": expected_version,
+        }
+        if subscription_route(route):
+            if account_id is None:
+                return account_reply("rejected", reason="account_binding_required")
+            arguments["account_id"] = identifier(account_id)
+            if expected_account_ref is not None:
+                arguments["expected_account_ref"] = expected_account_ref
+        elif account_id is not None or expected_account_ref is not None:
+            return account_reply("rejected", reason="direct_connection_forbids_account")
+        outcome = self._apply_assignment(
+            arguments,
+            operation_id,
+            actor_human_id=owner_id,
+            expected_account_ref=expected_account_ref,
+            pending_derived=(connection_id, pending_route) if pending_route is not None else None,
+            require_active_human=True,
+        )
+        if outcome["status"] == "known" and isinstance(outcome.get("result"), dict):
+            proto = protocol_for(route, self._api_key_providers) if direct_route(route) else None
+            effective = effective_effort(route, proto) if direct_route(route) else route.get("reasoning_effort")
+            outcome = {
+                **outcome,
+                "result": {
+                    **outcome["result"],
+                    "connection_id": connection_id,
+                    "credential_ref": route.get("credential_ref") or connection_id,
+                    "model": route["model"],
+                    "reasoning_effort": effective,
+                },
+            }
+        return outcome
 
     @owned_mutation
     def create_member(self, name, note, operation_id, *, connection_id=None, actor_human_id=None):
@@ -3389,6 +3551,11 @@ class Core:
         # Existing OAuth and DeepSeek bindings retain their exact old fingerprint.
         if configured["provider"] == "OpenAI" and "reasoning_effort" in configured:
             options["reasoning_effort"] = configured["reasoning_effort"]
+        elif "credential_ref" in configured:
+            proto = protocol_for(configured, self._api_key_providers) if direct_route(configured) else None
+            effort = effective_effort(configured, proto) if direct_route(configured) else configured.get("reasoning_effort")
+            if effort is not None:
+                options["reasoning_effort"] = effort
         is_local_none = configured["auth_method"] == "none"
         return BrainConnection(
             connection_id, 1, configured["provider"], configured["auth_method"],
@@ -3410,7 +3577,7 @@ class Core:
         account_binding = self.member_account(member_id)
         key = digest([connection_id, account_binding["account_id"], account_binding["version"],
                       account_binding["state"], current.get("context_policies", {}).get(connection_id),
-                      current.get("request_policies", {}).get(connection_id)])
+                      asdict(self._request_policy(current, connection_id))])
         with self._brain_sessions_lock:
             active = self._brain_sessions.get(member_id)
             if active is None:

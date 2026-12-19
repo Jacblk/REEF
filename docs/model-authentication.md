@@ -19,6 +19,14 @@ explicit connection.
 
 Saved credentials remain on the Core host. They are never written to
 `core.json`, guest images, guest disks, service snapshots, events, or receipts.
+A member may bind an independent `(model, reasoning_effort)` route derived from
+an existing host connection via a single-hop `credential_ref` (same owner,
+provider, auth method, protocol, endpoint, and `allow_env`) without duplicating
+API-key directories or OAuth profiles (`Core.member_model_options`,
+`Core.snapshot_member_model_binding`, `Core.ensure_member_model_connection`,
+`Core.bind_member_model_tier`). The non-secret catalog projection excludes
+connection IDs, credential references, endpoints, account references, and
+secret material.
 
 ## Desktop workflow
 

@@ -555,7 +555,11 @@ Custom HTTPS endpoints, and loopback unauthenticated local endpoints
 (`auth_method="none"`, e.g. `Ollama` and `LMStudio`) share one core registration
 and dispatch contract (`CoreApiKeyAccess`, `build_adapter_factory`). Preset
 `default_model` values are optional, and Core roots may initialize without a
-global default model. External agent runtimes connect through `ACPBackend`; the
+global default model. Derived member bindings may select an independent
+`(model, reasoning_effort)` referencing a single-hop host `credential_ref`
+(same owner, provider, auth method, protocol, endpoint, and `allow_env`)
+without duplicating credential stores; `Core.member_model_options` projects
+only non-secret model and tier choices. External agent runtimes connect through `ACPBackend`; the
 legacy `CodexAppServerBackend` adapter has been retired. See
 [model connections and authentication](model-authentication.md).
 
