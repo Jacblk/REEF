@@ -125,6 +125,7 @@ CORE_ALLOWED_ACTIONS = frozenset({
     "allocate",
     "start",
     "stop",
+    "habitat_resume",
     "habitat_configure",
     "habitat_suggest",
     "habitat_apply_suggestion",

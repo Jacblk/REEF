@@ -167,7 +167,7 @@ roles. A local single-owner profile combines these roles for its own members.
 | --- | --- | --- |
 | Birth, approval, reviewer note, clock or withdrawal | Own applications only | Sees non-private status and can reorder the global queue. Personal actions still require the requester |
 | Model, account, run, resume, VM start or change, rename, ordinary retirement | Own members | Creator required |
-| Inspect lifecycle, stop an activity or VM, temporary containment | Own members | Allowed for intervention |
+| Inspect lifecycle, stop an activity or VM, resume a storage io-error pause, temporary containment | Own members | Allowed for intervention |
 | Inspect loss records, explicitly continue after loss | Own members | Inspection allowed. Continuation requires the creator |
 | Start termination (Stage A) | Own member without an active request | May supersede another initiator by creating a new Stage A. This records the old ID and resets the timer |
 | Confirm Stage B, withdraw or stop the clock | Current initiator with the exact Stage A ID | Same initiator rule, even after supersession |

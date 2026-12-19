@@ -52,7 +52,8 @@ GROUPS = {
     "Guests · 虚拟机": {
         "habitat": "读取硬件配置", "habitat-capacity": "查看容量", "allocate": "分配磁盘",
         "resume-allocation": "继续原分配", "configure-habitat": "修改硬件", "start": "开机",
-        "stop": "关机", "snapshot": "保存磁盘快照", "restore": "用快照覆盖磁盘",
+        "stop": "关机", "resume-habitat": "恢复因磁盘写满而暂停的虚拟机",
+        "snapshot": "保存磁盘快照", "restore": "用快照覆盖磁盘",
         "migrate-ports": "迁移端口", "release-ports": "释放端口", "preview-deployment": "预览部署",
         "migrate-deployment": "迁移部署", "rollback-deployment": "回滚部署",
     },

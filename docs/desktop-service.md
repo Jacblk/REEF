@@ -217,8 +217,10 @@ python -B -m reef.core --root "$REEF_CORE_ROOT" service lookup --operation-id "$
 ```
 
 The operator service also offers `habitat_capacity`, `resume_allocation`,
-`migrate_ports`, `release_ports`, `preview_deployment`, `migrate_deployment`
-and `rollback_deployment`. Use the original allocation ID for recovery.
+`habitat_resume`, `migrate_ports`, `release_ports`, `preview_deployment`,
+`migrate_deployment` and `rollback_deployment`. Use the original allocation ID
+for recovery. After a `werror=enospc` pause, reclaim host disk space and then
+issue `habitat_resume` to send QMP `cont`.
 For a version change through the service, pass the source version with
 `--deployment-version` and the destination with `--target-version`.
 The service preview compares existing guests with the current defaults.
