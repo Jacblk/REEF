@@ -65,6 +65,24 @@ class MemberHabitatAdapter:
     def __init__(self, context, core):
         self.context, self.core = context, core
 
+    def applicable(self, action):
+        """Hide commands that current QEMU state would refuse."""
+        if action in {"read", "lookup"}:
+            return True
+        observation = self.execute("read", {}, None)
+        habitat = (observation.result or {}).get("habitat") or {}
+        state, io_error = habitat.get("state"), habitat.get("io_error") is True
+        if action == "start":
+            return state in {"ready", "stopped"}
+        if action == "stop":
+            return state == "running" or io_error
+        if action == "resume":
+            driver = getattr(self.core.habitats, "driver", None)
+            return io_error and callable(getattr(driver, "resume", None))
+        if action in {"snapshot", "restore"}:
+            return state not in {None, "unavailable"}
+        return True
+
     def _operation(self, operation_id):
         # The member supplies neither the operator operation ID nor the target.
         return operator_id(self.context.scope, self.context.principal, operation_id)

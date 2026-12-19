@@ -21,6 +21,7 @@ from ._impl.deepseek_responses import DeepSeekResponsesModel
 from ._impl.manager import BrainManager
 from ._impl.model import ChatCompletionsBackend
 from ._impl.harness import ReefAgentBackend
+from ._impl.tool_syntax import unparsed_tool_syntax
 from ._impl.codex_cli import CodexCLI
 from ._impl.responses_model import OpenAIResponsesModel
 
@@ -49,5 +50,5 @@ __all__ = [
     "BrainManager", "BrainsAdapter", "ChatCompletionsBackend", "ChatToolsModel", "CodingCliModel", "CopilotModel", "CredentialBroker",
     "CredentialLease", "ContextCompactionPolicy", "InputBudgetPolicy", "ProtocolRegistry", "RefreshUnknown",
     "DeepSeekResponsesModel", "ModelRequestPolicy", "ModelStepError", "CodexCLI", "OpenAIResponsesModel", "ReefAgentBackend",
-    "operator_parser", "opt_in_member_stores",
+    "operator_parser", "opt_in_member_stores", "unparsed_tool_syntax",
 ]

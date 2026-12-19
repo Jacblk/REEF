@@ -83,6 +83,11 @@ is present. Each part requires current access. The source ID and SHA-256
 refer to the entire message. Memory tools cannot read someone else's
 private copy even on the same host or account.
 
+A member `send` or staged draft that contains unparsed tool-call syntax is
+rejected with `unparsed_tool_syntax`. That syntax stays in the member's
+private turn journal. Ordinary prose may still mention tool names. Human
+operator sends are unchanged.
+
 ## Human read access to member conversations
 
 Either participant can call `conversations.open_private` with the other's

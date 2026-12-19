@@ -69,8 +69,11 @@ an authentication mechanism. An optional trusted supplier enables runtime
 `tools.discover` / `tools.connect`; it can return only adapters in the same Context.
 There is no model-selected plugin import or authority escalation.
 
-`describe()` lists currently permitted commands and their schemas. `execute()`
-validates the command version, action, arguments and current permission before
+`describe()` lists currently permitted commands and their schemas. An adapter
+may also hide a command that current state would refuse, such as `workspace.*`
+while the guest is offline or `habitat.resume` when the guest is not paused.
+Hiding changes the catalog only; `execute()` still applies the current grant.
+`execute()` validates the command version, action, arguments and current permission before
 calling a registered adapter. Mutating commands require a stable 32-character
 lowercase hexadecimal operation ID. `lookup()` validates the original reference,
 scope and current lookup permission. A query that declares a
@@ -286,7 +289,8 @@ against measured supply and the individual transaction's estimated peak.
 Recovery exports [partition conversation metadata](restricted-recovery.md#publication-and-original-receipts)
 at the same capture point as the other domains.
 
-A message is stored before a directed wake is attempted. Each participant's
+A member send that contains unparsed tool-call syntax is rejected and is
+not stored. A message is stored before a directed wake is attempted. Each participant's
 retention and the target's wake outcome are independent. Busy or unavailable
 admission is terminal for that original wake, even when conditions later improve.
 Unknown handoffs remain unknown; lookup and reconnect do not resubmit. Agent

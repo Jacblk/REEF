@@ -219,6 +219,12 @@ A bounded continuity note a member keeps for later wakes. It can name the
 current focus, the next step, dropped assumptions and a few exact memory
 pointers. It does not adopt a view or assign a goal.
 
+**Self and Other continuity**
+
+Labels Core places on startup and autonomous wake context. Self marks
+material the member wrote. Other marks an incoming trigger from someone
+else. The labels do not change provider protocol roles or assign a goal.
+
 **Elapsed time**
 
 The time that passes between two events, including periods of rest.

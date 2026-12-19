@@ -159,6 +159,10 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
                 raise ValueError("Original wake source unavailable")
         return tuple(sources or ["manual"])
 
+    @staticmethod
+    def _member_first_wake(wake_sources):
+        return bool(set(wake_sources) & {"startup", "timer", "message", "invitation", "resource"})
+
     def _prepare_chat(self, call, session, dependencies):
         if session.context.principal != call.member_id or session.context.scope != call.context.scope:
             raise PermissionError("Conversation context belongs to another member")
@@ -254,6 +258,8 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
             if message.get("next_part") is not None:
                 projected.update(message_id=message["message_id"], next_part=message["next_part"],
                                  continuation="Use conversations.read with message_id and part for the rest.")
+            if self._member_first_wake(wake_sources):
+                projected["continuity"] = "Self" if message.get("author_id") == call.member_id else "Other"
             projected["source"] = reference
             prepared["items"].append({"role": "user", "content": json.dumps(
                 {"type": "conversation_message", **projected}, sort_keys=True)})

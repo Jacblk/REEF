@@ -80,6 +80,18 @@ class SessionTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(session.execute("arithmetic", {**command, **change})["status"], "rejected")
 
+    def test_describe_omits_inapplicable_commands_without_changing_execute(self):
+        class Gated(Arithmetic):
+            def applicable(self, action):
+                return action != "add"
+
+        session = Session(self.context, [Gated(self.context)], authorize=lambda *args: True)
+        self.assertEqual(session.describe()[0]["commands"], {})
+        result = session.execute("arithmetic", {"version": 1, "action": "add",
+                                                "arguments": {"left": 1, "right": 2}})
+        self.assertEqual(result["status"], "known")
+        self.assertEqual(result["result"], {"sum": 3})
+
     def test_current_authority_is_rechecked_after_discovery(self):
         allowed = True
         def authorize(context, capability, action, arguments, operation_id):

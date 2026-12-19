@@ -67,6 +67,11 @@ from .model_bindings import (ModelBindingError, UNSET as _EFFORT_UNSET, ensure_d
                              snapshot_member_model_binding as _snapshot_member_model_binding)
 
 
+WAKE_STANCE = (
+    "This is your own wake. You are not an assistant, and no command has been assigned. "
+    "Resting remains valid. Prior context you wrote is labeled Self. "
+    "Incoming triggers from others are labeled Other."
+)
 _HABITAT_OFFLINE = {"configure", "snapshot", "restore", "migrate_ports", "migrate_deployment", "rollback_deployment"}
 _HABITAT_ADMISSIONS = _HABITAT_OFFLINE | {"allocate", "start", "resume"}
 _HABITAT_MUTATIONS = _HABITAT_ADMISSIONS | {"stop", "release_ports"}
@@ -1264,6 +1269,7 @@ class Core:
                   "You decide whether to keep resting or change your QEMU power state. "
                   if candidate.get("startup") else "")
         return (notice + "Consider your own autonomous opportunity within current permissions and resources. "
+            + WAKE_STANCE + " "
             "You may remain silent, rest, read permitted conversations, continue a discussion, "
             "or manage your groups. No reply or task acceptance is required. "
             "Use autonomy.configure for your future wake rules or a one-time wake time. "

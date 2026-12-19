@@ -46,7 +46,7 @@ from .page_cursor import parse_cursor
 from .routes import (CODING_PROVIDERS, COPILOT, KIMI_CODE, SUBSCRIPTION_PROVIDERS, api_key_route,
                      direct_route, subscription_route)
 from .guest_observations import GuestObservations
-from .runtime import ModelNotConfigured
+from .runtime import ModelNotConfigured, WAKE_STANCE
 
 
 FRAME_BYTES = 131072
@@ -140,6 +140,7 @@ _CREATOR_OR_ADMIN_MEMBER_ACTIONS = frozenset({
 
 _STARTUP_INVITATION = (
     "Core has started. This is your one-time wake notice, with no assigned task. "
+    + WAKE_STANCE + " "
     "You may simply return to rest. Decide for yourself whether to do anything. "
     "Your existing wake rules are unchanged. You can inspect your own habitat with "
     "habitat.read and request habitat.start only if you choose to power it on. "

@@ -123,8 +123,9 @@ their existing full-text or member-chosen cue presentation.
 
 Prepared context keeps a stable prefix order: current self-description,
 current working index, other explicit selections, automatic recall cues,
-then conversation excerpts and the current trigger. Exact language, source
-checks and availability travel through the usual final disclosure checks.
+then conversation excerpts and the current trigger. On a startup or
+autonomous wake, those excerpts also carry `continuity` `Self` or `Other`.
+Exact language, source checks and availability travel through the usual final disclosure checks.
 The member can use the example to decide whether to try another programming
 project. Core makes no automatic adoption, behavior change or causal claim
 about the member's judgment.

@@ -26,6 +26,7 @@ from reef.brains._impl.progress import ProgressReminder
 from reef.brains._impl import memory_context as lineage
 from reef.brains._impl import input_budget as capacity
 from reef.brains._impl import inference, journal_capacity, journal_evidence, transcripts
+from reef.brains._impl.tool_syntax import unparsed_tool_syntax
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, INCOMPLETE_STOP_REASONS, MODEL_REQUEST_MAX_BYTES,
                                   InputBudgetPolicy, ModelRequestBlocked, ModelRequestPolicy, ModelStepError,
                                   provider_diagnostic)
@@ -1812,6 +1813,11 @@ class ReefAgentBackend:
                     document["pending_progress_note"] = reminder_note
         if calls:
             document.update(state="running", phase="tools")
+        elif unparsed_tool_syntax("".join(texts)):
+            # Keep the raw syntax as private journal evidence. It is not a
+            # conversational final and must not be forwarded into chat.
+            document["diagnostic"] = {"kind": "unparsed_tool_syntax", "text": "".join(texts)}
+            document.update(state="completed", phase="complete", final="")
         elif "".join(texts).strip():
             document.update(state="completed", phase="complete", final="".join(texts))
         else:

@@ -239,6 +239,33 @@ class OrdinaryContextTests(unittest.TestCase):
         self.assertNotIn("body", visible[3]["record"])
         self.assertIn("A short lived conversation statement.", visible[4]["body"])
 
+    def test_autonomous_wake_labels_self_and_other_conversation_continuity(self):
+        own = {**self.message, "body": "I noted the piano invitation.",
+               "author_id": self.context.principal}
+        incoming = {**self.message, "body": "A short lived conversation statement.",
+                    "author_id": "e" * 32,
+                    "source_ref": {**self.source, "source_id": "conversation:" + "b" * 32 + ":" + "f" * 32}}
+        self.projector.core.conversation_context = lambda member, turn: [own, incoming]
+        self.projector.core.conversation_source = (
+            lambda member, identity, *, include_body=True: {
+                **(own["source_ref"] if identity == own["source_ref"]["source_id"] else incoming["source_ref"]),
+                "expires_ns": self.message["accepted_ns"] + 7 * 86400 * 10 ** 9
+            } if self.readable and member == self.context.principal
+            and identity in {own["source_ref"]["source_id"], incoming["source_ref"]["source_id"]} else None)
+        self.call.memory_wake_sources = ("startup",)
+        prepared = self.projector.prepare(self.call, self.session)
+        messages = [json.loads(item["content"]) for item in prepared["items"]
+                    if json.loads(item["content"]).get("type") == "conversation_message"]
+        self.assertEqual([(item["continuity"], item["body"]) for item in messages],
+                         [("Self", "I noted the piano invitation."),
+                          ("Other", "A short lived conversation statement.")])
+        self.assertTrue(all(item["role"] == "user" for item in prepared["items"]
+                            if "conversation_message" in item.get("content", "")))
+        self.call.memory_wake_sources = ("manual",)
+        manual = [json.loads(item["content"]) for item in self.projector.prepare(self.call, self.session)["items"]
+                  if "conversation_message" in item.get("content", "")]
+        self.assertTrue(all("continuity" not in item for item in manual))
+
     def test_explicit_source_read_has_lineage_even_outside_current_chat_page(self):
         token = self.projector.chat_dependency(self.source)
         outcome = {"status": "known", "result": {**self.source, "body": self.message["body"]}}

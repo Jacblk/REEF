@@ -82,10 +82,20 @@ class Session:
         except Exception:
             return None
 
+    def _applicable(self, adapter, action):
+        hook = getattr(adapter, "applicable", None)
+        if not callable(hook):
+            return True
+        try:
+            return hook(action) is True
+        except Exception:
+            return False
+
     def _describe_adapter(self, name, adapter):
         lookup_allowed = self._allowed(name, "lookup", None)
         commands = {action: spec.describe() for action, spec in adapter.commands.items()
-                    if (spec.lookup_argument is None or lookup_allowed) and self._allowed(name, action, None)}
+                    if (spec.lookup_argument is None or lookup_allowed) and self._allowed(name, action, None)
+                    and self._applicable(adapter, action)}
         if not commands and not lookup_allowed:
             return None
         return {"name": name, "version": adapter.version, "commands": commands,
