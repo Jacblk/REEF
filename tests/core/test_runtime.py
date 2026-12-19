@@ -197,7 +197,7 @@ class CoreRuntimeTests(unittest.TestCase):
     def discover(self, session):
         discovered = session.execute("tools", {"version": 1, "action": "discover", "arguments": {}})
         self.assertEqual([item["name"] for item in discovered["result"]["capabilities"]],
-                         ["autonomy", "collaboration", "containment", "conversations", "habitat", "memories",
+                         ["autonomy", "birth", "collaboration", "containment", "conversations", "habitat", "memories",
                           "resources", "workspace"])
         connected = session.execute("tools", {"version": 1, "action": "connect",
                                                "arguments": {"capability": "workspace"}})

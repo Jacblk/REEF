@@ -96,7 +96,8 @@ class DecisionExecutor:
                  check_birth_capacity=None, birth_reminder_sender=None, lookup_birth=None,
                  host_exhaustion=None, resource_revision=None, join_resources=None, sealed_member=None,
                  release_sealed=None, birth_admission=None, admin_id=None, member_creator=None,
-                 reminder_sender_for=None, require_mailbox_for=None, on_birth_committed=None, requester_available=None):
+                 reminder_sender_for=None, require_mailbox_for=None, on_birth_committed=None, requester_available=None,
+                 member_birth_guardrails=None, complete_member_birth=None):
         if (not callable(clock) or not callable(commit_birth) or not callable(read_member)
                 or not callable(halt_member)):
             raise ValueError("Decision execution requires a clock and member callbacks")
@@ -111,6 +112,8 @@ class DecisionExecutor:
         self._commit_birth, self._read_member = commit_birth, read_member
         self._halt_member = halt_member
         self._requester_available = requester_available or (lambda member: self._read_member(member) is not None)
+        self._member_birth_guardrails = member_birth_guardrails
+        self._complete_member_birth = complete_member_birth
         self._reminder_sender = birth_reminder_sender
         self._reminder_sender_for = reminder_sender_for
         self._host_exhaustion = host_exhaustion
@@ -1368,6 +1371,129 @@ class DecisionExecutor:
                                     "effect": "work_order_recorded", "dispatched": False, "human_review": False})
 
         return commit
+
+    def submit_member_birth(self, request, *, member_id, creator_human_id, hardware, snapshot, operation_id):
+        """Review and, only after explicit backend approval, commit a member birth."""
+        from .member_birth import evaluate_member_birth_guardrails
+
+        member_id = self._identifier(member_id, "member")
+        operation_id = self._identifier(operation_id, "operation")
+        request_id = self._identifier(request.get("request_id"), "request")
+        fingerprint = digest({
+            "action": "submit_member_birth", "member_id": member_id,
+            "request": request, "hardware": hardware, "model": snapshot.get("model"),
+            "reasoning_effort": snapshot.get("reasoning_effort"),
+        })
+        with self._member_lock("birth:global"):
+            prior, row = self.births.record_member_submission(
+                request, member_id=member_id, creator_human_id=creator_human_id,
+                hardware=hardware, snapshot=snapshot, operation_id=operation_id,
+                fingerprint=fingerprint,
+            )
+            if prior is not None:
+                return prior
+            if row is None:
+                return _reply("rejected", reason="birth_request_not_found")
+            if row["state"] in {"committed", "withdrawn", "rejected"}:
+                reply = self.births.lookup_member_submit(member_id, operation_id)
+                if reply["status"] != "unknown":
+                    return reply
+            if row.get("approved_at_ns") is not None:
+                return self._finish_member_birth(row, operation_id, fingerprint)
+            facts = {}
+            if self._member_birth_guardrails is not None:
+                facts = self._member_birth_guardrails(member_id, row) or {}
+            refusal = evaluate_member_birth_guardrails(facts)
+            if refusal is not None:
+                return self.births.reject_member_request(
+                    request_id, refusal, operation_id=operation_id, fingerprint=fingerprint,
+                )
+            judgment = self._ask(
+                "approve_member_birth",
+                {
+                    "action": "approve_member_birth",
+                    "request_id": request_id,
+                    "requested_by_member_id": member_id,
+                    "display_name": row.get("display_name"),
+                    "hardware": hardware,
+                    "model": snapshot.get("model"),
+                    "reasoning_effort": snapshot.get("reasoning_effort"),
+                    "pending_limit": facts.get("pending_limit"),
+                    "enrollment_admissible": facts.get("enrollment_admissible"),
+                },
+                (("approve_member_birth", "Approve this member-initiated birth after hard guardrails passed."),
+                 ("reject_member_birth", "Reject this member-initiated birth without creating a member.")),
+            )
+            # Strict fail-closed: never fall back to a deterministic auto-commit.
+            if judgment is None:
+                return self.births.reject_member_request(
+                    request_id, "decision_model_not_configured",
+                    operation_id=operation_id, fingerprint=fingerprint,
+                )
+            if judgment["reason"] == "decision_excluded":
+                return self.births.reject_member_request(
+                    request_id, "decision_excluded",
+                    operation_id=operation_id, fingerprint=fingerprint,
+                )
+            if judgment["status"] != "selected" or judgment["candidate_id"] != "approve_member_birth":
+                reason = ("member_birth_rejected" if judgment.get("candidate_id") == "reject_member_birth"
+                          else judgment.get("reason") or "decision_abstained")
+                return self.births.reject_member_request(
+                    request_id, reason, operation_id=operation_id, fingerprint=fingerprint,
+                    actor_role="core",
+                )
+            approved = self.births.approve_member_request(request_id)
+            return self._finish_member_birth(approved, operation_id, fingerprint)
+
+    def recover_member_births(self):
+        recovered = []
+        for row in self.births.incomplete_member_births():
+            operation_id = row.get("submit_operation_id")
+            fingerprint = self.births.member_operation_fingerprint(operation_id)
+            with self._member_lock("birth:global"):
+                current = self.births.member_request_row(row["request_id"])
+                if current is None or current["state"] in {"committed", "withdrawn", "rejected"}:
+                    continue
+                if current.get("approved_at_ns") is None:
+                    continue
+                self._finish_member_birth(current, operation_id, fingerprint, recovery=True)
+                recovered.append(row["request_id"])
+        return recovered
+
+    def _finish_member_birth(self, row, operation_id, fingerprint, *, recovery=False):
+        if self._complete_member_birth is None:
+            return _reply("rejected", reason="member_birth_pipeline_unavailable")
+        try:
+            result = self._complete_member_birth(row)
+        except Exception:
+            result = _reply("unknown", {
+                "request_id": row["request_id"], "birth_state": row["state"],
+                "pipeline_step": row.get("pipeline_step"), "fallback_used": False,
+            }, "member_birth_interrupted")
+        if type(result) is not dict:
+            result = _reply("unknown", reason="member_birth_interrupted")
+        if result.get("status") == "known" and (result.get("result") or {}).get("member_id"):
+            return self.births.finish_member_commit(
+                row["request_id"], result["result"]["member_id"],
+                operation_id=operation_id, fingerprint=fingerprint,
+            )
+        if result.get("status") == "rejected" and result.get("reason") in {
+                "human_suspended", "member_unavailable", "credential_revalidation_failed",
+                "model_not_configured", "account_binding_required"}:
+            # Identity may already exist; keep completed steps and surface the refusal.
+            if operation_id is not None and not recovery:
+                return self.births.settle_member_operation(
+                    operation_id, fingerprint, row["request_id"], result, settled=False,
+                )
+            return result
+        if operation_id is not None and not recovery:
+            return self.births.settle_member_operation(
+                operation_id, fingerprint, row["request_id"], result, settled=result.get("status") != "unknown",
+            )
+        return result
+
+    def lookup_member_birth(self, member_id, operation_id):
+        return self.births.lookup_member_submit(member_id, operation_id)
 
     def _human_creation(self, actor):
         if actor["kind"] == "human":

@@ -1,6 +1,6 @@
 # ADR 0002. Member-initiated birth
 
-**18 December 2026 · Design decisions accepted in discussion. Partial implementation (PR-A1 implemented; PR-A2 pending).**
+**18 December 2026 · Implemented (PR-A1 and PR-A2).**
 
 This record extends REEF's existing birth-request contract ([contracts.md](../contracts.md#core-decision-execution),
 [local-decisions.md](../local-decisions.md)) to allow registered non-human
@@ -11,13 +11,12 @@ bypasses host-side governance.
 
 ## Problem
 
-REEF's [birth-request store](../../reef/core/_impl/birth_requests.py#L40-L82)
+REEF's [birth-request store](../../reef/core/_impl/birth_requests.py)
 enforces a three-way privacy split, a global serial birth queue, and hard
 exclusions against preset goals, fixed personalities, or member cloning.
-However, `ACTOR_ROLES` currently admits only `named_human`, `core`, and `laya`,
-and member capability sessions ([runtime.py](../../reef/core/_impl/runtime.py#L3269-L3330))
-expose no birth capability. As a result, a non-human member cannot initiate the
-creation of another independent member.
+`ACTOR_ROLES` now also admits `member`. Member capability sessions expose a
+`birth` capability (`MemberBirthAdapter`) so a registered non-human member can
+request another independent member. Human two-step birth remains unchanged.
 
 ## Accepted decisions
 
@@ -74,7 +73,7 @@ All existing exclusions remain strictly enforced:
 
 - Every member-initiated newborn inherits `creator_human_id` traced back to the
   **original root human** via `self.humans.member_creator(requester_member_id)`
-  ([runtime.py](../../reef/core/_impl/runtime.py#L352-L368)). In a chain
+  ([runtime.py](../../reef/core/_impl/runtime.py)). In a chain
   (`Human A -> Member 1 -> Member 2 -> Member 3`), `Member 3` carries `Human A`
   as its `creator_human_id`.
 - That root human holds the same management, suspension propagation, and
@@ -125,12 +124,12 @@ subscription account, transient launch error), completed steps stay committed
 without rollback and without creating duplicate identities, ports, or VM
 launches. Recovery reconciles by original `request_id`.
 
-## Planned implementation slices
+## Implementation slices
 
 1. **PR-A1 (`feat/member-model-tier-binding`):** Per-member
    `(credential_ref, model, reasoning_effort)` binding support and non-secret
-   member catalog projection in `reef/core/_impl/`.
+   member catalog projection in `reef/core/_impl/`. Implemented.
 2. **PR-A2 (`feat/member-initiated-birth`):** `MemberBirthAdapter`,
    `birth_requests.py` member-requester support, strict fail-closed `Laya`
    review in `decision_execution.py`, and the four-step idempotent auto-commit
-   pipeline.
+   pipeline. Implemented.

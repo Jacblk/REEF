@@ -26,7 +26,10 @@ API-key directories or OAuth profiles (`Core.member_model_options`,
 `Core.snapshot_member_model_binding`, `Core.ensure_member_model_connection`,
 `Core.bind_member_model_tier`). The non-secret catalog projection excludes
 connection IDs, credential references, endpoints, account references, and
-secret material.
+secret material. Member-initiated birth snapshots that same binding at
+submission and re-verifies the credential reference and root human immediately
+before the newborn is bound. Later rebinding by the requester does not
+silently rebind the newborn.
 
 ## Desktop workflow
 

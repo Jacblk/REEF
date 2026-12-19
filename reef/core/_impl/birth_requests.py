@@ -39,7 +39,7 @@ _REASON = re.compile(r"[a-z0-9_]{1,100}\Z")
 
 BIRTH_STATES = frozenset({"submitted", "queued", "committed", "withdrawn", "rejected"})
 TERMINAL_BIRTH_STATES = frozenset({"committed", "withdrawn", "rejected"})
-ACTOR_ROLES = frozenset({"named_human", "core", "laya"})
+ACTOR_ROLES = frozenset({"named_human", "core", "laya", "member"})
 CLOCK_STOP_CHANNELS = frozenset({"in_reef", "email_reply"})
 
 BIRTH_REMINDER_WAIT_NS = 24 * 3600 * 1_000_000_000
@@ -338,6 +338,25 @@ class BirthRequestStore:
             for name in ("scan_required", "delivery_uncertain"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE birth_requests ADD COLUMN {name} INTEGER")
+            member_columns = {
+                "origin": "TEXT",
+                "requested_by_member_id": "TEXT",
+                "creator_human_id": "TEXT",
+                "vcpus": "INTEGER",
+                "memory_mb": "INTEGER",
+                "disk_mb": "INTEGER",
+                "model": "TEXT",
+                "reasoning_effort": "TEXT",
+                "credential_ref": "TEXT",
+                "source_connection_id": "TEXT",
+                "account_id": "TEXT",
+                "account_ref": "TEXT",
+                "pipeline_step": "TEXT",
+                "submit_operation_id": "TEXT",
+            }
+            for name, declaration in member_columns.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE birth_requests ADD COLUMN {name} {declaration}")
             db.execute("""CREATE TABLE IF NOT EXISTS birth_events (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 request_id TEXT NOT NULL,
@@ -505,6 +524,17 @@ class BirthRequestStore:
             "terminal_at_ns": row["terminal_at_ns"],
             "terminal_reason": row["terminal_reason"],
             "resource_terms": dict(BASELINE_RESOURCE_TERMS),
+            "origin": row["origin"] if "origin" in row.keys() and row["origin"] else "human",
+            "requested_by_member_id": row["requested_by_member_id"] if "requested_by_member_id" in row.keys() else None,
+            "creator_human_id": row["creator_human_id"] if "creator_human_id" in row.keys() else None,
+            "hardware": {
+                "vcpus": row["vcpus"] if "vcpus" in row.keys() else None,
+                "memory_mb": row["memory_mb"] if "memory_mb" in row.keys() else None,
+                "disk_mb": row["disk_mb"] if "disk_mb" in row.keys() else None,
+            } if "origin" in row.keys() and row["origin"] == "member" else None,
+            "model": row["model"] if "model" in row.keys() else None,
+            "reasoning_effort": row["reasoning_effort"] if "reasoning_effort" in row.keys() else None,
+            "pipeline_step": row["pipeline_step"] if "pipeline_step" in row.keys() else None,
         }
 
     def _events_view(self, db, request_id):
@@ -1245,6 +1275,11 @@ class BirthRequestStore:
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
+                if "origin" in row.keys() and row["origin"] == "member":
+                    reply = _reply("rejected", reason="member_birth_backend_required")
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
                 approver_label = self._actor_requester_label(normalized_actor)
                 if row["state"] == "committed":
                     reply = _reply("known", {
@@ -1960,6 +1995,8 @@ class BirthRequestStore:
             any_mailbox = self._mailbox_configured_for()
             with self._database(write=True) as db:
                 for row in self._queued_rows(db):
+                    if self._row_origin(row) == "member":
+                        continue
                     request_id = row["request_id"]
                     sent_at = row["reminder_sent_at_ns"]
                     if sent_at is not None:
@@ -2442,6 +2479,8 @@ class BirthRequestStore:
             if not self.path.exists():
                 return {"withdrawn_request_ids": [], "wiped_reviewer_note_ids": []}
             self._ensure()
+            # Member-initiated births store the root human as requester so the
+            # existing departure sweep still finds uncommitted descendant requests.
             withdrawn_ids = []
             wiped_notes = []
             now = self._clock()
@@ -2491,3 +2530,354 @@ class BirthRequestStore:
                         )
                         wiped_notes.append(req_id)
             return {"withdrawn_request_ids": withdrawn_ids, "wiped_reviewer_note_ids": wiped_notes}
+
+    def _row_origin(self, row):
+        if row is None:
+            return "human"
+        return row["origin"] if "origin" in row.keys() and row["origin"] else "human"
+
+    def member_request_row(self, request_id):
+        request_id = self._identifier(request_id, "request")
+        with self._lock:
+            if not self.path.exists():
+                return None
+            self._ensure()
+            with self._database() as db:
+                row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                return None if row is None else dict(row)
+
+    def member_pending_count(self, member_id, *, exclude_request_id=None):
+        with self._lock:
+            if not self.path.exists():
+                return 0
+            self._ensure()
+            with self._database() as db:
+                if exclude_request_id is None:
+                    return db.execute(
+                        """SELECT COUNT(*) FROM birth_requests
+                           WHERE requested_by_member_id=? AND state IN ('submitted', 'queued')""",
+                        (member_id,),
+                    ).fetchone()[0]
+                return db.execute(
+                    """SELECT COUNT(*) FROM birth_requests
+                       WHERE requested_by_member_id=? AND state IN ('submitted', 'queued')
+                       AND request_id!=?""",
+                    (member_id, exclude_request_id),
+                ).fetchone()[0]
+
+    def member_operation_fingerprint(self, operation_id):
+        if type(operation_id) is not str or _ID.fullmatch(operation_id) is None:
+            return None
+        with self._lock:
+            if not self.path.exists():
+                return None
+            self._ensure()
+            with self._database() as db:
+                row = db.execute("SELECT fingerprint FROM birth_operations WHERE operation_id=?",
+                                 (operation_id,)).fetchone()
+                return None if row is None else row["fingerprint"]
+
+    def member_cooldown_until(self, member_id, cooldown_ns):
+        if type(cooldown_ns) is not int or cooldown_ns <= 0:
+            return None
+        with self._lock:
+            if not self.path.exists():
+                return None
+            self._ensure()
+            with self._database() as db:
+                row = db.execute(
+                    """SELECT MAX(COALESCE(terminal_at_ns, committed_at_ns, submitted_at_ns))
+                       FROM birth_requests WHERE requested_by_member_id=?
+                       AND state IN ('committed', 'withdrawn', 'rejected')""",
+                    (member_id,),
+                ).fetchone()
+                last = row[0] if row is not None else None
+                return None if last is None else last + cooldown_ns
+
+    def incomplete_member_births(self):
+        with self._lock:
+            if not self.path.exists():
+                return []
+            self._ensure()
+            with self._database() as db:
+                rows = db.execute(
+                    """SELECT * FROM birth_requests
+                       WHERE origin='member' AND approved_at_ns IS NOT NULL
+                       AND state IN ('submitted', 'queued')
+                       ORDER BY submitted_at_ns ASC, request_id ASC"""
+                ).fetchall()
+                return [dict(row) for row in rows]
+
+    def member_status_view(self, member_id, request_id=None):
+        with self._lock:
+            if not self.path.exists():
+                if request_id is not None:
+                    return _reply("unknown", reason="birth_request_not_found")
+                return _reply("known", {"requests": []})
+            self._ensure()
+            with self._database() as db:
+                if request_id is not None:
+                    request_id = self._identifier(request_id, "request")
+                    row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                    if (row is None or self._row_origin(row) != "member"
+                            or row["requested_by_member_id"] != member_id):
+                        return _reply("unknown", reason="birth_request_not_found")
+                    return _reply("known", {"request": self._member_public_view(row)})
+                rows = db.execute(
+                    """SELECT * FROM birth_requests WHERE origin='member' AND requested_by_member_id=?
+                       ORDER BY submitted_at_ns ASC, request_id ASC""",
+                    (member_id,),
+                ).fetchall()
+                return _reply("known", {"requests": [self._member_public_view(row) for row in rows]})
+
+    def lookup_member_submit(self, member_id, operation_id):
+        operation_id = self._identifier(operation_id, "operation")
+        with self._lock:
+            if not self.path.exists():
+                return _reply("unknown", reason="operation_not_found")
+            self._ensure()
+            with self._database() as db:
+                row = db.execute("SELECT * FROM birth_operations WHERE operation_id=?", (operation_id,)).fetchone()
+                if row is None:
+                    return _reply("unknown", reason="operation_not_found")
+                request = None
+                if row["request_id"]:
+                    request = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
+                                         (row["request_id"],)).fetchone()
+                if (request is None or self._row_origin(request) != "member"
+                        or request["requested_by_member_id"] != member_id):
+                    return _reply("unknown", reason="operation_not_found")
+                return json.loads(row["response"])
+
+    def record_member_submission(self, request, *, member_id, creator_human_id, hardware, snapshot,
+                                 operation_id, fingerprint):
+        request_id = self._identifier(request["request_id"], "request")
+        operation_id = self._identifier(operation_id, "operation")
+        with self._lock:
+            self._ensure()
+            written_notes = []
+            try:
+                with self._database(write=True) as db:
+                    prior = self._check_operation(db, operation_id, fingerprint)
+                    if prior is not None:
+                        return prior, None
+                    existing = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
+                                          (request_id,)).fetchone()
+                    if existing is not None:
+                        if existing["submit_operation_id"] == operation_id:
+                            return None, dict(existing)
+                        return _reply("rejected", reason="request_conflict"), None
+                    if headroom(self.path)["admission_closed"]:
+                        return _reply("rejected", reason="lifecycle_storage_pressure"), None
+                    now = self._clock()
+                    raw_display = request.get("display_name")
+                    safe_display = raw_display if _display_name_valid(raw_display) else None
+                    raw_initial = request.get("initial_note")
+                    initial_present = _note_valid(raw_initial)
+                    initial_sha = _sha256_text(raw_initial) if initial_present else None
+                    if initial_present:
+                        written_notes.append(
+                            _write_note_file(self.initial_notes_dir, request_id, raw_initial, initial_sha)
+                        )
+                    db.execute(
+                        """INSERT INTO birth_requests (
+                            request_id, fingerprint, requester, approver, state, display_name,
+                            initial_note_present, initial_note_sha256,
+                            reviewer_note_present, reviewer_note_sha256,
+                            initial_note_discarded, reviewer_note_discarded, reviewer_note_deleted_at_ns,
+                            queue_order, submitted_at_ns, queued_at_ns, ready_since_ns,
+                            reminder_sent_at_ns, reminder_template_id, clock_stopped_at_ns, clock_stop_channel,
+                            approved_at_ns, committed_at_ns, member_id, creator_rights_ended,
+                            terminal_at_ns, terminal_reason, origin, requested_by_member_id, creator_human_id,
+                            vcpus, memory_mb, disk_mb, model, reasoning_effort, credential_ref,
+                            source_connection_id, account_id, account_ref, pipeline_step, submit_operation_id
+                        ) VALUES (?,?,?,NULL,'submitted',?,?,?,?,?,?,?,NULL,NULL,?,NULL,NULL,NULL,NULL,NULL,NULL,
+                                  NULL,NULL,NULL,0,NULL,NULL,'member',?,?,?,?,?,?,?,?,?,?,?,NULL,?)""",
+                        (request_id, fingerprint, creator_human_id, safe_display,
+                         int(initial_present), initial_sha, 0, None, int(not initial_present), 1,
+                         now, member_id, creator_human_id, hardware["vcpus"], hardware["memory_mb"],
+                         hardware["disk_mb"], snapshot["model"], snapshot["reasoning_effort"],
+                         snapshot["credential_ref"], snapshot["source_connection_id"],
+                         snapshot.get("account_id"), snapshot.get("account_ref"), operation_id),
+                    )
+                    self._append_event(
+                        db, request_id, "submitted", now, "member",
+                        {
+                            "requester": creator_human_id,
+                            "requested_by_member_id": member_id,
+                            "submitted_at_ns": now,
+                            "display_name": safe_display,
+                            "initial_note_present": initial_present,
+                            "initial_note_sha256": initial_sha,
+                            "hardware": dict(hardware),
+                            "model": snapshot["model"],
+                            "reasoning_effort": snapshot["reasoning_effort"],
+                            "resource_terms": dict(BASELINE_RESOURCE_TERMS),
+                        },
+                    )
+                    row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                    return None, dict(row)
+            except BaseException:
+                for path in written_notes:
+                    try:
+                        _wipe_file(path)
+                    except OSError:
+                        pass
+                raise
+
+    def reject_member_request(self, request_id, reason, *, operation_id=None, fingerprint=None, actor_role="core"):
+        now = self._clock()
+        with self._lock:
+            self._ensure()
+            _wipe_file(self.initial_notes_dir / (request_id + ".json"))
+            with self._database(write=True) as db:
+                row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                if row is None:
+                    return _reply("unknown", reason="birth_request_not_found")
+                if row["state"] in TERMINAL_BIRTH_STATES:
+                    reply = _reply("rejected", {"request": self._member_public_view(row)}, row["terminal_reason"])
+                else:
+                    db.execute(
+                        """UPDATE birth_requests SET state='rejected', queue_order=NULL,
+                           initial_note_discarded=1, reviewer_note_discarded=1,
+                           terminal_at_ns=?, terminal_reason=? WHERE request_id=?""",
+                        (now, reason, request_id),
+                    )
+                    self._append_event(
+                        db, request_id, "rejected", now, actor_role,
+                        {
+                            "category": "rejected",
+                            "reason": "rejected",
+                            "rejection_reason": reason,
+                            "effective_at_ns": now,
+                            "fallback_used": False,
+                            "left_queue_uncommitted": True,
+                            "initial_note_discarded": True,
+                            "reviewer_note_discarded": True,
+                        },
+                    )
+                    updated = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                    reply = _reply("rejected", {"request": self._member_public_view(updated)}, reason)
+                if operation_id is not None and fingerprint is not None:
+                    self._record_operation(db, operation_id, fingerprint, request_id, True, reply)
+                return reply
+
+    def approve_member_request(self, request_id, *, actor_role="laya"):
+        now = self._clock()
+        with self._lock:
+            self._ensure()
+            with self._database(write=True) as db:
+                row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                if row is None:
+                    return None
+                if row["approved_at_ns"] is None:
+                    next_order = db.execute(
+                        "SELECT COALESCE(MAX(queue_order), 0) + 1 FROM birth_requests WHERE state='queued'"
+                    ).fetchone()[0]
+                    db.execute(
+                        """UPDATE birth_requests SET state='queued', approved_at_ns=?, approver=?,
+                           queue_order=?, queued_at_ns=?, ready_since_ns=? WHERE request_id=?""",
+                        (now, "laya", next_order, now, now, request_id),
+                    )
+                    self._append_event(
+                        db, request_id, "approved", now, actor_role,
+                        {
+                            "requested_by_member_id": row["requested_by_member_id"],
+                            "approved_at_ns": now,
+                            "fallback_used": False,
+                        },
+                    )
+                updated = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                return dict(updated)
+
+    def mark_member_pipeline(self, request_id, step, *, member_id=None):
+        with self._lock:
+            self._ensure()
+            with self._database(write=True) as db:
+                if member_id is not None:
+                    db.execute(
+                        "UPDATE birth_requests SET pipeline_step=?, member_id=? WHERE request_id=?",
+                        (step, member_id, request_id),
+                    )
+                else:
+                    db.execute("UPDATE birth_requests SET pipeline_step=? WHERE request_id=?", (step, request_id))
+                self._append_event(
+                    db, request_id, "pipeline", self._clock(), "core",
+                    {"pipeline_step": step, "member_id": member_id, "fallback_used": False},
+                )
+                row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                return dict(row)
+
+    def finish_member_commit(self, request_id, member_id, *, operation_id=None, fingerprint=None):
+        now = self._clock()
+        with self._lock:
+            self._ensure()
+            with self._database(write=True) as db:
+                row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                if row is None:
+                    return _reply("unknown", reason="birth_request_not_found")
+                if row["state"] != "committed":
+                    db.execute(
+                        """UPDATE birth_requests SET
+                            state='committed', committed_at_ns=?, member_id=?, creator_rights_ended=1,
+                            pipeline_step='started', terminal_at_ns=?, terminal_reason='committed',
+                            initial_note_discarded=1, queue_order=NULL
+                           WHERE request_id=?""",
+                        (now, member_id, now, request_id),
+                    )
+                    self._append_event(
+                        db, request_id, "committed", now, "core",
+                        {
+                            "commit_outcome": "committed",
+                            "member_id": member_id,
+                            "requested_by_member_id": row["requested_by_member_id"],
+                            "creator_human_id": row["creator_human_id"],
+                            "pipeline_step": "started",
+                            "fallback_used": False,
+                            "creator_rights_ended": True,
+                        },
+                    )
+                committed = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+                reply = _reply("known", {
+                    "state": "executed",
+                    "action": "submit_member_birth",
+                    "request_id": request_id,
+                    "birth_state": "committed",
+                    "member_id": member_id,
+                    "fallback_used": False,
+                    "request": self._member_public_view(committed),
+                })
+                if operation_id is not None and fingerprint is not None:
+                    self._record_operation(db, operation_id, fingerprint, request_id, True, reply)
+        _wipe_file(self.initial_notes_dir / (request_id + ".json"))
+        return reply
+
+    def settle_member_operation(self, operation_id, fingerprint, request_id, reply, *, settled=True):
+        with self._lock:
+            self._ensure()
+            with self._database(write=True) as db:
+                self._record_operation(db, operation_id, fingerprint, request_id, settled, reply)
+        return reply
+
+    def _member_public_view(self, row):
+        view = self._state_view(row)
+        view.pop("reviewer_note_present", None)
+        view.pop("reviewer_note_sha256", None)
+        view.pop("reviewer_note_discarded", None)
+        view.pop("reviewer_note_deleted_at_ns", None)
+        return {
+            "request_id": view["request_id"],
+            "state": view["state"],
+            "display_name": view["display_name"],
+            "initial_note_present": view["initial_note_present"],
+            "member_id": view["member_id"],
+            "origin": "member",
+            "hardware": view.get("hardware"),
+            "model": view.get("model"),
+            "reasoning_effort": view.get("reasoning_effort"),
+            "pipeline_step": view.get("pipeline_step"),
+            "submitted_at_ns": view["submitted_at_ns"],
+            "approved_at_ns": view["approved_at_ns"],
+            "committed_at_ns": view["committed_at_ns"],
+            "terminal_reason": view["terminal_reason"],
+        }

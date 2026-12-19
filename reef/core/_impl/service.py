@@ -404,6 +404,7 @@ class CoreService:
             self._pressure.start()
             pending = self._recover_habitat_operations()
             self._maintain_accounts()
+            self.core._decisions.recover_member_births()
             self.core._startup_wakes = self._startup_invitations()
             self._recovery = model_recovery.AutomaticRecovery(self)
             self._pauses = activity_recovery.PausedActivities(self)

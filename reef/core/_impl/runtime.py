@@ -40,6 +40,17 @@ from .profile_store import (FORMAT, LEGACY, POLICIES, ProfileStore, validate_rou
                             _private_file, _private_root, _publish)
 from .guest import GuestChannel, GuestWorkspaceAdapter
 from .member_habitat import MemberHabitatAdapter, disk_request_allowed
+from .member_birth import (
+    MemberBirthAdapter,
+    excluded_member_birth_reason,
+    member_birth_operation,
+    member_birth_settings,
+    note_fields_valid,
+    public_model_options,
+    resolve_hardware,
+    snapshot_requester_binding,
+)
+from .model_bindings import UNSET as _MEMBER_BIRTH_EFFORT_UNSET
 from .model_access import CoreModelAccess
 from .memory_context import SyntheticMemoryContext
 from .ownership import ExecutionOwnership, OwnedSession, owned_command, owned_mutation
@@ -374,6 +385,8 @@ class Core:
             reminder_sender_for=self._mailboxes.sender_for,
             require_mailbox_for=self._mailboxes.has_configured_mailbox,
             on_birth_committed=self._record_birth_creator,
+            member_birth_guardrails=self._member_birth_guardrail_facts,
+            complete_member_birth=self._complete_member_birth,
         )
         try:
             if self._decisions.pending_state_loss() is not None:
@@ -385,6 +398,10 @@ class Core:
             # Inspection and unrelated controls remain available. Admission
             # checks the durable intent again before using affected stores.
             logging.getLogger(__name__).warning("Private-state recovery deferred")
+        try:
+            self._decisions.recover_member_births()
+        except (OSError, sqlite3.Error, ValueError, PermissionError):
+            logging.getLogger(__name__).warning("Member birth recovery deferred")
 
     @owned_mutation
     def open_private(self, member_id, operation_id, *, actor_human_id=None):
@@ -1822,6 +1839,328 @@ class Core:
         """Read non-private birth-request state and stage events."""
         self._current()
         return self._decisions.births.status(request_id, actor=actor)
+
+    def member_birth_options(self, member_id):
+        """Return non-secret birth options for one active member."""
+        self._current()
+        identifier(member_id)
+        refusal = self._member_birth_access_refusal(member_id)
+        if refusal:
+            return account_reply("rejected", reason=refusal)
+        settings = member_birth_settings(self.profile)
+        hardware, hardware_reason = resolve_hardware(self.profile, {})
+        options = public_model_options(self.member_model_options(member_id))
+        facts = self._member_birth_guardrail_facts(member_id, {
+            "request_id": None,
+            "vcpus": hardware["vcpus"] if hardware else self.profile["vcpus"],
+            "memory_mb": hardware["memory_mb"] if hardware else self.profile["memory_mb"],
+            "disk_mb": hardware["disk_mb"] if hardware else self.profile["disk_mb"],
+            "model": options.get("current_model"),
+            "reasoning_effort": options.get("current_reasoning_effort"),
+        })
+        cooldown_until = facts.get("cooldown_until_ns")
+        now = facts.get("now_ns")
+        return account_reply("known", {
+            "models": options,
+            "hardware": {
+                "vcpus": {"minimum": 1, "maximum": settings["max_vcpus"], "default": self.profile["vcpus"]},
+                "memory_mb": {"minimum": 128, "maximum": settings["max_memory_mb"], "default": self.profile["memory_mb"]},
+                "disk_mb": {"minimum": self.profile["disk_mb"], "maximum": settings["max_disk_mb"],
+                            "default": self.profile["disk_mb"]},
+            },
+            "pending": {
+                "count": facts.get("pending_count", 0),
+                "limit": settings["pending_limit"],
+            },
+            "cooldown": {
+                "active": type(cooldown_until) is int and type(now) is int and now < cooldown_until,
+                "until_ns": cooldown_until,
+                "cooldown_ns": settings["cooldown_ns"],
+            },
+            "capacity": {
+                "ready": facts.get("enrollment_admissible") is True
+                         and facts.get("hardware_headroom") is True
+                         and facts.get("port_block_available") is True
+                         and facts.get("disk_copy_margin") is True
+                         and not facts.get("storage_threshold_exceeded")
+                         and not facts.get("host_frozen"),
+                "enrollment_admissible": bool(facts.get("enrollment_admissible")),
+                "reason": hardware_reason or facts.get("enrollment_reason") or facts.get("hardware_reason"),
+            },
+        })
+
+    def member_birth_status(self, member_id, request_id=None):
+        """Read one member's own birth requests without exposing other members."""
+        self._current()
+        identifier(member_id)
+        refusal = self._member_birth_access_refusal(member_id)
+        if refusal:
+            return account_reply("rejected", reason=refusal)
+        return self._decisions.births.member_status_view(member_id, request_id)
+
+    def lookup_member_birth(self, member_id, operation_id):
+        """Return the original member birth submission receipt."""
+        self._current()
+        identifier(member_id)
+        identifier(operation_id)
+        refusal = self._member_birth_access_refusal(member_id)
+        if refusal:
+            return account_reply("rejected", reason=refusal)
+        return self._decisions.lookup_member_birth(member_id, operation_id)
+
+    @owned_mutation
+    def submit_member_birth(self, member_id, request, operation_id):
+        """Submit a member-initiated birth after snapshotting the caller's model binding."""
+        self._current(exact=True)
+        identifier(member_id)
+        identifier(operation_id)
+        refusal = self._member_birth_access_refusal(member_id)
+        if refusal:
+            return account_reply("rejected", reason=refusal)
+        if type(request) is not dict:
+            return account_reply("rejected", reason="invalid_command")
+        try:
+            copied = json_copy(request, 32768)
+        except (TypeError, ValueError, RecursionError):
+            return account_reply("rejected", reason="invalid_command")
+        excluded = excluded_member_birth_reason(copied)
+        if excluded:
+            return account_reply("rejected", reason=excluded)
+        if copied.get("intent") != "create_member":
+            return account_reply("rejected", reason="birth_intent_required")
+        invalid = note_fields_valid(copied.get("display_name"), copied.get("initial_note"))
+        if invalid:
+            return account_reply("rejected", reason=invalid)
+        hardware, hardware_reason = resolve_hardware(self.profile, copied)
+        if hardware_reason:
+            return account_reply("rejected", reason=hardware_reason)
+        effort = copied["reasoning_effort"] if "reasoning_effort" in copied else _MEMBER_BIRTH_EFFORT_UNSET
+        snapshot, model_reason = snapshot_requester_binding(
+            self, member_id, model=copied.get("model"), reasoning_effort=effort,
+        )
+        if model_reason:
+            return account_reply("rejected", reason=model_reason)
+        creator = self.humans.member_creator(member_id)
+        result = self._decisions.submit_member_birth(
+            copied, member_id=member_id, creator_human_id=creator,
+            hardware=hardware, snapshot=snapshot, operation_id=operation_id,
+        )
+        self._sync_birth_retained(copied.get("request_id"))
+        self._current(exact=True)
+        return result
+
+    def _member_birth_access_refusal(self, member_id):
+        if not self._member_available(member_id):
+            return "member_unavailable"
+        if self._decisions.is_terminated_sealed(member_id) or self._decisions.blocks_admission(member_id):
+            return "member_sealed" if self._decisions.is_terminated_sealed(member_id) else "member_execution_held"
+        creator = self.humans.member_creator(member_id)
+        if not creator or not self.humans.is_active(creator):
+            return "human_suspended"
+        return None
+
+    def _member_birth_guardrail_facts(self, member_id, row):
+        settings = member_birth_settings(self.profile)
+        request_id = row.get("request_id") if isinstance(row, dict) else None
+        hardware = {
+            "vcpus": row.get("vcpus") if isinstance(row, dict) else self.profile["vcpus"],
+            "memory_mb": row.get("memory_mb") if isinstance(row, dict) else self.profile["memory_mb"],
+            "disk_mb": row.get("disk_mb") if isinstance(row, dict) else self.profile["disk_mb"],
+        }
+        _, hardware_reason = resolve_hardware(self.profile, hardware)
+        creator = self.humans.member_creator(member_id)
+        capacity = self._check_birth_capacity()
+        habitat = self.habitats.capacity(self.context)
+        storage = habitat.get("storage") or {}
+        ports = habitat.get("ports") or {}
+        disk_bytes = int(hardware["disk_mb"] or self.profile["disk_mb"]) * 1048576
+        free_bytes = storage.get("filesystem_free_bytes")
+        disk_copy_margin = type(free_bytes) is int and free_bytes >= 2 * disk_bytes
+        hardware_headroom = False
+        hardware_capacity_reason = None
+        try:
+            with self._resources.launch_budget() as (peaks, workers):
+                report, _ = self._capacity(
+                    None, workers, peaks=peaks, launching=(hardware["memory_mb"], hardware["vcpus"]),
+                )
+                hardware_headroom = bool(report.get("available_slots"))
+                if not hardware_headroom:
+                    reasons = report.get("limiting_reasons") or []
+                    hardware_capacity_reason = reasons[0] if reasons else "host_capacity_unavailable"
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            hardware_capacity_reason = "host_capacity_unavailable"
+        now = self._decision_clock()
+        cooldown_until = self._decisions.births.member_cooldown_until(member_id, settings["cooldown_ns"])
+        model_reason = None
+        if isinstance(row, dict) and row.get("credential_ref"):
+            model_reason = self._revalidate_member_birth_snapshot(row)
+        return {
+            "requester_active": self._member_available(member_id),
+            "requester_sealed": self._decisions.is_terminated_sealed(member_id),
+            "root_human_active": bool(creator) and self.humans.is_active(creator),
+            "host_frozen": self._resources.host_frozen(),
+            "pending_count": self._decisions.births.member_pending_count(
+                member_id, exclude_request_id=request_id,
+            ),
+            "pending_limit": settings["pending_limit"],
+            "cooldown_until_ns": cooldown_until,
+            "now_ns": now,
+            "enrollment_admissible": bool(capacity.get("admissible")),
+            "enrollment_reason": capacity.get("reason"),
+            "max_members_per_human": settings["max_members_per_human"],
+            "root_human_members": len(self.humans.members_for_creator(creator)) if creator else 0,
+            "storage_threshold_exceeded": storage.get("storage_threshold_exceeded") is True,
+            "disk_copy_margin": disk_copy_margin,
+            "port_block_available": type(ports.get("available_blocks")) is int and ports["available_blocks"] >= 1,
+            "hardware_headroom": hardware_headroom,
+            "hardware_reason": hardware_reason or hardware_capacity_reason,
+            "model_reason": model_reason,
+        }
+
+    def _revalidate_member_birth_snapshot(self, row):
+        creator = row.get("creator_human_id")
+        if not creator or not self.humans.is_active(creator):
+            return "human_suspended"
+        try:
+            configured = self.connection(row["credential_ref"], actor_human_id=creator)
+        except (PermissionError, ModelNotConfigured, ValueError, KeyError):
+            return "credential_revalidation_failed"
+        if configured.get("credential_ref"):
+            return "credential_revalidation_failed"
+        if self._connection_owner(configured) != creator:
+            return "credential_revalidation_failed"
+        account_id = row.get("account_id")
+        if account_id:
+            account = self._accounts.read().get("accounts", {}).get(account_id)
+            if not isinstance(account, dict) or self._account_owner(account) != creator:
+                return "account_binding_required"
+            if row.get("account_ref") and account.get("account_ref") not in {None, row.get("account_ref")}:
+                # Account records may omit account_ref; binding re-check uses expected_account_ref.
+                binding_ref = row.get("account_ref")
+                if binding_ref and account.get("account_ref") and account.get("account_ref") != binding_ref:
+                    return "credential_revalidation_failed"
+        return None
+
+    def _member_birth_allocation(self, member_id):
+        try:
+            return self.habitats.allocation(self.context, member_id, allow_unallocated=True)
+        except ValueError:
+            return "preparing"
+
+    def _emit_member_birth_wake(self, member_id, request_id):
+        wake = {
+            "state": "pending", "reason": None, "at_ns": self._decision_clock(),
+            "operation_id": member_birth_operation(request_id, "wake"),
+        }
+        self._startup_wakes[member_id] = wake
+        service = self._chat_service
+        if service is None:
+            return
+        try:
+            if getattr(service, "_startup_group", None) is not None:
+                from reef._foundation import canonical
+                with service._database() as db:
+                    db.execute(
+                        "INSERT OR IGNORE INTO startup_notices VALUES (?,?,?)",
+                        (member_id, service._startup_group, canonical(wake)),
+                    )
+            service._reserve_invitation(member_id, wake)
+            service.poll_startup_wakes()
+        except (OSError, ValueError, RuntimeError, AttributeError):
+            logging.getLogger(__name__).warning("Member birth wake deferred")
+
+    def _complete_member_birth(self, row):
+        request_id = row["request_id"]
+        creator = row["creator_human_id"]
+        requester = row["requested_by_member_id"]
+        revalidation = self._revalidate_member_birth_snapshot(row)
+        if revalidation:
+            return account_reply("rejected", reason=revalidation)
+        arguments, reason = self._decisions.births._checked_draft(row)
+        if reason:
+            return account_reply("rejected", reason=reason)
+        observed_member = self._lookup_birth_member(request_id, arguments)
+        if observed_member.status == "known" and (observed_member.result or {}).get("member", {}).get("identity_state") == "registered":
+            member_id = observed_member.result["member"]["member_id"]
+        else:
+            created = self._commit_birth_member(arguments["name"], arguments["initial_note"], request_id)
+            member = (created.get("result") or {}).get("member") or {} if type(created) is dict else {}
+            member_id = member.get("member_id")
+            if (type(created) is not dict or created.get("status") != "known"
+                    or type(member_id) is not str or member.get("identity_state") != "registered"):
+                status = created.get("status") if type(created) is dict else "unknown"
+                return account_reply(status if status in {"known", "rejected", "unknown"} else "unknown",
+                                     reason=(created.get("reason") if type(created) is dict else None)
+                                     or "birth_commit_incomplete")
+        self._record_birth_creator(member_id, creator)
+        self._decisions.births.mark_member_pipeline(request_id, "registered", member_id=member_id)
+
+        revalidation = self._revalidate_member_birth_snapshot(row)
+        if revalidation:
+            return account_reply("rejected", {"member_id": member_id, "pipeline_step": "registered"}, revalidation)
+        observed_brain = self._read_brain(member_id)
+        brain = (observed_brain.get("result") or {}).get("brain") if observed_brain.get("status") == "known" else None
+        if not isinstance(brain, dict) or brain.get("state") == "unbound":
+            bound = self.bind_member_model_tier(
+                member_id,
+                credential_ref=row["credential_ref"],
+                model=row["model"],
+                reasoning_effort=row["reasoning_effort"] if row.get("reasoning_effort") is not None
+                else _MEMBER_BIRTH_EFFORT_UNSET,
+                operation_id=member_birth_operation(request_id, "bind"),
+                account_id=row.get("account_id"),
+                expected_account_ref=row.get("account_ref"),
+                actor_human_id=creator,
+            )
+            if bound.get("status") != "known":
+                return account_reply(bound.get("status") or "unknown",
+                                     {"member_id": member_id, "pipeline_step": "registered"},
+                                     bound.get("reason") or "member_birth_bind_failed")
+        self._decisions.births.mark_member_pipeline(request_id, "bound", member_id=member_id)
+
+        allocate_id = member_birth_operation(request_id, "allocate")
+        observed_habitat = self._member_birth_allocation(member_id)
+        if observed_habitat == "preparing":
+            resumed = self.resume_allocation(member_id, allocate_id)
+            if resumed.get("status") != "known":
+                return account_reply(resumed.get("status") or "unknown",
+                                     {"member_id": member_id, "pipeline_step": "bound"},
+                                     resumed.get("reason") or "member_birth_allocate_failed")
+            observed_habitat = self._member_birth_allocation(member_id)
+        if observed_habitat is None:
+            allocated = self.execute("habitats", "allocate", {
+                "member_id": member_id,
+                "vcpus": row["vcpus"],
+                "memory_mb": row["memory_mb"],
+                "disk_mb": row["disk_mb"],
+            }, allocate_id)
+            if allocated.get("status") != "known":
+                observed_habitat = self._member_birth_allocation(member_id)
+                if observed_habitat in {None, "preparing"}:
+                    return account_reply(allocated.get("status") or "unknown",
+                                         {"member_id": member_id, "pipeline_step": "bound"},
+                                         allocated.get("reason") or "member_birth_allocate_failed")
+        self._decisions.births.mark_member_pipeline(request_id, "allocated", member_id=member_id)
+
+        allocation = self._member_birth_allocation(member_id)
+        if allocation in {None, "preparing"} or allocation.state != "running":
+            started = self.execute("habitats", "start", {"member_id": member_id},
+                                   member_birth_operation(request_id, "start"))
+            allocation = self._member_birth_allocation(member_id)
+            if started.get("status") != "known" and (allocation in {None, "preparing"} or allocation.state != "running"):
+                return account_reply(started.get("status") or "unknown",
+                                     {"member_id": member_id, "pipeline_step": "allocated"},
+                                     started.get("reason") or "member_birth_start_failed")
+        self._emit_member_birth_wake(member_id, request_id)
+        self._decisions.births.mark_member_pipeline(request_id, "started", member_id=member_id)
+        return account_reply("known", {
+            "member_id": member_id,
+            "pipeline_step": "started",
+            "requested_by_member_id": requester,
+            "creator_human_id": creator,
+            "nested_virtualization": False,
+            "startup_wake": self.startup_wake(member_id),
+        })
 
     def read_birth_reviewer_note(self, request_id, *, actor):
         """Read the human-only restricted reviewer note for one birth request."""
@@ -3364,6 +3703,7 @@ class Core:
                         and action in {"list", "read", "write", "run", "status", "lookup"}
                      or capability == "resources" and action in {"read", "events"}
                      or capability == "containment" and action in {"read", "request", "receipt", "lookup"}
+                     or capability == "birth" and action in {"options", "submit", "status", "lookup"}
                      or capability == "autonomy" and action in {"read", "configure", "lookup"}
                      or capability == "collaboration" and self.conversations_enabled
                         and action in {"invite", "inbox", "status", "decide", "lookup", "contact", "publish"}
@@ -3381,7 +3721,8 @@ class Core:
             from .autonomy import AutonomyAdapter
             from .member_containment import MemberContainmentAdapter
             adapters = [MemberHabitatAdapter(bound, self), ResourceViewAdapter(bound, self),
-                        AutonomyAdapter(bound, self), MemberContainmentAdapter(bound, self)]
+                        AutonomyAdapter(bound, self), MemberContainmentAdapter(bound, self),
+                        MemberBirthAdapter(bound, self)]
             if channel is not None:
                 adapters.append(GuestWorkspaceAdapter(bound, channel,
                     dispatch=lambda command: self.habitats.guest_dispatch(self.context, allocation, command)))
