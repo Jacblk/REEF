@@ -56,6 +56,10 @@ class MemberHabitatAdapter:
             "stop fails without cutting power unless you issue a fresh request with force=true.",
             {"force": Field(bool, required=False)},
             mutating=True, effects=("qemu_graceful_stop", "qmp_quit")),
+        "resume": CommandSpec(
+            "Ask Core to resume your QEMU via QMP cont after a storage io-error pause "
+            "once host disk space has been reclaimed.", {},
+            mutating=True, effects=("qmp_cont",)),
     }
 
     def __init__(self, context, core):

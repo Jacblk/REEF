@@ -221,6 +221,25 @@ A start requires a private, canonical member directory, intact writable
 disks, the original member binding, both socket names free, current
 authority and an available port assignment. The driver and the host
 resource gate also check the candidate before the start is reserved.
+When the habitat filesystem is at or above 95% utilization
+(`habitat_storage_threshold_exceeded`), new allocations, data disk appends,
+and ordinary launches are blocked; if zero habitats are live in the scope,
+Core admits one emergency cleanup start slot so an operator or member can
+reclaim space. Inspect `storage` in `habitat-capacity` for REEF's own
+allocated disk blocks (`habitats_allocated_bytes`) and filesystem headroom.
+
+If a running guest pauses in `io-error` (`werror=enospc`) after host storage
+fills, free host disk space until utilization is below 95% and above the
+configured disk floor, then issue an explicit QMP `cont` resume (or force-stop
+with `--force`):
+
+```sh
+python -m reef.core --root "$CORE_ROOT" resume-habitat --member "$MEMBER_ID" \
+  --operation-id "$RESUME_OP"
+```
+
+The equivalent service command is
+`service habitat_resume --member "$MEMBER_ID" --operation-id "$RESUME_OP"`.
 
 The socket limit applies to bytes in the filesystem encoding, excluding
 the terminating NUL. Both full paths count. Linux allows 107 bytes.

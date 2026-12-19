@@ -102,7 +102,8 @@ def parser():
                          help="Shared UNIX socket path for non-admin Linux users without access to --root")
     service.add_argument("command", choices=(
         "snapshot", "snapshot_page", "events", "lookup", "read", "habitat",
-        "run", "resume", "interrupt", "allocate", "start", "stop", "habitat_snapshot", "habitat_restore",
+        "run", "resume", "interrupt", "allocate", "start", "stop", "habitat_resume",
+        "habitat_snapshot", "habitat_restore",
         "habitat_configure", "habitat_suggest", "habitat_apply_suggestion",
         "habitat_capacity", "migrate_ports", "release_ports", "resume_allocation",
         "preview_deployment", "migrate_deployment", "rollback_deployment",
@@ -372,7 +373,8 @@ def parser():
         if action == "set-habitat-defaults":
             child.add_argument("--expected-version", required=True)
             child.add_argument("--target-version", required=True)
-    for action in ("allocate", "configure-habitat", "start", "stop", *_DISK_ACTIONS, "run", "resume", "interrupt",
+    for action in ("allocate", "configure-habitat", "start", "stop", "resume-habitat", *_DISK_ACTIONS,
+                   "run", "resume", "interrupt",
                    *_PORT_CHANGES, "resume-allocation", *_DEPLOYMENT_CHANGES,
                    "read", "events", "habitat", "lookup-brain"):
         if action in _DISK_ACTIONS:

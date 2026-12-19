@@ -9,14 +9,72 @@ import sqlite3
 import stat
 from uuid import uuid4
 
-from reef._foundation import safe_directory
+from reef._foundation import allocated_storage, safe_directory
 from . import network
+
+
+STORAGE_BLOCK_RATIO = 0.95
 
 
 class SpaceUnavailable(OSError):
     def __init__(self, reason="habitat_disk_space_unavailable", **details):
         super().__init__(reason)
         self.reason, self.details = reason, details
+
+
+def storage_pressure(directory, *, threshold=STORAGE_BLOCK_RATIO, include_own=True):
+    """Measure REEF's own allocated blocks and host filesystem pressure at directory."""
+    own_bytes = allocated_storage(directory) if include_own else None
+    try:
+        usage = shutil.disk_usage(safe_directory(directory))
+        total, free = usage.total, usage.free
+        if type(total) is not int or type(free) is not int or total <= 0 or free < 0:
+            raise ValueError("Invalid filesystem usage")
+        used_ratio = (total - free) / total
+        exceeded = used_ratio >= threshold
+    except (OSError, ValueError, TypeError):
+        return {
+            "own_allocated_bytes": own_bytes,
+            "filesystem_total_bytes": None,
+            "filesystem_free_bytes": None,
+            "filesystem_used_ratio": None,
+            "storage_threshold_ratio": threshold,
+            "storage_threshold_exceeded": None,
+        }
+    return {
+        "own_allocated_bytes": own_bytes,
+        "filesystem_total_bytes": total,
+        "filesystem_free_bytes": free,
+        "filesystem_used_ratio": round(used_ratio, 6),
+        "storage_threshold_ratio": threshold,
+        "storage_threshold_exceeded": exceeded,
+    }
+
+
+def check_resume_space(directory, floor, *, threshold=STORAGE_BLOCK_RATIO):
+    """Verify host storage headroom before resuming an io-error paused guest via QMP cont."""
+    pressure = storage_pressure(directory, threshold=threshold)
+    if pressure["storage_threshold_exceeded"] is None:
+        raise SpaceUnavailable("habitat_disk_space_unavailable")
+    if pressure["storage_threshold_exceeded"] is True:
+        raise SpaceUnavailable("habitat_storage_threshold_exceeded", **pressure)
+    try:
+        margin, pending = floor(directory) if floor is not None else (256 * 1024**2, 0)
+        if any(type(n) is not int or n < 0 for n in (margin, pending)):
+            raise SpaceUnavailable("habitat_disk_space_unavailable")
+    except SpaceUnavailable:
+        raise
+    except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+        raise SpaceUnavailable("habitat_disk_space_unavailable") from exc
+    protected = margin + pending
+    short = protected - pressure["filesystem_free_bytes"]
+    if short > 0:
+        raise SpaceUnavailable(
+            "habitat_disk_space_insufficient",
+            shortfall_bytes=short,
+            reserve_bytes=protected,
+        )
+    return pressure
 
 
 @contextmanager

@@ -383,7 +383,7 @@ class QemuManager:
     @staticmethod
     def _never_started(db, member_id):
         return (db.execute("SELECT 1 FROM instances WHERE member_id=?", (member_id,)).fetchone() is None
-                and db.execute("SELECT 1 FROM operations WHERE member_id=? AND action IN ('start','stop') "
+                and db.execute("SELECT 1 FROM operations WHERE member_id=? AND action IN ('start','stop','resume') "
                                "AND (start_id IS NOT NULL OR phase!='not_dispatched')",
                                (member_id,)).fetchone() is None
                 and db.execute("SELECT 1 FROM guest_dispatches WHERE member_id=?", (member_id,)).fetchone() is None)
@@ -478,6 +478,7 @@ class QemuManager:
                 **{f"{category}_disk_bytes": size for category, size in totals.items()}}
         except (OSError, ValueError, sqlite3.Error, KeyError, TypeError):
             result["habitats"] = {"total": None, "reason": "habitat_inventory_unavailable"}
+        result["storage"] = copy_space.storage_pressure(self.root)
         return result
 
     def _volume_state(self, db, row, erased):
@@ -531,7 +532,7 @@ class QemuManager:
         bound = {row[0] for row in db.execute("SELECT member_id FROM allocations WHERE active_start IS NOT NULL")}
         for query in ("SELECT member_id FROM instances WHERE 1",
                       "SELECT member_id FROM guest_dispatches WHERE 1",
-                      "SELECT member_id FROM operations WHERE action IN ('start','stop') "
+                      "SELECT member_id FROM operations WHERE action IN ('start','stop','resume') "
                       "AND (start_id IS NOT NULL OR phase NOT IN ('reserved','not_dispatched'))"):
             first = db.execute(query + " ORDER BY member_id LIMIT 1").fetchone()
             while first is not None:
@@ -730,6 +731,9 @@ class QemuManager:
         with self._db() as db:
             if refused := self._allocation_refusal(db, member_id):
                 return refused
+        pressure = copy_space.storage_pressure(self.root)
+        if pressure["storage_threshold_exceeded"] is True:
+            return Outcome("rejected", pressure, reason="habitat_storage_threshold_exceeded")
         try:
             content, pin = snapshots.pin_content(self.image, self.disk_bytes, template=True)
         except (OSError, ValueError):
@@ -748,6 +752,9 @@ class QemuManager:
         with self._db(write=True, ports=True) as db:
             if refused := self._allocation_refusal(db, member_id):
                 return refused
+            pressure = copy_space.storage_pressure(self.root, include_own=False)
+            if pressure["storage_threshold_exceeded"] is True:
+                return Outcome("rejected", pressure, reason="habitat_storage_threshold_exceeded")
             if not self._admitted(context, "allocate", member_id, operation_id, arguments):
                 return Outcome("rejected", reason="allocation_authority_revoked")
             try:
@@ -911,6 +918,11 @@ class QemuManager:
                 if field in arguments:
                     profile[field] = arguments[field]
             if "append_disk_mb" in arguments:
+                pressure = copy_space.storage_pressure(self.root)
+                if pressure["storage_threshold_exceeded"] is None:
+                    return Outcome("rejected", reason="habitat_disk_space_unavailable")
+                if pressure["storage_threshold_exceeded"] is True:
+                    return Outcome("rejected", pressure, reason="habitat_storage_threshold_exceeded")
                 profile.setdefault("data_disks", []).append([key[:32], arguments["append_disk_mb"] * 1048576])
             updated = self._object({**row, "profile": canonical(profile)}, instance)
             result = {"habitat": replace(updated, state=current.state).public(),
@@ -918,6 +930,12 @@ class QemuManager:
             with self._db(write=True) as db:
                 if not self._unchanged(db, row):
                     return Outcome("rejected", reason="concurrent_habitat_operation")
+                if "append_disk_mb" in arguments:
+                    pressure = copy_space.storage_pressure(self.root, include_own=False)
+                    if pressure["storage_threshold_exceeded"] is None:
+                        return Outcome("rejected", reason="habitat_disk_space_unavailable")
+                    if pressure["storage_threshold_exceeded"] is True:
+                        return Outcome("rejected", pressure, reason="habitat_storage_threshold_exceeded")
                 self._reserve(db, context, "configure", member_id, operation_id, key, current.start_id,
                               arguments=arguments)
             try:
@@ -1065,6 +1083,43 @@ class QemuManager:
             raise ValueError("Start dispatch cannot be excluded")
         return Outcome("known", result)
 
+    def _live_habitat_snapshot(self, scope, *, excluding=None):
+        """Count active or reserved habitats in scope outside the write lock."""
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT * FROM allocations WHERE scope=? AND state!='retired' ORDER BY member_id",
+                (scope,),
+            ).fetchall()
+            reserved = [
+                r["member_id"] for r in db.execute(
+                    "SELECT member_id FROM operations WHERE scope=? AND action='start' AND phase='reserved'",
+                    (scope,),
+                ) if r["member_id"] != excluding
+            ]
+            instances = {}
+            for r in rows:
+                if r["active_start"] is not None and r["member_id"] != excluding:
+                    instances[r["member_id"]] = db.execute(
+                        "SELECT * FROM instances WHERE start_id=?", (r["active_start"],)
+                    ).fetchone()
+        live = len(reserved)
+        for r in rows:
+            if r["member_id"] == excluding or r["active_start"] is None:
+                continue
+            inst = instances.get(r["member_id"])
+            if inst is None:
+                live += 1
+                continue
+            try:
+                observed = self._observe(self._object(r, inst))
+            except (OSError, ValueError):
+                live += 1
+                continue
+            if observed.state != "stopped":
+                live += 1
+        signature = [(r["member_id"], r["state"], r["active_start"]) for r in rows]
+        return live, signature
+
     def _start(self, context, member_id, operation_id, key):
         row, previous = self._rows(member_id)
         if refused := self._mutation_refusal(context, row):
@@ -1091,9 +1146,37 @@ class QemuManager:
             with gate or nullcontext(), snapshots.disk_lock(current.runtime_dir) as locked:
                 if not locked:
                     return Outcome("rejected", reason="concurrent_habitat_operation")
+                pressure = copy_space.storage_pressure(self.root)
+                live_signature = None
+                if pressure["storage_threshold_exceeded"] is True:
+                    live_count, live_signature = self._live_habitat_snapshot(context.scope, excluding=member_id)
+                    if live_count > 0:
+                        return Outcome("rejected", {**pressure, "emergency_cleanup_slot_occupied": True,
+                                                    "live_habitats": live_count},
+                                       reason="habitat_storage_threshold_exceeded")
                 with self._db(write=True, ports=True) as db:
                     if not self._unchanged(db, row) or self._reserved_start(db, member_id):
                         return Outcome("rejected", reason="concurrent_habitat_operation")
+                    if pressure["storage_threshold_exceeded"] is True:
+                        other_reserved = db.execute(
+                            "SELECT count(*) FROM operations WHERE scope=? AND action='start' "
+                            "AND phase='reserved' AND member_id!=?",
+                            (context.scope, member_id),
+                        ).fetchone()[0]
+                        if other_reserved > 0:
+                            return Outcome("rejected", {**pressure, "emergency_cleanup_slot_occupied": True,
+                                                        "live_habitats": other_reserved},
+                                           reason="habitat_storage_threshold_exceeded")
+                        current_signature = [
+                            (r["member_id"], r["state"], r["active_start"])
+                            for r in db.execute(
+                                "SELECT member_id,state,active_start FROM allocations "
+                                "WHERE scope=? AND state!='retired' ORDER BY member_id",
+                                (context.scope,),
+                            )
+                        ]
+                        if current_signature != live_signature:
+                            return Outcome("rejected", reason="concurrent_habitat_operation")
                     port_ledger.verify(db, self.root, row)
                     if not self._admitted(context, "start", member_id, operation_id):
                         return Outcome("rejected", reason="start_authority_revoked")
@@ -1304,6 +1387,82 @@ class QemuManager:
         except Exception:
             return Outcome("unknown", reason="stop_outcome_unconfirmed")
 
+    def _resume(self, context, member_id, operation_id, key):
+        """Resume an io-error paused habitat via QMP cont once host disk space is reclaimed."""
+        row, instance = self._rows(member_id)
+        if row is None or row["scope"] != context.scope or row["state"] != "starting" or instance is None:
+            return Outcome("rejected", reason="habitat_not_started")
+        if not callable(getattr(self.driver, "resume", None)):
+            return Outcome("rejected", reason="resume_unsupported")
+        try:
+            allocation = self._observe(self._object(row, instance))
+        except (OSError, ValueError):
+            return Outcome("rejected", reason="habitat_directory_unavailable")
+        if not allocation.io_error:
+            return Outcome("rejected", reason="habitat_not_io_error")
+        try:
+            copy_space.check_resume_space(self.root, self.disk_floor)
+        except copy_space.SpaceUnavailable as exc:
+            return Outcome("rejected", exc.details or None, reason=exc.reason)
+        with snapshots.disk_lock(allocation.runtime_dir) as locked:
+            if not locked:
+                return Outcome("rejected", reason="concurrent_habitat_operation")
+            try:
+                allocation = self._observe(self._object(row, instance))
+            except (OSError, ValueError):
+                return Outcome("rejected", reason="habitat_directory_unavailable")
+            if not allocation.io_error:
+                return Outcome("rejected", reason="habitat_not_io_error")
+            try:
+                copy_space.check_resume_space(self.root, self.disk_floor)
+            except copy_space.SpaceUnavailable as exc:
+                return Outcome("rejected", exc.details or None, reason=exc.reason)
+            with self._db(write=True) as db:
+                if not self._unchanged(db, row):
+                    return Outcome("rejected", reason="concurrent_habitat_operation")
+                if db.execute(
+                    "SELECT 1 FROM operations WHERE start_id=? AND action IN ('stop','resume') AND phase='intent'",
+                    (instance["start_id"],),
+                ).fetchone():
+                    return Outcome("rejected", reason="original_habitat_unresolved")
+                if not self._admitted(context, "resume", member_id, operation_id):
+                    return Outcome("rejected", reason="resume_authority_revoked")
+                self._reserve(db, context, "resume", member_id, operation_id, key, instance["start_id"])
+                if allocation.pid is not None:
+                    self._pin_process(db, allocation, vars(allocation))
+            self.checkpoint("resume_intent")
+            try:
+                def authorized():
+                    return self._admitted(context, "resume", member_id, operation_id)
+
+                resume_result = self.driver.resume(allocation, authorize=authorized)
+                self.checkpoint("resume_dispatched")
+                current = self._observe(allocation)
+                if current.state == "running":
+                    return self._settle(key, Outcome("known", {
+                        "action": "resume", "operation_state": "completed", "habitat": current.public(),
+                    }))
+                if current.io_error or (isinstance(resume_result, dict) and resume_result.get("io_error")):
+                    return self._settle(key, Outcome("known", {
+                        "action": "resume", "operation_state": "failed",
+                        "reason": "qemu_io_error", "habitat": current.public(),
+                    }))
+                return Outcome("unknown", reason="resume_outcome_unconfirmed")
+            except ValueError as exc:
+                if str(exc) == "habitat_not_io_error":
+                    current = self._observe(allocation)
+                    if current.state == "running":
+                        return self._settle(key, Outcome("known", {
+                            "action": "resume", "operation_state": "completed", "habitat": current.public(),
+                        }))
+                    return self._settle(key, Outcome("known", {
+                        "action": "resume", "operation_state": "failed",
+                        "reason": "habitat_not_io_error", "habitat": current.public(),
+                    }))
+                return Outcome("unknown", reason="resume_outcome_unconfirmed")
+            except Exception:
+                return Outcome("unknown", reason="resume_outcome_unconfirmed")
+
     @classmethod
     def _change_request(cls, original, result):
         """Validate an original runtime and request before projecting its receipt."""
@@ -1328,7 +1487,7 @@ class QemuManager:
 
     def reconcile_change(self, context, member_id, operation_id, action):
         """Return the verified original request with terminal evidence. Never dispatch."""
-        if (action not in {"stop", "configure", "snapshot", "restore"} or context.principal == member_id
+        if (action not in {"stop", "resume", "configure", "snapshot", "restore"} or context.principal == member_id
                 or not self._allowed(context, "lookup", {}, operation_id)):
             return Outcome("rejected", reason="not_authorized")
         key = self._key(context, operation_id)
@@ -1347,7 +1506,7 @@ class QemuManager:
             request = self._change_request(original, observed.result)
         except (KeyError, ValueError, TypeError, IndexError):
             return Outcome("unknown", reason="habitat_receipt_unconfirmed")
-        if action == "stop" and original["phase"] == "intent":
+        if action in {"stop", "resume"} and original["phase"] == "intent":
             with self._db(write=True) as db:
                 if db.execute("SELECT * FROM operations WHERE operation_key=?", (key,)).fetchone() != original:
                     return Outcome("unknown", reason="habitat_receipt_unconfirmed")
@@ -1365,8 +1524,8 @@ class QemuManager:
         if (operation["caller"] != context.principal or operation["scope"] != context.scope
                 or operation["operation_id"] != operation_id):
             return Outcome("unknown", reason="habitat_receipt_unconfirmed")
-        if operation["action"] in {"start", "stop"}:
-            if operation["action"] == "start":
+        if operation["action"] in {"start", "stop", "resume"}:
+            if operation["action"] in {"start", "resume"}:
                 if operation["request_hash"] != digest({"member_id": operation["member_id"]}):
                     return Outcome("unknown", reason="habitat_receipt_unconfirmed")
             else:
@@ -1401,7 +1560,7 @@ class QemuManager:
                     if (operation["action"] not in {"start", "stop"} or saved.get("dispatched") is not False
                             or saved["operation_state"] != "failed"):
                         raise ValueError("Invalid non-dispatch receipt")
-                elif operation["action"] in {"start", "stop"} and (
+                elif operation["action"] in {"start", "stop", "resume"} and (
                         subject.get("start_id") != operation["start_id"] or subject.get("scope") != context.scope
                         or subject.get("vm_uuid") != str(UUID(operation["start_id"]))):
                     raise ValueError("Result belongs to a different runtime")
@@ -1428,8 +1587,11 @@ class QemuManager:
         if operation["action"] == "allocate":
             return Outcome("known", {"habitat": replace(value, state="ready").public(), "operation_state": "completed"})
         value = self._observe(value)
-        finished = value.state == ("running" if operation["action"] == "start" else "stopped")
-        return Outcome("known", {"habitat": value.public(), "operation_state": "completed" if finished else "unknown"})
+        finished = value.state == ("running" if operation["action"] in {"start", "resume"} else "stopped")
+        payload = {"habitat": value.public(), "operation_state": "completed" if finished else "unknown"}
+        if operation["action"] == "resume":
+            payload["action"] = "resume"
+        return Outcome("known", payload)
 
     def purge_member(self, context, member_id):
         """Stop, release ports, retire allocation, and delete disks for a departed human's member."""

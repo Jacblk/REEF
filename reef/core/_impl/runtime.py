@@ -53,7 +53,7 @@ from .routes import (CODING_PROVIDERS, COPILOT, SUBSCRIPTION_PROVIDERS, api_key_
 
 
 _HABITAT_OFFLINE = {"configure", "snapshot", "restore", "migrate_ports", "migrate_deployment", "rollback_deployment"}
-_HABITAT_ADMISSIONS = _HABITAT_OFFLINE | {"allocate", "start"}
+_HABITAT_ADMISSIONS = _HABITAT_OFFLINE | {"allocate", "start", "resume"}
 _HABITAT_MUTATIONS = _HABITAT_ADMISSIONS | {"stop", "release_ports"}
 _BIRTH_BYTES = 1048576
 _CONNECTION_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -1385,9 +1385,36 @@ class Core:
             raise PermissionError("Registration inventory unavailable")
         enrollment = {key: observed.result[key] for key in (
             "max_members", "occupied_members", "preparing_members", "historical_members")}
-        return {**self.habitats.capacity(self.context, member_id), "enrollment": enrollment,
-                "storage": {"registry_allocated_bytes": observed.result["occupied_bytes"],
-                            "habitats_allocated_bytes": allocated_storage(self.habitats.root)}}
+        habitats = self.habitats.capacity(self.context, member_id)
+        habitat_storage = habitats.get("storage") or {}
+        storage = {
+            "registry_allocated_bytes": observed.result["occupied_bytes"],
+            "habitats_allocated_bytes": (habitat_storage["own_allocated_bytes"]
+                                         if "own_allocated_bytes" in habitat_storage
+                                         else allocated_storage(self.habitats.root)),
+        }
+        for key in ("filesystem_total_bytes", "filesystem_free_bytes", "filesystem_used_ratio",
+                    "storage_threshold_ratio", "storage_threshold_exceeded"):
+            if key in habitat_storage:
+                storage[key] = habitat_storage[key]
+        return {**habitats, "enrollment": enrollment, "storage": storage}
+
+    def habitat_telemetry(self, member_id):
+        """Read per-VM cgroup v2 telemetry directly from /sys/fs/cgroup without fabricating zeros."""
+        from .measurements import observe_guest_cgroup
+
+        self._current()
+        identifier(member_id)
+        try:
+            allocation = self.habitats.allocation(self.context, member_id, allow_unallocated=True)
+        except PermissionError:
+            raise
+        except (ValueError, KeyError, TypeError, OSError):
+            allocation = None
+        if allocation is None or (allocation.pid is None and allocation.start_id is None):
+            return observe_guest_cgroup(None, start_id=None)
+        live_pid = allocation.pid if (allocation.state == "running" or allocation.io_error) else None
+        return observe_guest_cgroup(live_pid, start_id=allocation.start_id)
 
     def habitat_suggestion(self, member_id):
         """Ask the decision model for a hardware proposal without changing a VM."""
@@ -3170,7 +3197,7 @@ class Core:
         def authorize(ctx, capability, action, arguments, operation_id):
             return (ctx == bound and self._member_available(member_id)
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
-                     or capability == "habitat" and action in {"read", "start", "stop", "snapshot", "restore", "lookup"}
+                     or capability == "habitat" and action in {"read", "start", "stop", "resume", "snapshot", "restore", "lookup"}
                      or capability == "workspace" and channel is not None and not self._decisions.blocks_admission(member_id)
                         and action in {"list", "read", "write", "run", "status", "lookup"}
                      or capability == "resources" and action in {"read", "events"}

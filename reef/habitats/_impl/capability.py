@@ -22,6 +22,7 @@ class HabitatsAdapter:
                 for action, description, effects in (
                     ("start", "Core launch of the original member KVM habitat.", ("qemu_process_start",)),
                     ("stop", "Core stop of the identity-verified original habitat, graceful first.", ("qemu_graceful_stop", "qmp_quit")),
+                    ("resume", "Core resume of an identity-verified habitat paused on storage io-error via QMP cont.", ("qmp_cont",)),
                     ("snapshot", "Stop this QEMU and replace its saved snapshot with the current boot disk.",
                      ("qmp_quit", "snapshot_replace")),
                     ("restore", "Stop this QEMU and overwrite only its boot disk with the saved snapshot.",
