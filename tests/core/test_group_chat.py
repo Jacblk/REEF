@@ -427,6 +427,7 @@ class GroupChatTests(unittest.TestCase):
         # Restart notices have their own operations. Let both finish and
         # verify that neither reopens the refused mention.
         reopened = self.reopen()
+        self.consume_startup_steps = True
         self.steps.extend((self.final("Rest"), self.final("Rest")))
         with CoreService(reopened) as service:
             for _ in range(2):

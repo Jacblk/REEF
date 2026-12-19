@@ -64,6 +64,8 @@ def validate_settings(profile):
             continue
         if type(value) not in (float, int) or not .1 <= value <= maximum:
             raise ValueError("Invalid core time budget")
+    from .member_birth import validate_member_birth_settings
+    validate_member_birth_settings(profile)
 
 
 def validate_routes(profile):

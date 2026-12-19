@@ -58,7 +58,8 @@ class CoreRuntimeTests(unittest.TestCase):
         Core.provision(self.root, image=image, disk_mb=32, max_members=2, principal=self.principal)
         self.driver = QemuIO()
         self.services, self.images, self.channels, self.executions = {}, [], [], []
-        self.model_requests, self.model_constructions, self.credential_binds = [], [], []
+        self.model_requests, self.startup_requests, self.model_constructions, self.credential_binds = [], [], [], []
+        self.consume_startup_steps = False
         self.oauth_constructions, self.oauth_busy = [], False
         self.steps = deque()
         self.route_override = {}
@@ -89,10 +90,22 @@ class CoreRuntimeTests(unittest.TestCase):
                 self.broker = broker
 
             def step(self, **request):
+                standalone = "This is your one-time wake notice" in str(request.get("input_items"))
+                if standalone and not owner.consume_startup_steps:
+                    # Work tests keep members that already exist at service open.
+                    # Answer that independent notice here so it cannot consume a
+                    # queued fixture reply or change the work-request count.
+                    if request["guard"]("model_request", {"model": request["model"]}) is not True:
+                        raise ModelStepError("model_permission_revoked")
+                    self.broker.acquire(request["credential_ref"], "oauth")
+                    owner.startup_requests.append(request)
+                    return owner.final("Rest")
                 owner.before_model(request)
                 if request["guard"]("model_request", {"model": request["model"]}) is not True:
                     raise ModelStepError("model_permission_revoked")
                 self.broker.acquire(request["credential_ref"], "oauth")
+                if standalone:
+                    owner.startup_requests.append(request)
                 owner.model_requests.append(request)
                 if not owner.steps:
                     raise AssertionError("Unexpected model iteration")
@@ -197,7 +210,7 @@ class CoreRuntimeTests(unittest.TestCase):
     def discover(self, session):
         discovered = session.execute("tools", {"version": 1, "action": "discover", "arguments": {}})
         self.assertEqual([item["name"] for item in discovered["result"]["capabilities"]],
-                         ["autonomy", "collaboration", "containment", "conversations", "habitat", "memories",
+                         ["autonomy", "birth", "collaboration", "containment", "conversations", "habitat", "memories",
                           "resources", "workspace"])
         connected = session.execute("tools", {"version": 1, "action": "connect",
                                                "arguments": {"capability": "workspace"}})
@@ -678,6 +691,12 @@ class CoreRuntimeTests(unittest.TestCase):
         catalog = self.core.workspace(member_id).execute("memories", {"version": 1, "action": "catalog", "arguments": {}})
         self.assertEqual(catalog["result"]["head"], 1)
         self.assertEqual(catalog["result"]["records"], [receipt["result"]["record"]])
+
+
+def dispatched_work(requests):
+    """Return model calls other than Core's one-time startup notice."""
+    return [request for request in requests
+            if "one-time wake notice" not in str(request.get("input_items"))]
 
 
 if __name__ == "__main__":

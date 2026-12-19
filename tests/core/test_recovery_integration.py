@@ -272,6 +272,7 @@ class IntegratedRecoveryTests(unittest.TestCase):
 
     def test_managed_startup_remains_single_after_recovery_and_rotation(self):
         member, episode = self.member(), uuid4().hex
+        self.consume_startup_steps = True
         self.steps.append(self.final("Acknowledged"))
         with CoreService(self.core, startup_group=episode) as service:
             service.poll_startup_wakes()

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from reef.core import CoreService
 from tests.core import test_private_chat as fixtures
+from tests.core.test_runtime import dispatched_work
 
 
 class ChatTranscriptStopTests(unittest.TestCase):
@@ -40,7 +41,6 @@ class ChatTranscriptStopTests(unittest.TestCase):
             self.assertEqual(self.completed(service, fresh)["result"]["outcome"]["operation_state"], "completed")
 
     def test_expired_inflight_chat_can_be_stopped_after_its_original_effect_settles(self):
-        member = self.member()
         entered, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
 
@@ -52,6 +52,9 @@ class ChatTranscriptStopTests(unittest.TestCase):
 
         self.steps.append(controlled)
         with CoreService(self.core) as service:
+            # Register after open so the one-time startup notice cannot count as
+            # a third model request beside the held chat and the later send.
+            member = self.member()
             conversation = service.request("conversation_open", member_id=member,
                 operation_id=uuid4().hex)["result"]["conversation_id"]
             try:
@@ -81,7 +84,9 @@ class ChatTranscriptStopTests(unittest.TestCase):
             self.assertEqual(following["result"]["wake"]["state"], "admitted", following)
             finished = self.completed(service, following["result"]["wake"]["operation_id"])
             self.assertEqual(finished["result"]["outcome"]["operation_state"], "completed", finished)
-        self.assertEqual(len(self.model_requests), 2)
+        work = dispatched_work(self.model_requests)
+        self.assertEqual(len(work), 2)
+        self.assertNotIn("one-time wake notice", str(work))
 
 
 if __name__ == "__main__":

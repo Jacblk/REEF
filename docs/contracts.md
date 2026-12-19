@@ -559,7 +559,11 @@ global default model. Derived member bindings may select an independent
 `(model, reasoning_effort)` referencing a single-hop host `credential_ref`
 (same owner, provider, auth method, protocol, endpoint, and `allow_env`)
 without duplicating credential stores; `Core.member_model_options` projects
-only non-secret model and tier choices. External agent runtimes connect through `ACPBackend`; the
+only non-secret model and tier choices. An active member may request another
+independent member through the `birth` capability. Core snapshots the caller's
+`(credential_ref, model, reasoning_effort)` at submission, re-verifies that
+snapshot before binding the newborn, and never copies secrets into the guest.
+External agent runtimes connect through `ACPBackend`; the
 legacy `CodexAppServerBackend` adapter has been retired. See
 [model connections and authentication](model-authentication.md).
 
@@ -720,7 +724,9 @@ Unavailable, malformed or late service responses abstain. Abstention does not
 approve a member stop and does not pass a termination Stage-B re-check; for
 human birth precheck and birth commit re-check, unavailable or abstaining
 responses fall back deterministically (`fallback_used: true`) without ever
-bypassing human approval or missing capacity checks.
+bypassing human approval or missing capacity checks. Member-initiated birth is
+strictly fail-closed: if the backend is unconfigured, unavailable, times out,
+returns an invalid response, or abstains, Core never auto-commits.
 
 The backend cannot create a member, terminate a member, delete member data, or
 authorize a copy. Human birth requests (`submit_birth_request` /
@@ -731,7 +737,14 @@ from uncommitted `initial_note` drafts and human-only `reviewer_note` bodies,
 and commit globally serially from one birth queue without requiring an
 external model or account configuration; queued birth reminders track 24-hour
 readiness while waiting without silent withdrawal while mailbox credentials
-remain unconfigured. A human terminates in two stages; the re-check before
+remain unconfigured. Member-initiated requests use the same queue lock. After
+hard guardrails pass, Core offers `approve_member_birth` to the decision
+backend and, only after that explicit selection, runs a four-step idempotent
+pipeline: register the identity under the root human, bind an independent
+model tier from the submission snapshot, allocate a Habitat with
+`nested_virtualization=False`, then start the VM and emit the initial wake.
+`requested_by_member_id` is audit provenance only and grants no parental
+authority. A human terminates in two stages; the re-check before
 Stage B can only block or defer. Member emergency stops run only when the backend
 selects approval. A stop from the profile principal, or from the closed
 automatic catalog, runs without the backend. Lifecycle operations for one

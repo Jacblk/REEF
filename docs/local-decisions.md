@@ -44,6 +44,7 @@ copying or forking a member.
 | Submit or precheck a birth (`submit_birth`, `queue_birth`, `precheck_birth`) | Named human submits; backend (or deterministic fallback) prechecks `queue` / `defer` | Records the `request_id`-bound request and places admitted items in the global birth queue without creating a member |
 | Reorder the birth queue (`reorder_birth_queue`) | Named human selects an item, or backend promotes a queued item | Reorders non-terminal queued items without creating a member |
 | Commit a birth (`commit_birth` / `approve_birth_request`) | Named human approves `request_id`, then commit re-check (backend or deterministic fallback) | Runs serial final birth commit (`member_id`, minimum starting state, birth application closed) only after human approval and passing re-check |
+| Member-initiated birth (`birth.submit` / `approve_member_birth`) | Member submits; Core hard guardrails, then backend must select `approve_member_birth` | Commits only after explicit backend approval. Unconfigured, unavailable, invalid, or abstaining backends reject without creating a member |
 | Withdraw or reject a birth (`withdraw_birth`, `reject_birth`) | Named human (or 7-day reminder timeout when mailbox is configured) | Moves uncommitted request to `withdrawn` / `rejected` and immediately wipes attached private notes |
 | Termination Stage A | Named human operator | Closes new wakes. The backend is not asked |
 | Termination Stage B | Human already decided; backend or explicit deterministic fallback re-checks | Writes the seal only after a current-state pass. Drift, exclusion, or failed deterministic checks block; an explicit model defer defers |
@@ -56,13 +57,20 @@ copying or forking a member.
 | [QEMU hardware](desktop-service.md#qemu-console) | Human edits directly, or a configured backend selects one offered proposal | Preview only for `habitat_suggest`. Explicit `habitat_apply_suggestion` lets Core apply a fresh selection to the same offline guest or its initial allocation |
 | [Interrupted activity at startup](autonomous-activity.md#interrupted-activities-at-startup) | Core continues an eligible original directly. The backend selects `resume` or `leave_pending` for remaining interrupted turns | Rechecks the exact turn and effects before issuing a resume control. No replay after a decline or abstention |
 
-Only a human actor can submit, withdraw, reject, or commit a birth or move a
-termination. A member cannot apply to end itself, or to end another member.
+A named human can submit, withdraw, reject, or commit a human birth, and can
+move a termination. A registered member may submit a member-initiated birth
+through `birth.submit`. That path still cannot invent `create_member`, copy a
+member, or end any member. Core offers `approve_member_birth` only after hard
+guardrails pass, and it never falls back to a deterministic auto-commit when
+the backend is absent, unavailable, invalid, or abstaining. A member cannot
+apply to end itself, or to end another member.
 `commit_birth` (and `Core.approve_birth_request`) is the re-checked human
 commit bound to an existing `queued` `request_id`: when the backend is absent,
 unavailable, invalid, or abstaining, Core runs deterministic rule-based
 precheck and commit re-check fallbacks (`fallback_used: true`) without ever
-creating a member without human approval. After a passing re-check, Core commits
+creating a member without human approval. Human approval cannot commit a
+member-initiated request; that path requires `approve_member_birth` and never
+uses the human-birth fallback. After a passing re-check, Core commits
 through the member registry without requiring an external model provider or OAuth
 credential; the backend is never that caller. Final birth commits execute
 globally serially under one birth queue lock. Core checks the member revision

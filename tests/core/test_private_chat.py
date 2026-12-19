@@ -195,6 +195,7 @@ class PrivateChatTests(unittest.TestCase):
         # The restarted service owes the original startup notice. Finish that
         # notice on its own operation and keep the refused chat wake refused.
         reopened = self.reopen()
+        self.consume_startup_steps = True
         self.steps.append(self.final("Rest"))
         with CoreService(reopened) as service:
             service.poll_startup_wakes()
@@ -310,8 +311,10 @@ class PrivateChatTests(unittest.TestCase):
         self.assertEqual(len(self.model_requests), 1)
 
     def test_expiry_removes_transcripts_and_preserves_original_operation(self):
-        member = self.member()
         with CoreService(self.core) as service:
+            # Register after open so the one-time startup notice cannot count as
+            # a second wake for the original private message.
+            member = self.member()
             conversation = service.request("conversation_open", member_id=member,
                 operation_id=uuid4().hex)["result"]["conversation_id"]
             self.steps.append(self.final("unselected-private-model-answer-729"))
@@ -329,10 +332,13 @@ class PrivateChatTests(unittest.TestCase):
             for path in (self.root / "harness" / "harness.sqlite", self.root / "brains" / "brains.sqlite"):
                 self.assertNotIn(b"unselected-private-message-528", path.read_bytes())
                 self.assertNotIn(b"unselected-private-model-answer-729", path.read_bytes())
-        self.assertEqual(len(self.model_requests), 1)
+        work = fixtures.dispatched_work(self.model_requests)
+        self.assertEqual(len(work), 1)
+        self.assertIn("unselected-private-message-528", str(work[0]["input_items"]))
 
     def test_agent_reply_is_scoped_and_does_not_claim_human_authorship(self):
         member, other = self.member(), self.member("Other")
+        self.consume_startup_steps = True
         self.steps.extend([self.final("Rest"), self.final("Rest")])
         with CoreService(self.core) as service:
             # Let both members decide to rest before opening a separate chat.
