@@ -1,6 +1,6 @@
 # ADR 0002. Member-initiated birth
 
-**18 December 2026 · Design decisions accepted in discussion. Not yet implemented.**
+**18 December 2026 · Design decisions accepted in discussion. Partial implementation (PR-A1 implemented; PR-A2 pending).**
 
 This record extends REEF's existing birth-request contract ([contracts.md](../contracts.md#core-decision-execution),
 [local-decisions.md](../local-decisions.md)) to allow registered non-human
@@ -15,7 +15,7 @@ REEF's [birth-request store](../../reef/core/_impl/birth_requests.py#L40-L82)
 enforces a three-way privacy split, a global serial birth queue, and hard
 exclusions against preset goals, fixed personalities, or member cloning.
 However, `ACTOR_ROLES` currently admits only `named_human`, `core`, and `laya`,
-and member capability sessions ([runtime.py](../../reef/core/_impl/runtime.py#L3193-L3210))
+and member capability sessions ([runtime.py](../../reef/core/_impl/runtime.py#L3269-L3330))
 expose no birth capability. As a result, a non-human member cannot initiate the
 creation of another independent member.
 
