@@ -2,10 +2,12 @@
 
 import argparse
 from email.parser import BytesParser
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tarfile
@@ -84,26 +86,38 @@ def check_desktop(source):
     same(fields((build / "_build.py").read_bytes()), stamp(source), "local Core revision")
 
 
-def check_guest(folder, *, disk_mb=20480):
+def check_guest(folder, *, disk_mb=20480, tar_sha256=None):
     """Read the sparse disk as a bounded stream. Never extract or boot it."""
     image = json.loads((folder / "manifest.json").read_bytes())
     same(image["version"], 1, "guest manifest version")
     same(image["disk_mb"], disk_mb, "guest size")
     archive = folder / "trixie-amd64.tar.gz"
     same(sha256(archive), image["archive_sha256"], "compressed guest")
+    if tar_sha256 is not None:
+        digest = hashlib.sha256()
+        with gzip.open(archive, "rb") as stream:
+            while data := stream.read(1048576):
+                if stream.tell() > 512 * 1048576:
+                    raise ValueError("Oversized pinned guest tar")
+                digest.update(data)
+        same(digest.hexdigest(), tar_sha256, "guest tar")
     with tarfile.open(archive, mode="r:gz") as bundle:
         member = bundle.next()
         if not member or not member.isfile() or member.name != "debian.raw" or member.size != disk_mb * 1048576:
             raise ValueError("Unexpected guest archive layout")
         with bundle.extractfile(member) as stream:
             start = stream.read(512)
-            same(start[-2:], b"\x55\xaa", "guest boot signature")
+            same(start[510:], b"\x55\xaa", "guest boot signature")
+            same(struct.unpack_from("<B3xB3xII", start, 446),
+                 (0x80, 0x83, 2048, member.size // 512 - 2048), "guest Linux partition")
+            same(start[462:510], bytes(48), "unused guest partitions")
             digest = hashlib.sha256(start)
             while data := stream.read(1048576):
                 digest.update(data)
             same(digest.hexdigest(), image["image_sha256"], "uncompressed guest")
         if bundle.next() is not None:
             raise ValueError("Unexpected guest archive member")
+    return image["image_sha256"]
 
 
 def check_python(folder, source, tools):
@@ -140,8 +154,8 @@ def check_deb(path):
         lib = root / "usr/lib/reef-core"
         same((lib / "REVISION").read_text().strip(), revision, "Core revision")
         same((lib / "RELEASE.json").read_bytes(), encoded(record), "release manifest")
-        same(sha256(lib / "guest/manifest.json"), BASE["manifest_sha256"], "guest manifest")
-        same(sha256(lib / "guest/trixie-amd64.tar.gz"), BASE["guest_archive_sha256"], "guest archive")
+        same(check_guest(lib / "guest", tar_sha256=record["packaged_tar_sha256"]),
+             record["packaged_image_sha256"], "packaged guest image")
         check_python(lib, identity(), TOOLS)
         for name in ("reef-core", "reef-core-init", "reef-core-serve", "reef-setup-access", "reef-maintenance"):
             if not os.access(root / "usr/bin" / name, os.X_OK):

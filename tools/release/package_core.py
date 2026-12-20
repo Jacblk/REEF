@@ -1,18 +1,21 @@
 """Assemble the multi-user Core Debian package from the reviewed release and a pinned guest."""
 
 import argparse
+import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.release.manifest import BASE, encoded, git, manifest
+from tools.release.manifest import BASE, GUEST_IMAGE_SHA256, encoded, git, manifest, sha256
 
 TOOLS = ("reef_account_service.py", "reef_desktop_bridge.py", "reef_maintenance.py", "setup_reef_access.py")
 CONTROL = """Package: reef-core
@@ -90,6 +93,35 @@ def write(path, data, mode=0o644):
     path.chmod(mode)
 
 
+def prepare_guest(original, target):
+    """Repair only the pinned release disk, preserving its GNU sparse map."""
+    metadata = json.loads(checked(original / "manifest.json", BASE["manifest_sha256"]).read_bytes())
+    source = checked(original / "trixie-amd64.tar.gz", BASE["guest_archive_sha256"])
+    with tarfile.open(source, "r:gz") as bundle:
+        disk = bundle.next()
+        if (not disk or disk.name != "debian.raw" or not disk.isfile()
+                or disk.size != metadata["disk_mb"] * 1048576
+                or (disk.sparse is not None and (not disk.sparse or disk.sparse[0][0] != 0 or disk.sparse[0][1] < 512))):
+            raise ValueError("Unexpected baseline guest layout")
+        # The first extent contains the entire MBR. Keep the tar headers,
+        # including extended sparse headers, and all other disk bytes intact.
+        offset = disk.offset_data + 462
+    target.mkdir()
+    archive = target / source.name
+    with (gzip.open(source, "rb") as src, archive.open("xb") as output,
+          gzip.GzipFile(filename="", mode="wb", fileobj=output, compresslevel=6, mtime=0) as dst):
+        dst.write(src.read(offset))
+        unused = 3 * 16
+        src.read(unused)
+        dst.write(bytes(unused))
+        shutil.copyfileobj(src, dst, 1048576)
+    with tarfile.open(archive, "r:gz") as bundle, bundle.extractfile(bundle.next()) as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != GUEST_IMAGE_SHA256:
+            raise ValueError("Unexpected repaired guest image")
+    metadata.update(image_sha256=GUEST_IMAGE_SHA256, archive_sha256=sha256(archive))
+    write(target / "manifest.json", json.dumps(metadata, sort_keys=True) + "\n")
+
+
 def build(previous, output, work):
     record = manifest()
     revision = record["application_commit"]
@@ -115,14 +147,10 @@ def build(previous, output, work):
     write(lib / "reef/_build.py", f'COMMIT = "{revision}"\nMODIFIED = False\n')
     write(lib / "RELEASE.json", encoded(record))
 
-    # Reuse the unchanged Debian template and its exact notices, never the old application.
+    # Reuse the pinned Debian filesystem and its notices, never the old application.
     subprocess.run(["dpkg-deb", "-x", checked(previous, BASE["sha256"]), work / "baseline"], check=True)
     original = work / "baseline/opt/Reef/resources"
-    checked(original / "guest/manifest.json", BASE["manifest_sha256"])
-    checked(original / "guest/trixie-amd64.tar.gz", BASE["guest_archive_sha256"])
-    (lib / "guest").mkdir()
-    for name in ("manifest.json", "trixie-amd64.tar.gz"):
-        shutil.copyfile(original / "guest" / name, lib / "guest" / name)
+    prepare_guest(original / "guest", lib / "guest")
     notices = (original / "THIRD_PARTY_NOTICES.md").read_bytes()
     # The first 4521 bytes were the project's own notice file at v0.2.1.
     if hashlib.sha256(notices[:4521]).hexdigest() != "d83aa003a25117c6bdd224868afb266f494ffd885924b71c3c0b6e8b432edb5f":

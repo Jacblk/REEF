@@ -49,7 +49,9 @@ def boot_sectors():
             or struct.unpack_from("<Q", mbr, 0x5c) != (1,)
             or struct.unpack_from("<QHH", core, 500) != (2, sectors - 1, 0x820)):
         raise ValueError("Unexpected GRUB BIOS image layout")
-    struct.pack_into("<B3sB3sII", mbr, 446, 0x80, b"\x20\x21\x00", 0x83, b"\xfe\xff\xff",
+    # Replace the entire partition table. GRUB's boot.img can contain nonzero
+    # bytes in the three unused 16-byte slots that look like other partitions.
+    struct.pack_into("<B3sB3sII48x", mbr, 446, 0x80, b"\x20\x21\x00", 0x83, b"\xfe\xff\xff",
                      START, DISK_MB * 2048 - START)
     return mbr + core
 
