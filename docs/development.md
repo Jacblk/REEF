@@ -45,7 +45,9 @@ VM, contact a model provider or use a remote host.
 
 Run the `verification` suite explicitly for changes to the task auditors or the
 [offline ecosystem auditor](validation.md#offline-ecosystem-audit). The default
-product suite and pull-request CI omit these tests.
+product suite and pull-request CI omit `tests/verification/`. They do run the
+[Stage 1B Core tests](validation.md#stage-1b-offline-fault-injection), which
+invoke the ecosystem auditor on their own offline archives.
 
 Focused discovery commands use the same root.
 

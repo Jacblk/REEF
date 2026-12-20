@@ -200,8 +200,43 @@ Containment requires exactly one affected member and at least one observed
 sibling. All observed siblings must be `running` with zero new kills.
 `stopped`, `unknown` or missing sibling evidence cannot establish isolation.
 The [synthetic tests](../tests/verification/ecosystem/test_verify_ecosystem_proof.py)
-cover [Stage 1A](adr/0005-ecosystem-readonly-auditor.md) only. Fault injection
-and native Linux acceptance remain separate.
+cover [Stage 1A](adr/0005-ecosystem-readonly-auditor.md). Run them separately
+with `python -B -m unittest discover -s tests/verification/ecosystem -t .`.
+
+## Stage 1B offline fault injection
+
+The [Core acceptance suite](../tests/core/test_stage1_fault_injection.py)
+runs in the default product suite and pull-request CI. To run it alone, use
+
+```sh
+python -B -m unittest -v tests.core.test_stage1_fault_injection
+```
+
+Each case exercises Core with temporary state and checks its own receipts.
+The [substitute driver](../tests/habitats/_offline_qmp.py) keeps the Linux
+driver's QMP stop, observation and resume logic. It supplies process identities
+and monitor responses in memory. No QEMU process, KVM device, live decision
+model or paid provider is required.
+
+| Injection | Evidence checked |
+| --- | --- |
+| Guest ignores ACPI | A member gets a known, failed stop and a running guest. A fresh forced stop and an authorized HostPressure escalation each reach QMP `quit`. The sibling keeps running. |
+| Sparse disk cannot grow | Boot and data drives have `werror=enospc`. A QMP `io-error` persists through a refusal at 95% use. After space returns, explicit resume sends one `cont` to the original VM. |
+| Per-VM OOM and PID reuse | Core reads temporary cgroup v2 files. The exited unit gains one kill. The sibling keeps its start ID, unchanged kill count and readable workspace. |
+| Broken kernel or incompatible serial handshake | A disk marker suppresses the guest reply or returns a v1 greeting. Core can restore the reviewed boot disk offline. A separate start restores v2 workspace access. |
+| Member requests a birth | Offline and abstaining Laya substitutes leave the registry unchanged. Approval produces four ordered stages and one wake at the local model substitute. After a lost launch reply, Core recovers the identity, binding, port block and original launch on reopen. |
+
+Each case seals a minimal [archive](#offline-ecosystem-audit) and runs
+`verify_ecosystem_proof.py` in an isolated interpreter in production mode.
+The CLI counts one contained OOM and leaves the single-VM pause unconfirmed.
+The restored disk digest matches the pre-fault birth disk digest at L2.
+An operation with a known failure still has receipt status `known`. The test
+checks the failure and QMP commands directly. The archive contains no raw
+guest contents, messages, credentials or model inputs.
+
+These observations apply to the offline fixtures only. The
+[target Linux KVM drills](linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm)
+remain **Not run**. Stage 2 remains deferred.
 
 ## First-version stable-operation bar (`B48`)
 

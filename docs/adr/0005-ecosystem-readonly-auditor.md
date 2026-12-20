@@ -1,6 +1,10 @@
 # ADR 0005. Independent read-only ecosystem auditor and Stage 1 verification
 
-**18 December 2026 · Stage 1A implemented (PR-D1). Stage 1B pending (PR-D2). Stage 2 deferred.**
+**18 December 2026 · Implemented (PR-D1 and PR-D2). Stage 2 deferred.**
+
+The [offline checks](../validation.md#stage-1b-offline-fault-injection) and
+[native procedures](../linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm)
+are in place. Native Linux KVM acceptance remains **Not run**.
 
 This record defines the independent verification architecture for the four
 empirical risks identified in [peer-projects-research.md](../peer-projects-research.md#mapping-the-four-operational-risks-to-reef-verification):
@@ -105,7 +109,6 @@ passes.
    [Read-only auditor](../../verification/ecosystem/verify_ecosystem_proof.py),
    [synthetic traces](../../tests/verification/ecosystem/test_verify_ecosystem_proof.py)
    and [archive format](../validation.md#offline-ecosystem-audit).
-2. **PR-D2 (`test/stage1-fault-injection-acceptance`) pending.** Stage 1 zero-spend
-   fault-injection acceptance suite, end-to-end auditor archive checks, and
-   updates to [linux-acceptance.md](../linux-acceptance.md) and
-   [validation.md](../validation.md).
+2. **PR-D2 (`test/stage1-fault-injection-acceptance`) implemented.**
+   [Zero-spend fault injection](../../tests/core/test_stage1_fault_injection.py)
+   with an end-to-end audit of each offline archive and a separate native checklist.
