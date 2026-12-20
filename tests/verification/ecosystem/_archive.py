@@ -10,6 +10,17 @@ ALICE, BOB = "a" * 32, "b" * 32
 CLAIM = {"kind": "claim", "claim_id": "1" * 32, "owner": ALICE}
 
 
+def write_archive(root, events, **metadata):
+    raw = events if isinstance(events, bytes) else json.dumps(events).encode()
+    manifest = {"format": "reef-ecosystem-proof-v1", "events_sha256": sha256(raw).hexdigest(),
+                **metadata}
+    for name, data in (("events.json", raw), ("manifest.json", json.dumps(manifest).encode())):
+        path = root / name
+        path.touch(mode=0o600)
+        path.write_bytes(data)
+    return root
+
+
 class ArchiveFixture(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory(prefix="reef-ecosystem-"))
@@ -17,11 +28,4 @@ class ArchiveFixture(unittest.TestCase):
         self.root.mkdir(mode=0o700)
 
     def archive(self, events, **metadata):
-        raw = events if isinstance(events, bytes) else json.dumps(events).encode()
-        manifest = {"format": "reef-ecosystem-proof-v1", "events_sha256": sha256(raw).hexdigest(),
-                    **metadata}
-        for name, data in (("events.json", raw), ("manifest.json", json.dumps(manifest).encode())):
-            path = self.root / name
-            path.touch(mode=0o600)
-            path.write_bytes(data)
-        return self.root
+        return write_archive(self.root, events, **metadata)

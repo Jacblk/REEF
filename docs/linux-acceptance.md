@@ -91,6 +91,7 @@ host-loss recovery. The collector reports `external_backup_required: false`.
 | Duplicate execution owner is refused | Not run |
 | Host reboot does not duplicate an original operation | Not run |
 | Member QEMU boot, root, networking and single disk snapshot | Not run |
+| [Stage 1B fault injection on Linux KVM](#stage-1b-fault-injection-on-linux-kvm) | Not run |
 | Laya under real Habitat contention | Not run |
 | OS, Core, Laya, and recovery headroom | Not run |
 | Worker preflight and staged host pressure | Not run |
@@ -542,6 +543,88 @@ and a pass/fail marker comparison. Leave private disk contents out of the report
 ### Result
 
 Member QEMU: Not run
+
+## Stage 1B fault injection on Linux KVM
+
+The [offline suite](validation.md#stage-1b-offline-fault-injection) uses
+substitute devices. Complete the following record only from observations on
+the target Linux VM. The host evidence collector cannot score these checks.
+
+### Preconditions
+
+Obtain explicit authorization for disposable guests, disk loss and resource
+limits. Use an isolated test profile, a known-good saved boot disk, a sibling
+guest and an independent operator console. Protect Core's control storage
+and the host's emergency reserve. Stop the drill if either is at risk.
+Use synthetic accounts and model transports with provider dispatch disabled,
+including startup wakes. Keep the entire drill at zero paid API spend.
+
+Use member commands through `Core.workspace(member_id)` in a foreground
+profile. Use a separate service-owned profile for HostPressure and
+[managed guest units](habitat-operations.md#managed-guest-lifetime).
+Never open a second execution owner. Save the request and a fresh 32-hex
+operation ID before each mutation. After a lost reply, look up the original.
+
+### Steps and expected results
+
+1. **Stop and emergency containment.** Have a disposable guest ignore ACPI
+   shutdown. Record QMP command names and the original start ID. A default
+   `habitat.stop` sends `system_powerdown` and returns a known failure with
+   `graceful_stop_timed_out`. Confirm the guest remains running. A fresh
+   request with `force: true` may reach `quit` after the timeout. Repeat
+   the [staged pressure drill](#worker-preflight-and-staged-host-pressure)
+   with only the unresponsive guest authorized. Verify a freeze on the
+   first low sample and automatic fallback to `quit` on the second. Check
+   sibling continuity and release only after fresh safe measurements.
+2. **Disk exhaustion.** Check `werror=enospc` on the boot and data drives.
+   Use a bounded disposable backing volume with space reserved for control
+   writes. Trigger host `ENOSPC` on a new sparse block while writing a
+   disposable guest marker. Capture QMP `query-status` reporting `io-error`
+   and Core's `io_error: true`. Verify resume is refused at 95% use or
+   above. Reclaim space below that threshold and above the disk floor.
+   Request `habitat.resume`, verify one QMP `cont` on the same start ID,
+   then sync and read back the marker. Never fill the host root filesystem.
+3. **Per-VM OOM.** Record both start IDs, service `habitat` views and
+   `memory.events` counters for each `reef-guest-<start_id>.service`.
+   Monitor both units through exit. Limit memory only on the disposable
+   target unit until its QEMU process is OOM-killed. Confirm a positive
+   `oom_kill` delta for that unit and zero for its running sibling. Check
+   that the sibling retains its original start ID and readable marker.
+   Missing observations cannot prove containment. Remove the test limit.
+4. **Boot and serial recovery.** In separate runs boot a broken custom
+   kernel and disable the serial v2 dispatcher on the working disk. Confirm
+   that workspace access fails and Core's Habitat actions remain available.
+   Stop the guest, [review the exact disk loss](core-habitats.md#reviewing-the-exact-disk-loss)
+   and use the confirmation with `accept_disk_loss: true` for `habitat.restore`.
+   Verify the stopped disk matches the saved digest and no boot occurred.
+   Explicitly start it, bind a fresh session and verify v2 workspace access.
+5. **Member-initiated birth.** Use a registered requester with sufficient
+   headroom. Exercise [member review](adr/0002-member-initiated-birth.md)
+   with Laya offline, abstaining and explicitly selecting
+   `approve_member_birth` on separate requests. Record the decision source.
+   A scripted decision tests the integration only. Local inference still
+   needs separate authorization. The first two requests must leave the
+   registry unchanged. For the approval, interrupt the launch reply, reopen
+   Core and reconcile the original request. Verify one identity under the
+   root human, an independent brain binding, one non-nested Habitat with a
+   distinct 128-port block, one launch and one initial wake offer. Replay
+   the identical submission and verify those identities and counts hold.
+
+### Evidence and results
+
+Record the revision, operator, UTC times, original IDs, state transitions,
+counter deltas and marker or digest comparisons. Keep evidence outside the
+checkout in a private directory (`0700`, files `0600`). Exclude credentials,
+private messages, memory and disk contents. Remove test loads and verify
+host headroom and sibling health after each case.
+
+| Native check | Result |
+| --- | --- |
+| Member stop and HostPressure fallback | Not run |
+| ENOSPC pause and explicit resume | Not run |
+| Cgroup v2 OOM attribution and sibling isolation | Not run |
+| Offline kernel and serial recovery | Not run |
+| Member birth refusal and idempotent recovery | Not run |
 
 ## Laya under real contention
 
