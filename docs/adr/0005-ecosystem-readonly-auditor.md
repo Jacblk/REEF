@@ -1,6 +1,6 @@
 # ADR 0005. Independent read-only ecosystem auditor and Stage 1 verification
 
-**18 December 2026 · Design decisions accepted in discussion. Not yet implemented.**
+**18 December 2026 · Stage 1A implemented (PR-D1). Stage 1B pending (PR-D2). Stage 2 deferred.**
 
 This record defines the independent verification architecture for the four
 empirical risks identified in [peer-projects-research.md](../peer-projects-research.md#mapping-the-four-operational-risks-to-reef-verification):
@@ -99,11 +99,13 @@ Any future Stage 2 live multi-member trial using paid model providers remains
 deferred and requires separate, explicit operator authorization after Stage 1
 passes.
 
-## Planned implementation slices
+## Implementation slices
 
-1. **PR-D1 (`feat/ecosystem-readonly-auditor`):** `verification/ecosystem/`
-   auditor and synthetic-trace tests under `tests/verification/ecosystem/`.
-2. **PR-D2 (`test/stage1-fault-injection-acceptance`):** Stage 1 zero-spend
+1. **PR-D1 (`feat/ecosystem-readonly-auditor`) implemented.**
+   [Read-only auditor](../../verification/ecosystem/verify_ecosystem_proof.py),
+   [synthetic traces](../../tests/verification/ecosystem/test_verify_ecosystem_proof.py)
+   and [archive format](../validation.md#offline-ecosystem-audit).
+2. **PR-D2 (`test/stage1-fault-injection-acceptance`) pending.** Stage 1 zero-spend
    fault-injection acceptance suite, end-to-end auditor archive checks, and
    updates to [linux-acceptance.md](../linux-acceptance.md) and
    [validation.md](../validation.md).

@@ -82,7 +82,7 @@ provider-private state. Pending turns and controls prevent normal rebind.
 This path does not enable ordinary member rollout or fetch
 real external sources. See [member memory](member-memory.md).
 - Experiments compose public `reef` interfaces with their own legacy adapters and image helpers.
-- Independent task proof auditors depend only on the standard library and other auditors. They do not import the runtime's business-state implementations to decide whether its evidence passes.
+- Independent task and ecosystem auditors depend only on the standard library and other auditors. They do not import runtime implementations to decide whether evidence passes.
 - Tests may inspect the implementation of the module they test. Integration fixtures may compose public modules and experimental code.
 
 The repository checker enforces static import direction, private-module access
@@ -99,10 +99,12 @@ private-window, Habitat-cycle and D05 experiments still used by those profiles.
 
 `experiments/support/g2b/` and `g2c/` hold active copies of required image and
 Habitat helpers. They no longer resolve files inside the design archive.
-`verification/task_lifecycle/` contains separate proof auditors; their results
-must be derived from raw, sealed evidence rather than a controller's asserted verdict.
+`verification/task_lifecycle/` derives task verdicts from raw, sealed evidence.
+`verification/ecosystem/` reads [offline ecosystem archives](validation.md#offline-ecosystem-audit)
+containing only structured, non-private evidence. Its diagnostics never feed
+Core scheduling, resource allocation, enrollment quotas, budgets or member survival.
 
-New evidence packages capture the current `reef`, `experiments` and relevant
+New task proof packages capture the current `reef`, `experiments` and relevant
 verification sources. Existing frozen source inventories and historical digests
 continue to identify their original layout. The provenance register links that
 layout to this one without rewriting old proof packages.

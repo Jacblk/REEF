@@ -36,13 +36,18 @@ root, Windows or other unavailable tools can skip. The runner also accepts
 ```sh
 python -B tools/run_tests.py --suite core
 python -B tools/run_tests.py --suite repository
+python -B tools/run_tests.py --suite verification
 ```
 
 The `core` test group includes capabilities, members, memories, brains, habitats and core
 orchestration. It is an offline runtime test group, not permission to boot a real
 VM, contact a model provider or use a remote host.
 
-Focused discovery commands use the same root:
+Run the `verification` suite explicitly for changes to the task auditors or the
+[offline ecosystem auditor](validation.md#offline-ecosystem-audit). The default
+product suite and pull-request CI omit these tests.
+
+Focused discovery commands use the same root.
 
 ```sh
 python -B -m unittest discover -s tests/capabilities -t .
@@ -53,6 +58,7 @@ python -B -m unittest discover -s tests/habitats -t .
 python -B -m unittest discover -s tests/core -t .
 python -B -m unittest discover -s tests/experiments/task_lifecycle -t .
 python -B -m unittest discover -s tests/verification/task_lifecycle -t .
+python -B -m unittest discover -s tests/verification/ecosystem -t .
 python -B -m unittest discover -s tests/tools -t .
 ```
 
