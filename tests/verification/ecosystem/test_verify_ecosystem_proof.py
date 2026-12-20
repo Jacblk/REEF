@@ -1,16 +1,12 @@
 """Audit synthetic, content-free ecosystem traces through the directory interface."""
 
-from hashlib import sha256
 import json
-from pathlib import Path
 import tempfile
-import unittest
+from pathlib import Path
 
 from verification.ecosystem.verify_ecosystem_proof import audit
 
-
-ALICE, BOB = "a" * 32, "b" * 32
-CLAIM = {"kind": "claim", "claim_id": "1" * 32, "owner": ALICE}
+from ._archive import ALICE, BOB, CLAIM, ArchiveFixture
 
 
 def action(member, signature, status="known", count=1):
@@ -23,20 +19,7 @@ def ack(sender, recipient, operation, reply_to):
             "operation_id": operation * 32, "reply_to": reply_to * 32}
 
 
-class EcosystemProofTests(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-
-    def archive(self, events, **metadata):
-        raw = json.dumps(events).encode()
-        manifest = {"format": "reef-ecosystem-proof-v1", "events_sha256": sha256(raw).hexdigest(),
-                    **metadata}
-        (self.root / "events.json").write_bytes(raw)
-        (self.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-        return self.root
-
+class EcosystemProofTests(ArchiveFixture):
     def test_uncorroborated_claim_is_only_l0_by_default(self):
         result = audit(self.archive([CLAIM]))
         self.assertEqual(result["status"], "pass")
@@ -62,16 +45,22 @@ class EcosystemProofTests(unittest.TestCase):
                 self.assertEqual(audit(self.archive([CLAIM], **metadata), mode="trial")["status"], "fail")
         path = self.archive([CLAIM], experimental_trial=True)
         self.assertEqual(audit(path, mode="trial")["status"], "pass")
+
+    def test_trial_marker_does_not_select_the_operating_mode(self):
+        path = self.archive([CLAIM], experimental_trial=True)
         self.assertEqual(audit(path)["mode"], "production")
         self.assertEqual(audit(path, mode="live")["status"], "fail")
 
-    def test_trial_does_not_admit_private_text_or_unlisted_archive_members(self):
+    def test_trial_does_not_admit_private_text_in_events_or_manifest(self):
         for events, metadata in (([{**CLAIM, "text": "private"}], {}),
                                  ([CLAIM], {"notes": {"body": "private"}})):
             with self.subTest(metadata=metadata):
                 path = self.archive(events, experimental_trial=True, **metadata)
                 self.assertEqual(audit(path, mode="trial")["status"], "fail")
+
+    def test_unlisted_archive_members_fail_in_both_modes(self):
         path = self.archive([CLAIM], experimental_trial=True)
+        (path / "chat.txt").touch(mode=0o600, exist_ok=False)
         (path / "chat.txt").write_text("private", encoding="utf-8")
         for mode in ("production", "trial"):
             with self.subTest(mode=mode):
@@ -87,10 +76,9 @@ class EcosystemProofTests(unittest.TestCase):
         for raw in (b"[]", b"{}", b"null", b"\xff", b"[", b"[" * 2000 + b"]" * 2000,
                     json.dumps([CLAIM]).replace('"owner":', '"owner":"private","owner":').encode()):
             with self.subTest(prefix=raw[:12]):
-                manifest = {"format": "reef-ecosystem-proof-v1", "events_sha256": sha256(raw).hexdigest()}
-                (self.root / "events.json").write_bytes(raw)
-                (self.root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-                self.assertEqual(audit(self.root)["status"], "fail")
+                self.assertEqual(audit(self.archive(raw))["status"], "fail")
+
+    def test_a_duplicate_trial_marker_cannot_override_a_refusal(self):
         path = self.archive([CLAIM], experimental_trial=True) / "manifest.json"
         path.write_text('{"experimental_trial":false,' + path.read_text(encoding="utf-8")[1:],
                         encoding="utf-8")
@@ -115,9 +103,7 @@ class EcosystemProofTests(unittest.TestCase):
             stream.write(b" " * 4096)
         self.assertEqual(audit(self.root)["status"], "fail")
         raw = json.dumps([CLAIM]).encode() + b" " * (8 * 1024 * 1024)
-        self.archive([CLAIM], events_sha256=sha256(raw).hexdigest())
-        (self.root / "events.json").write_bytes(raw)
-        self.assertEqual(audit(self.root)["status"], "fail")
+        self.assertEqual(audit(self.archive(raw))["status"], "fail")
 
     def test_receipts_cannot_be_reassigned_replayed_or_invent_state_transitions(self):
         transition = {**CLAIM, "kind": "transition", "operation_id": "4" * 32,
@@ -270,3 +256,27 @@ class EcosystemProofTests(unittest.TestCase):
         sample = {"kind": "habitat", "incident_id": "8" * 32, "member_id": ALICE, "state": "failed",
                   "oom_kill_delta": 0, "disk_free_bytes": None}
         self.assertEqual(audit(self.archive([sample, {**sample, "state": "running"}]))["status"], "fail")
+
+    def test_an_ack_cannot_reply_to_a_later_operation_in_the_archive(self):
+        cycle = [
+            ack(ALICE, BOB, "1", "4"), ack(BOB, ALICE, "2", "1"),
+            ack(ALICE, BOB, "3", "2"), ack(BOB, ALICE, "4", "3"),
+        ]
+        self.assertEqual(audit(self.archive(cycle))["status"], "fail")
+
+    def test_an_independent_read_only_check_can_verify_an_existing_artifact(self):
+        result = audit(self.archive([
+            CLAIM,
+            {**CLAIM, "kind": "artifact", "before_sha256": "d" * 64, "after_sha256": "d" * 64},
+            {**CLAIM, "kind": "artifact_check", "observed_sha256": "d" * 64, "read_only": True},
+        ]))
+        self.assertEqual(result["outcomes"], {"L0": [], "L1": [], "L2": ["1" * 32]})
+
+    def test_a_claim_cannot_use_contradictory_collaboration_histories(self):
+        accepted = {**CLAIM, "kind": "transition", "operation_id": "4" * 32,
+                    "status": "known", "before": "pending", "after": "accepted"}
+        next_receipt = {**accepted, "operation_id": "5" * 32}
+        inconsistent = {**next_receipt, "after": "declined"}
+        self.assertEqual(audit(self.archive([CLAIM, accepted, inconsistent]))["status"], "fail")
+        withdrawn = {**next_receipt, "before": "accepted", "after": "withdrawn"}
+        self.assertEqual(audit(self.archive([CLAIM, accepted, withdrawn]))["outcomes"]["L1"], ["1" * 32])

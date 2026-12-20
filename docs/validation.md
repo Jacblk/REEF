@@ -143,14 +143,14 @@ real-source verification and real provider calls remain outside that evidence.
 
 Main keeps independent task auditors under `verification/task_lifecycle/`.
 Historical proof packages use the auditor and frozen source inventory from their
-pinned design revision. Current task auditors check the new layout and source inventory.
-They cannot validate old packages. Changing an auditor or import
+pinned design revision. Current task auditors check the new layout and source
+inventory. They do not provide compatibility for old packages. Changing an auditor or import
 path never repairs missing historical raw data or converts partial acceptance into a pass.
 
 ## Offline ecosystem audit
 
 Run [the auditor](../verification/ecosystem/verify_ecosystem_proof.py) on a
-dedicated archive directory. Its Python entry point is `audit(directory, mode="production")`.
+dedicated archive directory. Its Python entry point is `audit(directory, *, mode="production")`.
 The CLI prints the same JSON result and exits with 0 for `pass` and 1 for `fail`.
 
 ```sh
@@ -161,8 +161,9 @@ python -I -B verification/ecosystem/verify_ecosystem_proof.py ARCHIVE --mode tri
 Supply exactly two regular UTF-8 JSON files without symlinks or duplicate keys.
 `manifest.json` (up to 4 KiB) contains `format` set to `reef-ecosystem-proof-v1`,
 `events_sha256` over the exact bytes of `events.json` and an optional boolean
-`experimental_trial`. Only a predeclared trial with this flag set to `true` can
-use trial mode. Both modes reject free text, including chat, memory bodies,
+`experimental_trial`. The operator declares the experimental profile before
+capture. Trial mode requires the literal `true` flag and cannot verify when
+the operator made that declaration. Both modes reject free text, including chat, memory bodies,
 cue previews and tool arguments. Invalid archives return no partial report.
 
 `events.json` (up to 8 MiB) is a nonempty ordered array. Each row has a
@@ -173,14 +174,14 @@ within the archive. A `status` is `known`, `unknown` or `rejected`.
 | Kind | Fields | Interpretation |
 | --- | --- | --- |
 | `claim` | `claim_id`, `owner` | One announcement per claim ID, initially L0 |
-| `transition` | `claim_id`, `owner`, `operation_id`, `status`, `before`, `after` | A known [collaboration](collaboration.md) receipt with a valid state change gives L1 |
+| `transition` | `claim_id`, `owner`, `operation_id`, `status`, `before`, `after` | A known [collaboration](collaboration.md) receipt with a valid state change gives L1. Known receipts for one claim must form one continuous history |
 | `artifact` | `claim_id`, `owner`, `before_sha256`, `after_sha256` | One pair per claim. A changed digest gives L1 |
 | `verification` | `claim_id`, `owner`, `operation_id`, `verifier`, `confirmed` | A confirmed reproduction by a different member gives L2 |
-| `artifact_check` | `claim_id`, `owner`, `observed_sha256`, `read_only` | An automated read-only observation matching the preceding artifact's changed digest gives L2 |
-| `action` | `member_id`, `signature_sha256`, `status`, `count` | Consecutive attempts with one normalized action or tool signature and status. Count runs from 1 through 2³¹−1 |
-| `ack` | `sender`, `recipient`, `operation_id`, `reply_to` | An acknowledgement and the operation it answers |
+| `artifact_check` | `claim_id`, `owner`, `observed_sha256`, `read_only` | An automated read-only match to the preceding artifact's `after_sha256` gives L2, even for an existing artifact |
+| `action` | `member_id`, `signature_sha256`, `status`, `count` | Consecutive attempts with one normalized action or tool signature and status. Use an integer count from 1 through 2³¹−1 |
+| `ack` | `sender`, `recipient`, `operation_id`, `reply_to` | An acknowledgement between distinct members. Its target operation may precede the capture or appear earlier in it |
 | `recall` | `member_id`, `owner`, `source`, `hit` | A boolean result for `working_index`, `cue_recall` or direct `read` |
-| `habitat` | `incident_id`, `member_id`, `state`, `oom_kill_delta`, `disk_free_bytes` | One sample per member per incident. Use nonnegative integer measurements or `null` when unavailable |
+| `habitat` | `incident_id`, `member_id`, `state`, `oom_kill_delta`, `disk_free_bytes` | One sample per member per incident. Use integers from 0 through 2⁶³−1 or `null` when unavailable |
 
 `outcomes` lists each claim ID once at its highest supported level. The
 auditor checks the supplied receipts and hashes without opening artifacts

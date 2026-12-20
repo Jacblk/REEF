@@ -1,12 +1,12 @@
 """Audit an offline ecosystem archive using only non-private structured evidence."""
 
 import argparse
+import json
+import re
 from collections import defaultdict
 from hashlib import sha256
 from itertools import groupby
-import json
 from pathlib import Path
-import re
 
 
 class InvalidProof(ValueError):
@@ -88,6 +88,21 @@ def _validate(event):
                  "Invalid acknowledgement route")
 
 
+def _validate_events(events):
+    operations = set()
+    reply_targets = set()
+    for event in events:
+        _validate(event)
+        if "operation_id" in event:
+            operation = event["operation_id"]
+            _require(operation not in operations, "Duplicate operation")
+            _require(operation not in reply_targets, "Acknowledgement precedes its target")
+            operations.add(operation)
+        if event["kind"] == "ack":
+            # The original message may be outside this capture, but never later in it.
+            reply_targets.add(event["reply_to"])
+
+
 def _unique(pairs):
     fields = dict(pairs)
     _require(len(fields) == len(pairs), "Duplicate JSON field")
@@ -125,26 +140,31 @@ def _outcomes(events):
     durable = set()
     verified = set()
     artifacts = {}
+    states: dict[str, str] = {}
     for event in events:
-        if "claim_id" in event:
-            _require(claims.get(event["claim_id"]) == event["owner"], "Evidence does not match a claim")
-        if event["kind"] == "transition" and event["before"] != event["after"]:
-            _require(event["after"] in _TRANSITIONS.get(event["before"], ()), "Invalid collaboration transition")
+        if "claim_id" not in event or event["kind"] == "claim":
+            continue
+        claim = event["claim_id"]
+        _require(claims.get(claim) == event["owner"], "Evidence does not match a claim")
+        if event["kind"] == "transition":
+            before, after = event["before"], event["after"]
+            _require(before == after or after in _TRANSITIONS.get(before, ()), "Invalid collaboration transition")
             if event["status"] == "known":
-                durable.add(event["claim_id"])
-        if event["kind"] == "verification" and event["confirmed"] and event["verifier"] != event["owner"]:
-            verified.add(event["claim_id"])
-        if event["kind"] == "artifact":
-            claim = event["claim_id"]
+                _require(states.get(claim, before) == before, "Conflicting collaboration receipts")
+                states[claim] = after
+                if before != after:
+                    durable.add(claim)
+        elif event["kind"] == "verification":
+            if event["confirmed"] and event["verifier"] != event["owner"]:
+                verified.add(claim)
+        elif event["kind"] == "artifact":
             _require(claim not in artifacts, "Ambiguous artifact evidence")
-            artifacts[claim] = event
+            artifacts[claim] = event["after_sha256"]
             if event["before_sha256"] != event["after_sha256"]:
                 durable.add(claim)
-        if event["kind"] == "artifact_check":
-            claim = event["claim_id"]
+        elif event["kind"] == "artifact_check":
             _require(claim in artifacts, "Missing sealed artifact")
-            artifact = artifacts[claim]
-            if event["read_only"] and artifact["before_sha256"] != artifact["after_sha256"] == event["observed_sha256"]:
+            if event["read_only"] and event["observed_sha256"] == artifacts[claim]:
                 verified.add(claim)
     levels: dict[str, list[str]] = {"L0": [], "L1": [], "L2": []}
     for claim in claims:
@@ -243,12 +263,7 @@ def audit(directory, *, mode="production"):
     """Classify the claims in one archive without updating it."""
     try:
         events = _load(Path(directory), mode)
-        operations = set()
-        for event in events:
-            _validate(event)
-            if "operation_id" in event:
-                _require(event["operation_id"] not in operations, "Duplicate operation")
-                operations.add(event["operation_id"])
+        _validate_events(events)
         outcomes = _outcomes(events)
         metrics = _action_metrics(events) | _ack_metrics(events) | _recall_metrics(events) | _fault_metrics(events)
     except InvalidProof as error:
@@ -262,8 +277,9 @@ def audit(directory, *, mode="production"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", help="offline archive directory")
-    parser.add_argument("--mode", choices=("production", "trial"), default="production")
+    parser.add_argument("directory", help="directory containing manifest.json and events.json")
+    parser.add_argument("--mode", choices=("production", "trial"), default="production",
+                        help="defaults to production. Trial requires experimental_trial=true")
     args = parser.parse_args()
     result = audit(args.directory, mode=args.mode)
     print(json.dumps(result, indent=2, sort_keys=True))
