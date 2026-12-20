@@ -224,12 +224,12 @@ model or paid provider is required.
 | Sparse disk cannot grow | Boot and data drives have `werror=enospc`. A QMP `io-error` persists through a refusal at 95% use. After space returns, explicit resume sends one `cont` to the original VM. |
 | Per-VM OOM and PID reuse | Core reads temporary cgroup v2 files. The exited unit gains one kill. The sibling keeps its start ID, unchanged kill count and readable workspace. |
 | Broken kernel or incompatible serial handshake | A disk marker suppresses the guest reply or returns a v1 greeting. Core can restore the reviewed boot disk offline. A separate start restores v2 workspace access. |
-| Member requests a birth | Offline and abstaining Laya substitutes leave the registry unchanged. After approval, losing the launch reply and reopening Core preserves the identity, brain binding, port block and original launch, then offers one wake. |
+| Member requests a birth | Offline and abstaining Laya substitutes leave the registry unchanged. Approval produces four ordered stages and one wake at the local model substitute. After a lost launch reply, Core recovers the identity, binding, port block and original launch on reopen. |
 
 Each case seals a minimal [archive](#offline-ecosystem-audit) and runs
 `verify_ecosystem_proof.py` in an isolated interpreter in production mode.
 The CLI counts one contained OOM and leaves the single-VM pause unconfirmed.
-The restored disk digest matches the independently read saved copy at L2.
+The restored disk digest matches the pre-fault birth disk digest at L2.
 An operation with a known failure still has receipt status `known`. The test
 checks the failure and QMP commands directly. The archive contains no raw
 guest contents, messages, credentials or model inputs.

@@ -9,32 +9,38 @@ from reef.habitats._impl.qemu import LinuxQemuDriver
 class OfflineQmpDriver(LinuxQemuDriver):
     def __init__(self, processes):
         super().__init__(timeout_seconds=0.1, graceful_stop_seconds=0.001)
-        self.processes = processes
+        self._processes = processes
         self.launches = processes.launches
+        self.launch_commands = {}
         self.controls = []
         self.drop_launch_reply = False
-        self.unconfirmed = None
+        self._unconfirmed = None
 
     def check_launch(self, allocation):
         """The fixture needs neither KVM nor host ports."""
 
     def launch(self, allocation, *, authorize):
-        identity = self.processes.launch(allocation, authorize=authorize)
+        argv = self.command(allocation)
+        identity = self._processes.launch(allocation, authorize=authorize)
+        self.launch_commands[allocation.start_id] = argv
         if self.drop_launch_reply:
-            self.unconfirmed = allocation.start_id
+            self._unconfirmed = allocation.start_id
             raise TimeoutError("Lost launch reply")
         return identity
 
+    def inject_state(self, vm, state):
+        self._processes.runtimes[vm.start_id]["state"] = state
+
     def observe(self, allocation):
-        if self.drop_launch_reply and allocation.start_id == self.unconfirmed:
+        if self.drop_launch_reply and allocation.start_id == self._unconfirmed:
             return {"state": "unknown"}
-        if self.processes.observe(allocation)["state"] == "stopped":
+        if self._processes.observe(allocation)["state"] == "stopped":
             return {"state": "stopped"}
         return super().observe(allocation)
 
     @contextmanager
     def _qmp(self, allocation):
-        runtime = self.processes.runtimes[allocation.start_id]
+        runtime = self._processes.runtimes[allocation.start_id]
         identity = {key: runtime[key] for key in ("pid", "process_start", "host_boot")}
 
         def command(name):
