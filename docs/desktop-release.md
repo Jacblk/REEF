@@ -94,9 +94,11 @@ compressed Debian 13 guest template. Setup runs only after you choose
 **Create local Reef**. No guest boots and no model or backup is connected
 during installation.
 
-Download a combined desktop installer from the [Linux desktop 0.2.1 release](https://github.com/Jacblk/REEF/releases/tag/v0.2.1).
-These builds are unsigned. Compare its SHA-256 with a trusted record or
-the matching entry in `SHA256SUMS`. A checksum alone cannot establish
+The [Linux desktop 0.2.1 release](https://github.com/Jacblk/REEF/releases/tag/v0.2.1)
+predates the MBR fix. For new guest profiles, use a combined installer
+[built from the corrected source](#build-from-the-repository-root).
+These builds are unsigned. Compare the installer's SHA-256 with a trusted
+record or the matching entry in `SHA256SUMS`. A checksum alone cannot establish
 publisher identity. The separate Debian source archive is for redistribution
 and inspection.
 
@@ -106,17 +108,19 @@ and inspection.
   may ask for administrator approval and a connection to your OS repositories.
   If double-clicking opens an archive or no installer is associated with
   `.deb` files (for example on a minimal XFCE desktop), open a terminal in
-  the download folder and run the following command. Launch **Reef** as
-  your regular user after installation.
+  the download folder. Set `REEF_DESKTOP_DEB` to the installer filename
+  and run the command below. Launch **Reef** as your regular user after
+  installation.
 
   ```sh
-  sudo apt install ./reef-desktop_0.2.1_amd64.deb
+  sudo apt install "./${REEF_DESKTOP_DEB:?Set the Debian installer filename}"
   ```
 - **Portable AppImage**. In file properties, allow execution and open the
   AppImage as your normal user. Local setup uses `/usr/bin/python3` 3.11+.
-  The host needs FUSE or the AppImage extraction fallback
-  `./Reef-0.2.1.AppImage --appimage-extract-and-run`. Chromium requires a
-  working process sandbox. Prefer the Debian installer on restricted systems.
+  Without FUSE, set `REEF_APPIMAGE` to the filename in the download folder
+  and run `"./${REEF_APPIMAGE:?}" --appimage-extract-and-run` there.
+  Chromium requires a working process sandbox. Prefer the Debian installer
+  on restricted systems.
 
 ## Upgrading from 0.2.0 or 0.1.0
 
@@ -223,6 +227,11 @@ is staged separately. A missing or unrecognized saved profile is never
 silently replaced. Removing a connection or uninstalling Reef with your
 software manager leaves the data and running work intact.
 
+The corrected Debian template has one bootable Linux partition. Earlier
+images could stall before Linux started because GRUB data occupied unused
+MBR entries. A package upgrade supplies the corrected template for new
+profiles. It leaves existing profile templates and member disks untouched.
+
 ### Other connection options
 
 - **Open Interactive Preview** is labeled as sample data. It uses synthetic data without creating local state in Core.
@@ -269,13 +278,16 @@ python3 -m pip wheel --no-deps --wheel-dir "$stage/wheel" .
 python3 -IB tools/release/check.py --wheel "$stage"/wheel/reef-*.whl
 ```
 
-The builder verifies the previous package, template, manifest and notice
-boundary before copying only the compressed disk, its manifest and Debian
-notices. Source references and the checksum of the corresponding Debian
-sources are recorded under `/usr/lib/reef-core/RELEASE.json`. Preserve the
-source archive with the distribution. The checkout supplies every line of
-Core code and the host tools. The build uses the commit timestamp and
-root-owned package entries. Check a repeated build with `sha256sum`.
+The builder verifies the previous package, template and manifest. It clears
+only MBR entries 2–4 in the packaged copy, checks the resulting 20 GiB disk
+against its pinned SHA-256 and regenerates the guest manifest. The Debian
+filesystem and notices stay unchanged. The release inventory records the
+original inputs under `template`, the corrected disk hash under
+`packaged_image_sha256` and the sparse tar hash under `packaged_tar_sha256`.
+Preserve the source archive with the distribution. The checkout supplies
+every line of Core code and the host tools. The build uses the commit
+timestamp and root-owned package entries. Check a repeated build with
+`sha256sum`.
 
 For clients use Node 22.12+ in the 22.x series. In `desktop/` run `npm ci`,
 `npm run typecheck` and `npm test`. Use the native packaging command below.

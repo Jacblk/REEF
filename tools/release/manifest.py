@@ -20,6 +20,10 @@ BASE = {
     "debian_sources_url": RELEASE + "Reef-Debian-sources.tar",
     "debian_sources_sha256": "b270fa74189d7e3361f5817328ac91102990f2805c640b36e5b1d051928ee21e",
 }
+# Output disk after clearing the three unused MBR slots in the pinned input.
+GUEST_IMAGE_SHA256 = "ffe21cdf469899980e8b612f9bb4a9dad527226c4953e7da2d94d72dd43d7714"
+# Pin the sparse map and tar headers independently of the builder's gzip version.
+GUEST_TAR_SHA256 = "ac2e5b885ce167e1fbe340fe30261ffd7e985e141a34a7426c1514c66bbd4e00"
 
 
 def sha256(path):
@@ -72,6 +76,8 @@ def manifest():
         "tree": git("rev-parse", revision + "^{tree}").decode("ascii").strip(),
         "source_date_epoch": int(git("show", "-s", "--format=%ct", revision)),
         "template": BASE,
+        "packaged_image_sha256": GUEST_IMAGE_SHA256,
+        "packaged_tar_sha256": GUEST_TAR_SHA256,
         "desktop_lock_sha256": hashlib.sha256(git("show", revision + ":desktop/package-lock.json")).hexdigest(),
         "artifacts": {
             "linux-amd64-core": f"reef-core_{debian_version}_amd64.deb",
