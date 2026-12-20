@@ -143,9 +143,65 @@ real-source verification and real provider calls remain outside that evidence.
 
 Main keeps independent task auditors under `verification/task_lifecycle/`.
 Historical proof packages use the auditor and frozen source inventory from their
-pinned design revision. Current auditors check the new layout and source inventory;
-they are not a compatibility layer for old packages. Changing an auditor or import
+pinned design revision. Current task auditors check the new layout and source
+inventory. They do not provide compatibility for old packages. Changing an auditor or import
 path never repairs missing historical raw data or converts partial acceptance into a pass.
+
+## Offline ecosystem audit
+
+Run [the auditor](../verification/ecosystem/verify_ecosystem_proof.py) on a
+dedicated archive directory. Its Python entry point is `audit(directory, *, mode="production")`.
+The CLI prints the same JSON result and exits with 0 for `pass` and 1 for `fail`.
+
+```sh
+python -I -B verification/ecosystem/verify_ecosystem_proof.py ARCHIVE
+python -I -B verification/ecosystem/verify_ecosystem_proof.py ARCHIVE --mode trial
+```
+
+Supply exactly two regular UTF-8 JSON files without symlinks or duplicate keys.
+`manifest.json` (up to 4 KiB) contains `format` set to `reef-ecosystem-proof-v1`,
+`events_sha256` over the exact bytes of `events.json` and an optional boolean
+`experimental_trial`. The operator declares the experimental profile before
+capture. Trial mode requires the literal `true` flag and cannot verify when
+the operator made that declaration. Both modes reject free text, including chat, memory bodies,
+cue previews and tool arguments. Invalid archives return no partial report.
+
+`events.json` (up to 8 MiB) is a nonempty ordered array. Each row has a
+`kind` and exactly the fields below. Use 32 lowercase hexadecimal characters
+for IDs and participants and 64 for SHA-256 digests. Operation IDs are unique
+within the archive. A `status` is `known`, `unknown` or `rejected`.
+
+| Kind | Fields | Interpretation |
+| --- | --- | --- |
+| `claim` | `claim_id`, `owner` | One announcement per claim ID, initially L0 |
+| `transition` | `claim_id`, `owner`, `operation_id`, `status`, `before`, `after` | A known [collaboration](collaboration.md) receipt with a valid state change gives L1. Known receipts for one claim must form one continuous history |
+| `artifact` | `claim_id`, `owner`, `before_sha256`, `after_sha256` | One pair per claim. A changed digest gives L1 |
+| `verification` | `claim_id`, `owner`, `operation_id`, `verifier`, `confirmed` | A confirmed reproduction by a different member gives L2 |
+| `artifact_check` | `claim_id`, `owner`, `observed_sha256`, `read_only` | An automated read-only match to the preceding artifact's `after_sha256` gives L2, even for an existing artifact |
+| `action` | `member_id`, `signature_sha256`, `status`, `count` | Consecutive attempts with one normalized action or tool signature and status. Use an integer count from 1 through 2³¹−1 |
+| `ack` | `sender`, `recipient`, `operation_id`, `reply_to` | An acknowledgement between distinct members. Its target operation may precede the capture or appear earlier in it |
+| `recall` | `member_id`, `owner`, `source`, `hit` | A boolean result for `working_index`, `cue_recall` or direct `read` |
+| `habitat` | `incident_id`, `member_id`, `state`, `oom_kill_delta`, `disk_free_bytes` | One sample per member per incident. Use integers from 0 through 2⁶³−1 or `null` when unavailable |
+
+`outcomes` lists each claim ID once at its highest supported level. The
+auditor checks the supplied receipts and hashes without opening artifacts
+or authenticating the archive producer. A pass can include L0-only claims.
+
+Both action rates divide by total attempts and default to zero without actions.
+Every occurrence after the first per member and signature counts as a repeat.
+A refusal loop includes the entire run of at least two consecutive rejections
+of one signature by one member. Three or more alternating acknowledgements
+linked by `reply_to` count as one loop per uninterrupted chain within a pair.
+Working-index and cue statistics cover the owner's own attempts. Any hit on
+another member's memory fails the audit and increments the leak count.
+
+A positive OOM kill delta or a `failed` or `io-error` state identifies a fault.
+Containment requires exactly one affected member and at least one observed
+sibling. All observed siblings must be `running` with zero new kills.
+`stopped`, `unknown` or missing sibling evidence cannot establish isolation.
+The [synthetic tests](../tests/verification/ecosystem/test_verify_ecosystem_proof.py)
+cover [Stage 1A](adr/0005-ecosystem-readonly-auditor.md) only. Fault injection
+and native Linux acceptance remain separate.
 
 ## First-version stable-operation bar (`B48`)
 

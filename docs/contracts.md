@@ -29,6 +29,12 @@ fixtures. The new partitioning applies only to chat metadata. These checks
 do not establish that writes will succeed on a full disk or that a profile
 can recover after complete host loss.
 
+The [offline ecosystem archive contract](validation.md#offline-ecosystem-audit)
+implements Stage 1A of [ADR 0005](adr/0005-ecosystem-readonly-auditor.md)
+from commit `08b62986cb08c214070fa0160ce843526e7d636a`. Neither mode grants
+access to chat or member memory. Synthetic tests cover body-free receipts
+and disclosure detection within the supplied archive only.
+
 ## Snapshot replacement and connection policies
 
 The [decision register at H125](https://github.com/Jacblk/REEF/blob/4c8bb836736ea62ab9448955d8a17ba7b431d1e0/REEF_Design_Documents/02_Decision_Register.md)
