@@ -15,7 +15,7 @@ import sqlite3
 import time
 
 from reef._client_process import group_exited, observe_client_groups
-from reef._foundation import canonical, digest, recovery_read, safe_directory
+from reef._foundation import canonical, digest, recovery_read, safe_directory, sqlite_busy_timeout
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.calltrace import Trace
 from reef.brains._impl.compaction import (accept_summary, build_plan, context_tokens, estimate_tokens,
@@ -29,7 +29,7 @@ from reef.brains._impl import inference, journal_capacity, journal_evidence, tra
 from reef.brains._impl.tool_syntax import unparsed_tool_syntax
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, INCOMPLETE_STOP_REASONS, MODEL_REQUEST_MAX_BYTES,
                                   InputBudgetPolicy, ModelRequestBlocked, ModelRequestPolicy, ModelStepError,
-                                  provider_diagnostic)
+                                  provider_diagnostic, stream_diagnostic)
 from reef.capabilities import Session
 from reef.capabilities.contracts import json_copy, response
 
@@ -412,7 +412,8 @@ class ReefAgentBackend:
         safe_directory(self.root)
         if self.path.is_symlink() or self.path.resolve() != self.path or not self.path.is_file():
             raise ValueError("Harness store is missing or redirected")
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=5)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, isolation_level=None,
+                             timeout=sqlite_busy_timeout(5))
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
@@ -1404,7 +1405,7 @@ class ReefAgentBackend:
                     self.trace.response(trace_n, ok=False, error=error.reason, uncertain=error.uncertain)
                 if not error.uncertain and self._interrupted(key):
                     document["phase"] = "ready"
-                    self._record_failure(document, error)
+                    self._record_failure(document, error, call=call)
                     self._stop(key, document, "cancelled", "interrupted")
                     self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
                     continue
@@ -1422,7 +1423,7 @@ class ReefAgentBackend:
                 if not error.uncertain and error.reason in _PROVIDER_HOLDS:
                     self._provider_refused(call, key, document, error)
                     return self._result(call, document, confirms=confirms)
-                self._record_failure(document, error)
+                self._record_failure(document, error, call=call)
                 document["phase"] = "model_unknown" if error.uncertain else "failed"
                 self._stop(key, document, "unknown" if error.uncertain else "failed", error.reason)
                 self._dispatch_finished(call, key, document, "model", dispatch_id,
@@ -1598,7 +1599,7 @@ class ReefAgentBackend:
             return False
         except ModelStepError as error:
             if not error.uncertain and self._interrupted(key):
-                self._record_failure(document, error, step)
+                self._record_failure(document, error, step, call=call)
                 document["phase"] = "compaction_ready"
                 self._stop(key, document, "cancelled", "interrupted")
                 self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
@@ -1618,7 +1619,7 @@ class ReefAgentBackend:
             if not error.uncertain and error.reason in _PROVIDER_HOLDS:
                 self._provider_refused(call, key, document, error)
                 return False
-            self._record_failure(document, error, step)
+            self._record_failure(document, error, step, call=call)
             document["phase"] = "compaction_unknown" if error.uncertain else "failed"
             plan["state"] = "unknown" if error.uncertain else "failed"
             self._stop(key, document, "unknown" if error.uncertain else "failed", error.reason)
@@ -1664,11 +1665,23 @@ class ReefAgentBackend:
         return True
 
     @staticmethod
-    def _record_failure(document, error, summary_step=None):
+    def _stream_observation(error, call=None):
+        raw = getattr(error, "stream_observation", None)
+        if type(raw) is not dict:
+            return None
+        if call is not None:
+            raw = {**raw, "operation_id": call.original_operation_id or call.operation_id,
+                   "model": call.connection.model}
+        return stream_diagnostic(raw)
+
+    @staticmethod
+    def _record_failure(document, error, summary_step=None, call=None):
         """Only positive preflight evidence can release a reserved model step."""
         step = document["steps"][-1]
         if diagnostic := provider_diagnostic(getattr(error, "provider_observation", None)):
             step["provider_observation"] = diagnostic
+        if observation := ReefAgentBackend._stream_observation(error, call):
+            step["stream_observation"] = observation
         if error.delivery:
             step["delivery"] = error.delivery
         if error.delivery in {"local", "not_sent"} and not error.uncertain and not step.get("possible_duplicate_charge"):
@@ -1685,6 +1698,8 @@ class ReefAgentBackend:
         kind = step.get("kind", "model")
         if diagnostic := provider_diagnostic(getattr(error, "provider_observation", None)):
             step["provider_observation"] = diagnostic
+        if observation := self._stream_observation(error, call):
+            step["stream_observation"] = observation
         credential_error = isinstance(error, AuthRequired)
         missing = credential_error and str(error) != "model_credential_rejected"
         reason = "credential_required" if credential_error else error.reason

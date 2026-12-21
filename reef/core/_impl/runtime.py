@@ -680,7 +680,8 @@ class Core:
             current = self.habitats.allocation(self.context, member_id)
             if current.start_id == start_id and ((current.state == "running" and self.habitats.verify(current))
                                                  or current.io_error):
-                return self.habitats.execute(self.context, "stop", {"member_id": member_id}, operation_id,
+                return self.habitats.execute(self.context, "stop", {"member_id": member_id, "force": True},
+                    operation_id,
                     stop_guard=lambda original: original == start_id and self._decision_clock() < expires_at_ns)
 
     @owned_mutation

@@ -31,15 +31,15 @@ class OfflineQmpDriver(LinuxQemuDriver):
     def inject_state(self, vm, state):
         self._processes.runtimes[vm.start_id]["state"] = state
 
-    def observe(self, allocation):
+    def observe(self, allocation, timeout=None):
         if self.drop_launch_reply and allocation.start_id == self._unconfirmed:
             return {"state": "unknown"}
         if self._processes.observe(allocation)["state"] == "stopped":
             return {"state": "stopped"}
-        return super().observe(allocation)
+        return super().observe(allocation, timeout=timeout)
 
     @contextmanager
-    def _qmp(self, allocation):
+    def _qmp(self, allocation, timeout=None):
         runtime = self._processes.runtimes[allocation.start_id]
         identity = {key: runtime[key] for key in ("pid", "process_start", "host_boot")}
 

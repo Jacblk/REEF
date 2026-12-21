@@ -18,6 +18,20 @@ from .ownership import exclusive_file_lock
 
 
 MAX_FRAME = 32768
+_GUEST_CAUSES = {
+    TimeoutError: "guest_channel_timeout",
+    PermissionError: "guest_channel_busy",
+    ValueError: "guest_reply_invalid",
+    OSError: "guest_transport_interrupted",
+}
+
+
+def guest_unknown_cause(error):
+    """Classify a lost guest reply without treating unknown as a retry grant."""
+    for kind, cause in _GUEST_CAUSES.items():
+        if isinstance(error, kind):
+            return cause
+    return "guest_handler_failed"
 
 
 def _decode(raw):
@@ -51,9 +65,21 @@ class GuestChannel:
         self._thread_lock = threading.Lock()
 
     @contextmanager
-    def _exclusive(self):
-        with self._thread_lock, exclusive_file_lock(self.path.with_name("guest-channel.lock")):
-            yield
+    def _exclusive(self, deadline):
+        # The process lock is non-blocking. Wait inside the caller's deadline
+        # instead of treating a busy channel as an unconfirmed guest effect.
+        with self._thread_lock:
+            lock = self.path.with_name("guest-channel.lock")
+            while True:
+                try:
+                    with exclusive_file_lock(lock):
+                        yield
+                    return
+                except PermissionError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Guest channel lock wait exceeded")
+                    time.sleep(min(.05, remaining))
 
     def request(self, method, *, context=None, **arguments):
         identity = uuid4().hex
@@ -64,15 +90,18 @@ class GuestChannel:
         raw = json.dumps(json_copy(request, MAX_FRAME), ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
         if len(raw) > MAX_FRAME + 1:
             raise ValueError("Guest request exceeds transport budget")
-        with self._exclusive():
+        deadline = time.monotonic() + self.timeout_seconds
+        with self._exclusive(deadline):
             if self.verify() is not True:
                 raise ValueError("Original Habitat is not verified")
             info = self.path.lstat()
             if self.path.resolve(strict=True) != self.path or not stat.S_ISSOCK(info.st_mode):
                 raise ValueError("Guest transport socket unavailable")
-            deadline = time.monotonic() + self.timeout_seconds
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Guest response unconfirmed")
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-                connection.settimeout(self.timeout_seconds)
+                connection.settimeout(remaining)
                 with unix_socket_address(self.path) as address:
                     connection.connect(address)
                 if not os.path.samestat(info, self.path.lstat()):
@@ -204,8 +233,11 @@ class GuestWorkspaceAdapter:
                 if reply.get("operation_complete") is True and value["status"] == "known":
                     self._terminal_digests[operation_id] = digest(json_copy(value["result"]))
             return Outcome(value["status"], value["result"], value["reason"])
-        except Exception:
-            return Outcome("unknown", reason="guest_operation_unconfirmed")
+        except Exception as error:
+            # Keep the public unknown reason. The cause is diagnostic only and
+            # never authorizes a replacement operation.
+            return Outcome("unknown", {"cause": guest_unknown_cause(error)},
+                           "guest_operation_unconfirmed")
 
     def _matches_terminal_result(self, operation_id, result):
         return type(result) is dict and self._terminal_digests.get(operation_id) == digest(result)
@@ -218,7 +250,8 @@ class GuestWorkspaceAdapter:
         if outcome.status == "unknown" and outcome.reason == "guest_command_pending":
             return Outcome("known", {"state": "pending",
                 "stdout_path": f".reef-run-{run_id}/stdout", "stderr_path": f".reef-run-{run_id}/stderr"})
-        return Outcome("unknown", reason="guest_operation_unconfirmed")
+        return Outcome("unknown", {"cause": "guest_status_unconfirmed"},
+                       "guest_operation_unconfirmed")
 
     def execute(self, action, arguments, operation_id):
         command = {"version": self.version, "action": action, "arguments": arguments}

@@ -14,7 +14,7 @@ import stat
 import threading
 import time
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 from reef.capabilities.contracts import CommandSpec, Field, Outcome
 from .control_storage import RESERVE, headroom
 
@@ -166,7 +166,7 @@ class AutonomyStore:
             return
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=sqlite_busy_timeout(10), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA auto_vacuum=FULL")

@@ -2,7 +2,8 @@
 
 import sqlite3
 
-from reef._foundation import canonical, digest
+from reef._foundation import StatusReadDeadline, canonical, digest
+from reef._state_storage import failure_state
 from .page_cursor import parse_cursor
 
 
@@ -146,6 +147,13 @@ class Sections:
     def read(self, name, load, fallback):
         try:
             return load()
-        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        except StatusReadDeadline:
+            raise
+        except sqlite3.Error as error:
+            if failure_state(error) == "busy":
+                raise
+            self.unavailable.add(name)
+            return fallback
+        except (OSError, ValueError, TypeError, KeyError):
             self.unavailable.add(name)
             return fallback

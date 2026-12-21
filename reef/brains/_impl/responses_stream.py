@@ -7,7 +7,7 @@ headers, name namespace tools, or map ChatGPT subscription error codes.
 import json
 import re
 
-from reef.brains.contracts import ModelStepError, provider_diagnostic
+from reef.brains.contracts import ModelStepError, provider_diagnostic, stream_diagnostic
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model import (_check_direct_status, _invalid_number, _json_object,
                                      _refusal_error, _refusal_reason)
@@ -54,7 +54,7 @@ def direct_result(parse, data, secret, status, response_info):
     """Only authenticated endpoints can supply billing or authentication evidence."""
     try:
         _check_direct_status(status, data if secret else None)
-        return _direct_stream(parse, data, secret)
+        return _direct_stream(parse, data, secret, status, response_info)
     except (AuthRequired, ModelStepError) as error:
         if secret:
             diagnostic = provider_diagnostic({
@@ -69,7 +69,7 @@ def direct_result(parse, data, secret, status, response_info):
         raise
 
 
-def _direct_stream(parse, data, secret):
+def _direct_stream(parse, data, secret, status=None, response_info=None):
     echoed = bool(secret and secret.encode("ascii") in data)
     try:
         result = parse(data)
@@ -77,14 +77,32 @@ def _direct_stream(parse, data, secret):
         raise _refusal_error(failure.reason if secret else None) from None
     except StreamUnconfirmed:
         reason = "model_response_credential_rejected" if echoed else "model_stream_unconfirmed"
-        raise ModelStepError(reason, uncertain=True, delivery="response_received") from None
-    except (ValueError, TypeError, KeyError, RecursionError):
-        raise ModelStepError("model_stream_invalid", uncertain=True, delivery="response_received") from None
+        raise _stream_error(reason, status, response_info, data) from None
+    except (ValueError, TypeError, KeyError, RecursionError) as error:
+        raise _stream_error("model_stream_invalid", status, response_info, data, error) from None
     if echoed or secret and _contains_secret(result, secret):
         raise ModelStepError("model_response_credential_rejected", uncertain=True, delivery="response_received")
     if not result["output"] and result.get("status") != "incomplete":
         raise ModelStepError("model_response_empty", delivery="response_received")
     return result
+
+
+def _stream_error(reason, status, response_info, data, error=None):
+    failure = ModelStepError(reason, uncertain=True, delivery="response_received")
+    info = response_info if type(response_info) is dict else {}
+    diagnostic = stream_diagnostic({
+        "code": reason if reason != "model_response_credential_rejected" else "model_stream_unconfirmed",
+        "phase": "parse", "delivery": "response_received", "http_status": status,
+        "request_id": info.get("request_id"),
+        "received_bytes": info.get("received_bytes", len(data) if type(data) is bytes else None),
+        "elapsed_ms": info.get("elapsed_ms"), "first_byte_ms": info.get("first_byte_ms"),
+        "last_progress_ms": info.get("last_progress_ms"), "event_count": info.get("event_count"),
+        "timeout_ms": info.get("timeout_ms"),
+        "error_type": None if error is None else type(error).__name__,
+        "usage_unknown": True, "tool_side_effects": False})
+    if diagnostic is not None and reason != "model_response_credential_rejected":
+        failure.stream_observation = diagnostic
+    return failure
 
 
 def incomplete_result(response_id, output, usage, reason):

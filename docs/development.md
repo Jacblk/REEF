@@ -124,6 +124,10 @@ architecture also keeps those third-party packages outside the `reef` runtime.
 Install the lock into its own environment as described in
 [local decisions](local-decisions.md).
 
+Reliability work follows [time limits and unknown outcomes](reliability-timeouts.md).
+Do not treat a client wait as an operation deadline, and do not add a fixed
+execution cap to a legitimate long task without an owner and a recovery path.
+
 The repository checker requires named files and rejects the retired
 `prototypes` and `REEF_Design_Documents` trees. It does not keep an exclusive
 list of root files, so `pyproject.toml` does not need a checker change. The

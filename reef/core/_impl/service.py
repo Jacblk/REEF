@@ -26,7 +26,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from reef import build_identity
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, unix_socket_address
+from reef._foundation import (StatusReadDeadline, canonical, check_sqlite_sidecars, control_waits, digest,
+                            safe_directory, sqlite_busy_timeout, status_reads, unix_socket_address)
 from reef._state_storage import failure_state
 from reef.brains import AuthRequired, RefreshUnknown
 from reef.brains.contracts import provider_diagnostic
@@ -288,7 +289,7 @@ class CoreService:
     def _database(self, *, timeout=10):
         _private(self._path)
         check_sqlite_sidecars(self._path)
-        database = sqlite3.connect(self._path, timeout=timeout)
+        database = sqlite3.connect(self._path, timeout=sqlite_busy_timeout(timeout))
         database.row_factory = sqlite3.Row
         try:
             database.execute("PRAGMA synchronous=FULL")
@@ -966,26 +967,9 @@ class CoreService:
 
     @contextmanager
     def _status_index(self, deadline, operation=None):
-        # Wait for a writer outside the control lock. Then pin one SQLite
-        # snapshot for login, ownership and receipt reads. Never wait for
-        # the control lock while holding a database transaction.
-        while True:
-            with self._database(timeout=max(0, deadline - time.monotonic())) as db:
-                db.execute("SELECT 1 FROM receipts LIMIT 1").fetchone()
-                with self._lock, db:
-                    db.execute("PRAGMA busy_timeout=0")
-                    db.execute("BEGIN")
-                    try:
-                        db.execute("SELECT 1 FROM receipts LIMIT 1").fetchone()
-                    except sqlite3.Error as error:
-                        # A writer won the opening race. Only snapshot
-                        # acquisition can repeat, before any reconciliation.
-                        if failure_state(error) == "busy" and time.monotonic() < deadline:
-                            continue
-                        raise
-                    self._sync_sign_ins(operation, database=db)
-                    yield db
-                    return
+        with domain_receipts.read_snapshot(self._database, deadline, control_lock=self._lock) as db:
+            self._sync_sign_ins(operation, database=db)
+            yield db
 
     def _lookup(self, actor, operation, deadline):
         """Serialize index reconciliation, then release the control lock before reading the journals."""
@@ -1023,7 +1007,7 @@ class CoreService:
             return reply
         now = time.time_ns()
         try:
-            with self._database() as db:
+            with self._database(timeout=0) as db:
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("SELECT 1 FROM receipt_history WHERE operation_id=?", (op,)).fetchone():
                     return reply
@@ -1097,7 +1081,14 @@ class CoreService:
             is_admin = self.core.humans.is_admin(actor_human_id)
             self._validate(action, arguments)
             if action in _HUMAN_ACTIONS:
-                reply = self._human_request(action, arguments, actor_human_id=actor_human_id)
+                deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
+                mutating = action not in {"humans", "human_leave_request", "human_remove_preview",
+                                          "human_departure_status"}
+                with (control_waits(deadline) if mutating or action == "humans" else nullcontext()):
+                    reply = self._retry_control_write(
+                        deadline, lambda: self._human_request(action, arguments, actor_human_id=actor_human_id)
+                    ) if mutating or action == "humans" else self._human_request(
+                        action, arguments, actor_human_id=actor_human_id)
                 return self._domain_reply(actor_human_id, action, arguments, reply)
             if action in _ADMIN_ONLY_ACTIONS and not is_admin:
                 return _reply("rejected", reason="admin_required")
@@ -1117,15 +1108,27 @@ class CoreService:
                         return _reply("rejected", reason="service_stopping")
                     return model_settings.handle(self, actor_human_id, action, arguments)
             if action in {"member_create", "member_remove", "member_rename"}:
-                with self._human_lock, self._lock:
+                deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
+                with self._human_lock, control_waits(deadline):
                     if self._closing or not self.core.humans.is_active(actor_human_id):
                         return _reply("rejected", reason="service_access_unavailable")
-                    return self._identity_command(action, arguments, actor_human_id)
+                    return self._retry_control_write(
+                        deadline, lambda: self._identity_command(action, arguments, actor_human_id))
             if action in _MUTATIONS:
                 return self._submit(action, arguments, owner_human_id=actor_human_id)
             if action in _LIFECYCLE_ACTIONS:
+                deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
                 with domain_receipts.request(actor_human_id, action, arguments):
-                    reply = self._lifecycle_request(action, arguments, actor_human_id=actor_human_id)
+                    if action in {"lifecycle_status", "birth_status"}:
+                        with status_reads(deadline):
+                            reply = self._retry_status_read(
+                                deadline, lambda: self._lifecycle_request(
+                                    action, arguments, actor_human_id=actor_human_id))
+                    else:
+                        with control_waits(deadline):
+                            reply = self._retry_control_write(
+                                deadline, lambda: self._lifecycle_request(
+                                    action, arguments, actor_human_id=actor_human_id))
                 if action in status_pages.DETAILS:
                     return status_pages.detail(self._epoch, actor_human_id, action, arguments, reply, FRAME_BYTES)
                 if action == "state_loss_continue" and reply["status"] == "known":
@@ -1194,25 +1197,14 @@ class CoreService:
             if action == "snapshot" and arguments.get("health_only"):
                 return _reply("known", {"service": self._health()})
             if action in {"snapshot", "snapshot_page", "accounts", "resources"}:
-                with self._track_lifecycle(mutating=False):
-                    if action == "accounts":
-                        return self._accounts_page(arguments.get("cursor", ""), actor_human_id=actor_human_id)
-                    if action == "resources":
-                        if "member_id" in arguments and not is_admin:
-                            if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
-                                return _reply("rejected", reason="member_creator_required")
-                        data = self.core.resource_snapshot(arguments.get("member_id"), actor_human_id=actor_human_id,
-                            status_stopped=self._guest_observations.stopped(time.monotonic() + _GUEST_VIEW_SECONDS))
-                        if "member_id" not in arguments:
-                            data["section_versions"] = {"observations": status_pages.section_version(
-                                self._epoch, "observations", data["observations"])}
-                        return _reply("known", self._resource_projection(data))
-                    return self._snapshot(arguments if action == "snapshot_page" else None,
-                                          actor_human_id=actor_human_id)
+                deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
+                with self._track_lifecycle(mutating=False), status_reads(deadline):
+                    return self._retry_status_read(deadline, lambda: self._status_snapshot(
+                        action, arguments, actor_human_id=actor_human_id, is_admin=is_admin))
             if action in {"events", "lookup"}:
                 # Leave the minimum client wait for serialization and return.
                 deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
-                with self._track_lifecycle(mutating=False):
+                with self._track_lifecycle(mutating=False), status_reads(deadline):
                     if action == "events":
                         return self._events(arguments["cursor"], deadline, actor_human_id=actor_human_id)
                     return self._lookup(actor_human_id, arguments["operation_id"], deadline)
@@ -1365,7 +1357,10 @@ class CoreService:
                 result["detail"] = report["detail"]
             return _reply("rejected", result, error.reason)
         except (OSError, sqlite3.Error) as error:
-            if action in {"lookup", "events"} and isinstance(error, sqlite3.Error) and failure_state(error) == "busy":
+            busy = (isinstance(error, (domain_receipts.ReadDeadline, StatusReadDeadline))
+                    or isinstance(error, sqlite3.Error) and failure_state(error) == "busy")
+            if busy and action in {"lookup", "events", "snapshot", "snapshot_page", "accounts", "resources",
+                                   "lifecycle_status", "birth_status", "humans"}:
                 return _reply("unknown", reason="status_read_busy")
             return _reply("unknown", reason="service_storage_unavailable")
 
@@ -1688,7 +1683,7 @@ class CoreService:
             if type(note) is not str or not note.strip() or len(note) > 4096 or "\x00" in note:
                 return _reply("rejected", reason="invalid_initial_note")
             self.core.connection(arguments["connection_id"], actor_human_id=actor)
-        with self._database() as db:
+        with self._lock, self._database(timeout=0) as db:
             if member:
                 self._reconcile_identities(db, member=member, requested=arguments)
             row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
@@ -1723,9 +1718,11 @@ class CoreService:
         except (PermissionError, ValueError, TypeError, KeyError, OSError, sqlite3.Error):
             # Registration may have crossed its durable boundary before a binding failed.
             reply = _reply("unknown", {"operation_id": op}, "original_operation_unresolved")
-        with self._database() as db:
+        def settle(db):
             db.execute("UPDATE receipts SET member_id=? WHERE operation_id=?", (member, op))
             self._update(db, op, member, "unknown" if reply["status"] == "unknown" else "settled", reply)
+
+        self._locked_receipts(settle)
         return reply
 
     def _account_command(self, action, arguments, *, actor_human_id=None):
@@ -1846,8 +1843,7 @@ class CoreService:
     def _maintain_account(self, action, operation_id, account_id, actor_human_id=None):
         owner = self.core.humans.admin_id if actor_human_id is None else actor_human_id
         try:
-            with self._lock, self._database() as db:
-                self._update(db, operation_id, "", "running", {})
+            self._locked_receipts(lambda db: self._update(db, operation_id, "", "running", {}))
             store = self.core._accounts
             account = store.account(store.read(), account_id)
             if self.core._account_owner(account) != owner:
@@ -1882,13 +1878,13 @@ class CoreService:
             outcome = _reply("rejected", {"account_id": account_id}, "account_authorization_unavailable")
         except Exception:
             outcome = _reply("unknown", {"account_id": account_id}, "account_maintenance_unconfirmed")
-        with self._lock:
-            try:
-                with self._database() as db:
-                    self._update(db, operation_id, "", "unknown" if outcome["status"] == "unknown" else "settled", outcome)
-            except (OSError, sqlite3.Error):
-                pass
-            finally:
+        try:
+            self._locked_receipts(lambda db: self._update(
+                db, operation_id, "", "unknown" if outcome["status"] == "unknown" else "settled", outcome))
+        except (OSError, sqlite3.Error):
+            pass
+        finally:
+            with self._lock:
                 self._workers.pop(operation_id, None)
 
     @staticmethod
@@ -1964,7 +1960,13 @@ class CoreService:
                                     row["model_hold_reason"] = reason
             else:
                 unavailable.append("brain")
-        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        except StatusReadDeadline:
+            raise
+        except sqlite3.Error as error:
+            if failure_state(error) == "busy":
+                raise
+            unavailable.append("brain")
+        except (OSError, ValueError, TypeError, KeyError):
             unavailable.append("brain")
         state, observation = self._guest_observations.read(member, guest_deadline)
         row.update(habitat_state=state, habitat_observation=observation)
@@ -1972,7 +1974,13 @@ class CoreService:
             unavailable.append("habitat")
         try:
             row["autonomy"] = self.core.autonomous_snapshot(member, habitat_state=row["habitat_state"])
-        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        except StatusReadDeadline:
+            raise
+        except sqlite3.Error as error:
+            if failure_state(error) == "busy":
+                raise
+            unavailable.append("autonomy")
+        except (OSError, ValueError, TypeError, KeyError):
             unavailable.append("autonomy")
         if unavailable:
             row["unavailable"] = unavailable
@@ -2023,6 +2031,54 @@ class CoreService:
         return {"state": "stopping" if self._closing else "ready", "build": build_identity(),
                 "started_at_ns": self._started_ns,
                 "epoch": self._epoch, "instance_id": self._epoch, "pid": os.getpid()}
+
+    def _retry_status_read(self, deadline, load):
+        """Retry a busy status read until the shared reply deadline."""
+        return self._retry_control_write(deadline, load)
+
+    def _retry_control_write(self, deadline, load):
+        """Retry a busy control call only with the original operation identity."""
+        while True:
+            try:
+                return load()
+            except (StatusReadDeadline, sqlite3.Error) as error:
+                remaining = deadline - time.monotonic()
+                if (not isinstance(error, StatusReadDeadline) and failure_state(error) != "busy"
+                        or remaining <= 0):
+                    raise
+                time.sleep(min(.05, remaining))
+
+    def _status_snapshot(self, action, arguments, *, actor_human_id, is_admin):
+        if action == "accounts":
+            return self._accounts_page(arguments.get("cursor", ""), actor_human_id=actor_human_id)
+        if action == "resources":
+            if "member_id" in arguments and not is_admin:
+                if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
+                    return _reply("rejected", reason="member_creator_required")
+            data = self.core.resource_snapshot(arguments.get("member_id"), actor_human_id=actor_human_id,
+                status_stopped=self._guest_observations.stopped(time.monotonic() + _GUEST_VIEW_SECONDS))
+            if "member_id" not in arguments:
+                data["section_versions"] = {"observations": status_pages.section_version(
+                    self._epoch, "observations", data["observations"])}
+            return _reply("known", self._resource_projection(data))
+        return self._snapshot(arguments if action == "snapshot_page" else None,
+                              actor_human_id=actor_human_id)
+
+    def _locked_receipts(self, writer):
+        """Update a receipt without holding the control lock across a SQLite busy wait."""
+        deadline = time.monotonic() + 10
+        while True:
+            with self._lock:
+                try:
+                    with self._database(timeout=0) as db:
+                        return writer(db)
+                except sqlite3.Error as error:
+                    if failure_state(error) != "busy":
+                        raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise sqlite3.OperationalError("database is locked")
+            time.sleep(min(.05, remaining))
 
     def _snapshot(self, page_request=None, *, actor_human_id=None):
         self.core._current()
@@ -2444,6 +2500,23 @@ class CoreService:
 
     def _submit(self, action, arguments, *, expected_target=None, startup=False, owner_human_id=None,
                 recovery_attempt=None):
+        # A busy service database must not hold the control lock for the
+        # SQLite default wait. Retry the original admission until the control
+        # reply reserve; never invent a replacement operation.
+        deadline = time.monotonic() + (_CONTROL_WAIT_SECONDS - _MIN_CLIENT_WAIT_SECONDS)
+        while True:
+            try:
+                return self._admit_submit(action, arguments, expected_target=expected_target,
+                                          startup=startup, owner_human_id=owner_human_id,
+                                          recovery_attempt=recovery_attempt)
+            except sqlite3.Error as error:
+                remaining = deadline - time.monotonic()
+                if failure_state(error) != "busy" or remaining <= 0:
+                    raise
+                time.sleep(min(.05, remaining))
+
+    def _admit_submit(self, action, arguments, *, expected_target=None, startup=False, owner_human_id=None,
+                      recovery_attempt=None):
         op, member = arguments["operation_id"], arguments["member_id"]
         receipt_owner = owner_human_id or self.core.humans.member_creator(member)
         fingerprint = digest([action, arguments])
@@ -2455,7 +2528,7 @@ class CoreService:
                 retired = recorded.get("reason") == "operation_retired"
             else:
                 retired = False
-            with self._database() as db:
+            with self._database(timeout=0) as db:
                 row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
                 if row:
                     if not self._receipt_visible(db, row, receipt_owner):
@@ -2651,7 +2724,7 @@ class CoreService:
                     self._pauses.forget(member, target)
             except (RuntimeError, OSError):
                 self._forget_worker(op, member, action)
-                with self._database() as db:
+                with self._database(timeout=0) as db:
                     self._handoff_failed(db, action, arguments, accepted, "worker_unavailable")
                     row = db.execute("SELECT * FROM receipt_history WHERE operation_id=?", (op,)).fetchone()
             return _reply("known", self._view(row))
@@ -2707,12 +2780,15 @@ class CoreService:
         op, member = arguments["operation_id"], arguments["member_id"]
         running, started = {}, False
         try:
-            with self._lock, self._database() as db:
+            def mark_running(db):
                 row = db.execute("SELECT * FROM receipts WHERE operation_id=?", (op,)).fetchone()
-                running = _receipt_data(row)
-                if running is None:
+                data = _receipt_data(row)
+                if data is None:
                     raise ValueError("Receipt evidence unavailable")
-                self._update(db, op, member, "running", running)
+                self._update(db, op, member, "running", data)
+                return data
+
+            running = self._locked_receipts(mark_running)
             started = True
             if action in {"run", "resume", "interrupt", "activity_stop"}:
                 outcome = self.core.brain(member, "interrupt" if action == "activity_stop" else action,
@@ -2790,9 +2866,9 @@ class CoreService:
                 self._observe_startup_wake(member, arguments.get("target_operation_id") or op,
                                            summary.get("operation_state") or summary["status"],
                                            summary.get("reason"))
-                try:
-                    with self._database() as db:
-                        self._update(db, op, member, state, summary)
+            try:
+                self._locked_receipts(lambda db: self._update(db, op, member, state, summary))
+                with self._lock:
                     if action in _CONTROLS and (summary.get("activity") or {}).get("state") == "ended":
                         target = arguments["target_operation_id"]
                         self._settle_activity_receipts(member, target)
@@ -2814,12 +2890,14 @@ class CoreService:
                         self.core._autonomy.reconcile(member, original,
                             autonomous_state, reason=summary.get("reason"))
                         self._settle_activity_receipts(member, original)
-                except (OSError, sqlite3.Error):
-                    if action in {"run", "resume"} and state == "unknown":
-                        self._recovery.lost_receipt(member, arguments.get("target_operation_id") or op, op, summary)
-                finally:
+            except (OSError, sqlite3.Error):
+                if action in {"run", "resume"} and state == "unknown":
+                    self._recovery.lost_receipt(member, arguments.get("target_operation_id") or op, op, summary)
+            finally:
+                with self._lock:
                     self._forget_worker(op, member, action)
-                if (action in {"run", "resume"} and state == "unknown") or action in _CONTROLS:
+            if (action in {"run", "resume"} and state == "unknown") or action in _CONTROLS:
+                with self._lock:
                     self._recovery.isolate_if_safe(member, arguments.get("target_operation_id") or op)
 
     def poll_host_pressure(self):
@@ -3330,8 +3408,7 @@ class CoreService:
         try:
             result = self.core.resume_allocation(member, operation, service_hash=service_hash)
             if receipt and receipt["state"] == "unknown" and result["status"] == "known":
-                with self._lock, self._database() as db:
-                    self._update(db, operation, member, "settled", _summary(result))
+                self._locked_receipts(lambda db: self._update(db, operation, member, "settled", _summary(result)))
             return result
         finally:
             with self._lock:

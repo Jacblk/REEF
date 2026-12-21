@@ -15,7 +15,7 @@ import time
 from uuid import uuid4
 
 from reef.capabilities.contracts import Outcome, json_copy
-from reef._foundation import allocated_storage, canonical, digest, safe_directory
+from reef._foundation import allocated_storage, canonical, digest, safe_directory, sqlite_busy_timeout
 from .capability import MembersAdapter
 from .runtime import LEGACY_MANAGED_SECONDS, LocalRuntime, _canonical, _sync_directory, retention_deadline
 
@@ -111,7 +111,7 @@ class MemberRegistry:
         if self.path.is_symlink() or self.path.resolve() != self.path or not self.path.is_file():
             raise ValueError("Member registry is missing or redirected")
         database = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
-                                   timeout=5, isolation_level=None)
+                                   timeout=sqlite_busy_timeout(5), isolation_level=None)
         database.row_factory = sqlite3.Row
         try:
             database.execute("PRAGMA trusted_schema=OFF")

@@ -162,6 +162,19 @@ class CoreServiceTransportTests(unittest.TestCase):
                 identify.assert_not_called()
                 self.assertEqual(client.recv(1), b"")
 
+    def test_lookup_does_not_begin_reconciliation_in_the_reply_reserve(self):
+        from reef.core._impl import service as transport
+
+        with CoreService(self.core) as service:
+            server, client = socket.socketpair()
+            with server, client:
+                transport._send(client, {"version": 1, "request_id": uuid4().hex, "action": "lookup",
+                                         "arguments": {"operation_id": uuid4().hex}})
+                deadline = time.monotonic() + transport._MIN_CLIENT_WAIT_SECONDS
+                service._serve_peer(server, os.geteuid(), {}, threading.Event(), deadline)
+                reply = transport._receive(client)
+                self.assertEqual((reply["status"], reply["reason"]), ("unknown", "status_read_busy"))
+
     def test_default_client_receives_busy_before_its_own_wait_and_can_check_again(self):
         from contextlib import closing
 

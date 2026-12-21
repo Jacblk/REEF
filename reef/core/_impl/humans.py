@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -207,7 +207,7 @@ class HumanRegistry:
         safe_directory(self.root)
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=timeout, isolation_level=None)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=sqlite_busy_timeout(timeout), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA trusted_schema=OFF")

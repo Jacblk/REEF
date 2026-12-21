@@ -11,7 +11,7 @@ import time
 from uuid import uuid4
 
 from reef.capabilities.contracts import Outcome, json_copy
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, digest, safe_directory, sqlite_busy_timeout
 from reef.members import retention_allows_activity
 from reef.brains.contracts import BackendCall, BackendResult, BrainConnection, TERMINAL
 from reef.brains._impl import operation_receipts, transcripts
@@ -138,7 +138,7 @@ class BrainManager:
         safe_directory(self.root)
         if self.path.is_symlink() or self.path.resolve() != self.path or not self.path.is_file():
             raise ValueError("Brain store is missing or redirected")
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=5, isolation_level=None)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=sqlite_busy_timeout(5), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA trusted_schema=OFF")

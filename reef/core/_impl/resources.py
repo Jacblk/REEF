@@ -17,7 +17,7 @@ import stat
 import threading
 import time
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 
 from . import domain_receipts, ledger_archive, resource_history
 from .control_storage import headroom
@@ -178,7 +178,7 @@ class CoreResources:
         _private(self.root, directory=True)
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path, timeout=timeout)
+        db = sqlite3.connect(self.path, timeout=sqlite_busy_timeout(timeout))
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA synchronous=FULL")

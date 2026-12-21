@@ -16,7 +16,7 @@ import threading
 import time
 import zlib
 
-from reef._foundation import safe_directory, check_sqlite_sidecars
+from reef._foundation import safe_directory, check_sqlite_sidecars, sqlite_busy_timeout
 from .control_storage import RESERVE, headroom
 from reef.brains import AuthRequired, RefreshUnknown
 
@@ -145,7 +145,7 @@ class CoreSignIn:
     def _database(self):
         _private(self._path)
         check_sqlite_sidecars(self._path)
-        database = sqlite3.connect(self._path, timeout=5)
+        database = sqlite3.connect(self._path, timeout=sqlite_busy_timeout(5))
         database.row_factory = sqlite3.Row
         try:
             database.execute("PRAGMA synchronous=FULL")

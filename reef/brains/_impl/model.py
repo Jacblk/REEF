@@ -17,13 +17,14 @@ import queue
 import socket
 import ssl
 import threading
+import time
 from urllib.parse import urlsplit
 
 from reef.brains._impl import inference
 from reef.brains._impl.input_budget import envelope_bytes
 from reef.brains._impl.request_clock import RequestClock
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
-from reef.brains.contracts import BackendResult, MODEL_REQUEST_MAX_BYTES, ModelStepError
+from reef.brains.contracts import BackendResult, MODEL_REQUEST_MAX_BYTES, ModelStepError, stream_diagnostic
 from reef.capabilities.contracts import json_copy
 
 
@@ -202,11 +203,17 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
     attempt = settings.get("attempt") if method == "POST" else None
     clock = RequestClock(settings["timeout_seconds"], attempt, interrupted)
     sent, status, total = False, None, 0
+    started = time.monotonic()
+    first_byte = last_progress = None
+    events = 0
+    phase = "dns"
     stream = inference.StreamProgress() if attempt and stop_body is not None else None
     try:
         with clock:
             transport = _connect(endpoint, clock, interrupted)
+            phase = "tcp"
             if endpoint.scheme == "https":
+                phase = "tls"
                 transport = clock.track(ssl.create_default_context().wrap_socket(
                     transport, server_hostname=endpoint.hostname, do_handshake_on_connect=False))
                 transport.do_handshake()
@@ -219,9 +226,11 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             with closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port)) as connection:
                 connection.sock = transport
                 sent = True
+                phase = "send"
                 connection.request(method, endpoint.path or "/", body=body, headers=headers)
                 response = connection.getresponse()
                 status = response.status
+                phase = "response_headers"
                 if response_info is not None:
                     response_info.update(status=status, request_id=(
                         response.getheader("x-request-id") or response.getheader("request-id")))
@@ -234,16 +243,24 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                     raise ValueError("Response limit exceeded")
                 chunks = []
                 terminal = False
+                phase = "response_body"
                 while True:
                     clock.remaining()
+                    if not _allowed(guard, guard_arguments) or interrupted is not None and interrupted():
+                        raise _Denied()
                     chunk = response.read1(min(65536, limit + 1 - total))
                     if not chunk:
                         break
                     total += len(chunk)
                     if total > limit:
                         raise ValueError("Response limit exceeded")
+                    now = time.monotonic()
+                    if first_byte is None:
+                        first_byte = now
                     if stream is None or stream.observe(chunk):
                         clock.progress()
+                        last_progress = now
+                        events += 1
                     chunks.append(chunk)
                     if stop_body is not None and stop_body(chunk):
                         terminal = True
@@ -251,33 +268,88 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 clock.remaining()
                 if not terminal and response.length not in (None, 0):
                     raise ValueError("Incomplete response")
+                if response_info is not None:
+                    response_info.update(
+                        elapsed_ms=max(0, int((time.monotonic() - started) * 1000)),
+                        received_bytes=total, event_count=events,
+                        timeout_ms=max(0, int(settings.get("timeout_seconds", 0) * 1000)))
+                    if first_byte is not None:
+                        response_info["first_byte_ms"] = max(0, int((first_byte - started) * 1000))
+                    if last_progress is not None:
+                        response_info["last_progress_ms"] = max(0, int((last_progress - started) * 1000))
                 return status, b"".join(chunks) if status == 200 or read_error_body else b""
+    except _Denied:
+        if method != "POST" or not sent:
+            raise
+        delivery = "response_received" if status is not None else "possibly_sent"
+        failure = ModelStepError("model_permission_revoked", uncertain=True, delivery=delivery)
+        diagnostic = stream_diagnostic({
+            "code": "model_permission_revoked", "phase": phase, "delivery": delivery, "http_status": status,
+            "request_id": None if response_info is None else response_info.get("request_id"),
+            "elapsed_ms": max(0, int((time.monotonic() - started) * 1000)),
+            "received_bytes": total, "event_count": events, "usage_unknown": True,
+            "tool_side_effects": False, "cancel_source": "guard"})
+        if diagnostic is not None:
+            failure.stream_observation = diagnostic
+        raise failure from None
     except (OSError, http.client.HTTPException, ValueError) as error:
         # Socket shutdown can surface as EOF, a TLS error or an incomplete read.
         # Check the clock and bytes consumed instead of matching error messages.
         if method != "POST":
             raise
         delivery = "response_received" if status is not None else "possibly_sent" if sent else "not_sent"
+        observation = {
+            "phase": phase, "delivery": delivery, "http_status": status,
+            "request_id": None if response_info is None else response_info.get("request_id"),
+            "elapsed_ms": max(0, int((time.monotonic() - started) * 1000)),
+            "received_bytes": total, "error_type": type(error).__name__,
+            "errno": getattr(error, "errno", None),
+            "timeout_ms": max(0, int(settings.get("timeout_seconds", 0) * 1000)),
+            "event_count": events, "usage_unknown": True, "tool_side_effects": False,
+            "cancel_source": ("interrupt" if clock.cancelled or interrupted is not None and interrupted()
+                              else "deadline" if clock.expired else None)}
+        if first_byte is not None:
+            observation["first_byte_ms"] = max(0, int((first_byte - started) * 1000))
+        if last_progress is not None:
+            observation["last_progress_ms"] = max(0, int((last_progress - started) * 1000))
+        def fail(reason, *, uncertain):
+            failure = ModelStepError(reason, uncertain=uncertain, delivery=delivery)
+            diagnostic = stream_diagnostic({**observation, "code": reason})
+            if diagnostic is not None:
+                failure.stream_observation = diagnostic
+            raise failure from None
         if clock.cancelled or interrupted is not None and interrupted():
-            raise ModelStepError("model_interrupted", uncertain=sent, delivery=delivery) from None
+            fail("model_interrupted", uncertain=sent)
         if isinstance(error, TimeoutError) or clock.expired:
             if not sent and attempt is not None:
                 raise inference.Transient("model_first_response_timeout", sent=False) from None
             received = stream.received if stream is not None else total
             partial = received or getattr(error, "partial", None) or status not in (None, 200)
-            reason = "model_response_timeout" if partial else "model_first_response_timeout"
-            raise ModelStepError(reason, uncertain=sent, delivery=delivery) from None
+            fail("model_response_timeout" if partial else "model_first_response_timeout", uncertain=sent)
+        if isinstance(error, ValueError):
+            message = str(error)
+            if message == "Response limit exceeded":
+                fail("model_response_too_large", uncertain=True)
+            if message == "Unsupported response compression":
+                fail("model_response_encoding_unsupported", uncertain=True)
+            if message == "Incomplete response":
+                fail("model_response_incomplete", uncertain=True)
         if sent:
-            raise ModelStepError("model_stream_unconfirmed", uncertain=True, delivery=delivery) from None
+            if isinstance(error, ssl.SSLError):
+                fail("model_tls_failed", uncertain=True)
+            if isinstance(error, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError,
+                                  http.client.IncompleteRead, http.client.RemoteDisconnected)):
+                fail("model_stream_interrupted", uncertain=True)
+            fail("model_stream_unconfirmed", uncertain=True)
         if isinstance(error, socket.gaierror) and error.errno != socket.EAI_AGAIN:
-            raise ModelStepError("model_dns_resolution_failed", delivery=delivery) from None
+            fail("model_dns_resolution_failed", uncertain=False)
         if (isinstance(error, (ConnectionRefusedError, ConnectionResetError, socket.gaierror))
                 or isinstance(error, OSError) and error.errno in {
                     errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH}):
             if attempt is not None:
                 raise inference.Transient("model_connection_unavailable", sent=False) from None
-            raise ModelStepError("model_connection_unavailable", delivery=delivery) from None
-        raise ModelStepError("model_connection_failed", delivery=delivery) from None
+            fail("model_connection_unavailable", uncertain=False)
+        fail("model_connection_failed", uncertain=False)
 
 
 class ChatCompletionsBackend:

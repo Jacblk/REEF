@@ -132,7 +132,8 @@ class Verification:
         if (self.root / "tools/verify_publication.py").exists():
             self.fail("layout", "tools/verify_publication.py", "Full archive verification belongs to design")
         required = ("README.md", "PUBLICATION_NOTES.md", "docs/architecture.md", "docs/contracts.md",
-                    "docs/development.md", "docs/validation.md", REGISTRY, MIGRATION, IMPLEMENTATION,
+                    "docs/development.md", "docs/validation.md", "docs/reliability-timeouts.md",
+                    "docs/adr/0006-wait-unknown-and-member-lifetime.md", REGISTRY, MIGRATION, IMPLEMENTATION,
                     "reef/capabilities/__init__.py", "reef/capabilities/contracts.py",
                     "reef/members/__init__.py", "reef/memories/__init__.py", "reef/memories/contracts.py",
                     "reef/brains/__init__.py", "reef/brains/contracts.py",

@@ -459,12 +459,23 @@ class HarnessTests(unittest.TestCase):
         adapter = self.counter()
 
         def lost_stream(request):
-            raise ModelStepError("stream_incomplete", uncertain=True)
+            error = ModelStepError("model_stream_interrupted", uncertain=True, delivery="response_received")
+            error.stream_observation = {
+                "code": "model_stream_interrupted", "phase": "response_body",
+                "delivery": "response_received", "http_status": 200, "received_bytes": 12,
+                "usage_unknown": True, "tool_side_effects": False}
+            raise error
 
         model = ScriptedModel(lost_stream)
-        result = self.backend(model).submit(self.call, "Incomplete stream.", self.events.append, self.guard)
+        backend = self.backend(model)
+        result = backend.submit(self.call, "Incomplete stream.", self.events.append, self.guard)
         self.assertEqual(result.state, "unknown")
-        result = self.backend(model).resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        observation = backend.inspect(self.call)["steps"][-1]["stream_observation"]
+        self.assertEqual(observation["operation_id"], self.call.operation_id)
+        self.assertEqual(observation["model"], "fixture-model")
+        self.assertEqual(observation["http_status"], 200)
+        self.assertNotIn("Incomplete stream.", json.dumps(observation))
+        result = backend.resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
         self.assertEqual(result.state, "unknown")
         self.assertEqual(len(model.requests), 1)
         self.assertEqual(adapter.dispatches, [])

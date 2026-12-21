@@ -12,7 +12,7 @@ import stat
 import time
 from uuid import UUID
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, digest, safe_directory, sqlite_busy_timeout
 from reef.capabilities.contracts import Outcome, json_copy
 from reef.habitats.contracts import PORTS_PER_MEMBER, QemuAllocation
 from reef.members import retention_allows_activity
@@ -166,7 +166,8 @@ class QemuManager:
                 raise ValueError("Invalid habitat journal")
             if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
                 raise ValueError("Habitat journal permissions differ")
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=5)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, isolation_level=None,
+                             timeout=sqlite_busy_timeout(5))
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA trusted_schema=OFF")
@@ -326,11 +327,22 @@ class QemuManager:
             instance = self._instance(db, row, selected) if row and selected else None
         return row, instance
 
-    def _observe(self, value):
+    def _observe(self, value, timeout=None):
         if value.start_id is None:
             return value
         try:
-            observation = json_copy(self.driver.observe(value))
+            observe = self.driver.observe
+            try:
+                parameters = inspect.signature(observe).parameters
+            except (TypeError, ValueError):
+                parameters = {}
+            if timeout is not None and (
+                    "timeout" in parameters
+                    or any(parameter.kind is inspect.Parameter.VAR_KEYWORD
+                           for parameter in parameters.values())):
+                observation = json_copy(observe(value, timeout=timeout))
+            else:
+                observation = json_copy(observe(value))
             if observation.get("state") not in {"running", "stopped", "unknown"}:
                 raise ValueError("Invalid runtime observation")
             fields = ("pid", "process_start", "host_boot")
@@ -1027,7 +1039,8 @@ class QemuManager:
                     return Outcome("unknown", reason="disk_operation_authority_revoked")
                 if current.state == "running":
                     recheck()
-                    stop = self.execute(context, "stop", {"member_id": member_id}, digest([key, "stop"])[:32])
+                    stop = self.execute(context, "stop", {"member_id": member_id, "force": True},
+                                        digest([key, "stop"])[:32])
                     current = self._observe(current)
                     if (stop.status != "known" or stop.result["operation_state"] != "completed"
                             or current.state != "stopped"):
@@ -1191,7 +1204,8 @@ class QemuManager:
             # QMP starts independently of guest boot and is the required identity witness.
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
-                result = self.reconcile_start(context, member_id, operation_id)
+                result = self.reconcile_start(context, member_id, operation_id,
+                                              timeout=max(0.001, deadline - time.monotonic()))
                 if result.status == "known" and result.result["operation_state"] in {"completed", "failed"}:
                     return result
                 time.sleep(.02)
@@ -1255,7 +1269,7 @@ class QemuManager:
             db.execute("UPDATE instances SET pid=?,process_start=?,host_boot=? WHERE start_id=?",
                        (*values, allocation.start_id))
 
-    def reconcile_start(self, context, member_id, operation_id):
+    def reconcile_start(self, context, member_id, operation_id, timeout=None):
         """Close an abandoned reservation or pin an observed original. Never dispatch."""
         if (any(type(v) is not str or not re.fullmatch("[0-9a-f]{32}", v) for v in (member_id, operation_id))
                 or context.principal == member_id or not self._allowed(context, "lookup", {}, operation_id)):
@@ -1294,7 +1308,7 @@ class QemuManager:
                         or row["active_start"] != original["start_id"] or instance is None
                         or instance["member_id"] != member_id):
                     return Outcome("unknown", reason="original_habitat_unresolved")
-                current = self._observe(self._object(row, instance))
+                current = self._observe(self._object(row, instance), timeout=timeout)
                 # _observe requires the original PID, boot and process start
                 # before accepting a stopped observation. Silence is unknown.
                 if current.state not in {"running", "stopped"}:
@@ -1329,7 +1343,9 @@ class QemuManager:
 
     def _stop(self, context, arguments, operation_id, key, *, stop_guard):
         member_id = arguments["member_id"]
-        force = arguments.get("force", True)
+        # A graceful timeout is not quit authority. Snapshot, restore and
+        # HostPressure pass force=True explicitly when they hold that grant.
+        force = arguments.get("force", False)
         row, instance = self._rows(member_id)
         if row is None or row["scope"] != context.scope:
             return Outcome("rejected", reason="habitat_not_started")
