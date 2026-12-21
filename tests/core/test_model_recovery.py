@@ -224,6 +224,49 @@ class DirectRecoveryTests(unittest.TestCase):
                     self.assertEqual(service.request("run", **command)["result"], receipt)
                     self.assertEqual(len(requests), number + 1)
 
+    def test_lookup_does_not_observe_an_unknown_receipt_before_automatic_isolation(self):
+        def disconnected(endpoint, *args, **kwargs):
+            raise ConnectionResetError("fixture stream lost")
+
+        def access(root, **options):
+            route = self.core.connection(root.name)
+            auth = route["auth_method"]
+            factory = build_adapter_factory(protocol_for(route), route["endpoint"], auth_method=auth)
+            adapter = update_wrapper(partial(factory, transport=disconnected), factory)
+            client = CoreApiKeyAccess(root, **options, auth_method=auth, model_factory=adapter)
+            client.endpoint = route["endpoint"]
+            return client
+
+        self.factories["api_model_access_factory"] = access
+        self.core = self.reopen()
+        member = self.member(bind_account=False)
+        self.core.register_api_key("local", "Custom", model="local-test", auth_method="none",
+                                   endpoint="http://127.0.0.1:11434/v1/chat/completions")
+        with CoreService(self.core) as service:
+            before = service.request("read", member_id=member)["result"]
+            assigned = service.request("connection_assign", connection_id="local", member_id=member,
+                expected_generation=before["generation"], operation_id=uuid4().hex,
+                expected_version=self.core.member_account(member)["version"])
+            self.assertEqual(assigned["status"], "known", assigned)
+            persist = service._locked_receipts
+
+            def yield_after_receipt(writer, after=None):
+                result = persist(writer, after=after)
+                # If isolation is deferred until after the receipt write
+                # returns, lookup can observe the unfinished unknown turn.
+                time.sleep(.05)
+                return result
+
+            service._locked_receipts = yield_after_receipt
+            op = uuid4().hex
+            self.assertEqual(service.request("run", member_id=member, operation_id=op,
+                                             objective="Independent request")["status"], "known")
+            receipt = self.completed(service, op)["result"]
+            self.assertEqual(receipt["state"], "settled", receipt)
+            self.assertTrue(receipt["outcome"]["automatic"], receipt)
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown")
+            self.assertEqual(receipt["outcome"]["reason"], "model_stream_unconfirmed")
+
 
 class SubscriptionRecoveryTests(unittest.TestCase):
     setUp = fixtures.CoreRuntimeTests.setUp

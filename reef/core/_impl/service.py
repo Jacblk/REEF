@@ -2064,17 +2064,25 @@ class CoreService:
         return self._snapshot(arguments if action == "snapshot_page" else None,
                               actor_human_id=actor_human_id)
 
-    def _locked_receipts(self, writer):
-        """Update a receipt without holding the control lock across a SQLite busy wait."""
+    def _locked_receipts(self, writer, after=None):
+        """Update a receipt without holding the control lock across a SQLite busy wait.
+
+        A successful write keeps the lock until `after` returns. Lookup then
+        cannot observe an unknown worker receipt before automatic isolation.
+        """
         deadline = time.monotonic() + 10
         while True:
             with self._lock:
                 try:
                     with self._database(timeout=0) as db:
-                        return writer(db)
+                        result = writer(db)
                 except sqlite3.Error as error:
                     if failure_state(error) != "busy":
                         raise
+                else:
+                    if after is not None:
+                        after()
+                    return result
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise sqlite3.OperationalError("database is locked")
@@ -2866,39 +2874,47 @@ class CoreService:
                 self._observe_startup_wake(member, arguments.get("target_operation_id") or op,
                                            summary.get("operation_state") or summary["status"],
                                            summary.get("reason"))
+            finished = False
+
+            def finish_worker():
+                nonlocal finished
+                if action in _CONTROLS and (summary.get("activity") or {}).get("state") == "ended":
+                    target = arguments["target_operation_id"]
+                    self._settle_activity_receipts(member, target)
+                    if summary.get("operation_state") == "cancelled":
+                        self._observe_chat_activity(member, target, "cancelled")
+                if (action in {"run", "resume"}
+                        and not (action == "resume" and summary["status"] == "rejected")):
+                    phase = summary.get("operation_state")
+                    observed_state = phase if phase in {"completed", "failed", "cancelled", "held",
+                        "auth_required", "waiting_permission", "not_started"} else "unknown"
+                    original = arguments.get("target_operation_id") or op
+                    self._observe_chat_activity(member, original, observed_state, summary.get("reason"))
+                if action in {"run", "resume"}:
+                    original = arguments.get("target_operation_id") or summary.get("turn_id") or op
+                    grant = (self.core._resources.lookup(original).get("result") or {})
+                    if grant.get("state") in {"held", "unknown"}:
+                        self._pauses.watch(grant)
+                    autonomous_state = {"ended": "ended", "held": "held"}.get(grant.get("state"), "unknown")
+                    self.core._autonomy.reconcile(member, original,
+                        autonomous_state, reason=summary.get("reason"))
+                    self._settle_activity_receipts(member, original)
+                self._forget_worker(op, member, action)
+                if (action in {"run", "resume"} and state == "unknown") or action in _CONTROLS:
+                    self._recovery.isolate_if_safe(member, arguments.get("target_operation_id") or op)
+                finished = True
+
             try:
-                self._locked_receipts(lambda db: self._update(db, op, member, state, summary))
-                with self._lock:
-                    if action in _CONTROLS and (summary.get("activity") or {}).get("state") == "ended":
-                        target = arguments["target_operation_id"]
-                        self._settle_activity_receipts(member, target)
-                        if summary.get("operation_state") == "cancelled":
-                            self._observe_chat_activity(member, target, "cancelled")
-                    if (action in {"run", "resume"}
-                            and not (action == "resume" and summary["status"] == "rejected")):
-                        phase = summary.get("operation_state")
-                        observed_state = phase if phase in {"completed", "failed", "cancelled", "held",
-                            "auth_required", "waiting_permission", "not_started"} else "unknown"
-                        original = arguments.get("target_operation_id") or op
-                        self._observe_chat_activity(member, original, observed_state, summary.get("reason"))
-                    if action in {"run", "resume"}:
-                        original = arguments.get("target_operation_id") or summary.get("turn_id") or op
-                        grant = (self.core._resources.lookup(original).get("result") or {})
-                        if grant.get("state") in {"held", "unknown"}:
-                            self._pauses.watch(grant)
-                        autonomous_state = {"ended": "ended", "held": "held"}.get(grant.get("state"), "unknown")
-                        self.core._autonomy.reconcile(member, original,
-                            autonomous_state, reason=summary.get("reason"))
-                        self._settle_activity_receipts(member, original)
+                self._locked_receipts(lambda db: self._update(db, op, member, state, summary), after=finish_worker)
             except (OSError, sqlite3.Error):
                 if action in {"run", "resume"} and state == "unknown":
                     self._recovery.lost_receipt(member, arguments.get("target_operation_id") or op, op, summary)
             finally:
-                with self._lock:
-                    self._forget_worker(op, member, action)
-            if (action in {"run", "resume"} and state == "unknown") or action in _CONTROLS:
-                with self._lock:
-                    self._recovery.isolate_if_safe(member, arguments.get("target_operation_id") or op)
+                if not finished:
+                    with self._lock:
+                        self._forget_worker(op, member, action)
+                        if (action in {"run", "resume"} and state == "unknown") or action in _CONTROLS:
+                            self._recovery.isolate_if_safe(member, arguments.get("target_operation_id") or op)
 
     def poll_host_pressure(self):
         """Run one trusted observation, without accepting metrics over the socket."""

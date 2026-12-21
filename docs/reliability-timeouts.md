@@ -116,7 +116,9 @@ limit that affects control, guest, habitat, or model behavior.
 - Uncertain side effect: the original mutation may already be accepted
 - Recovery: lookup the original operation
 - Suggested change: never wait for SQLite while holding the control lock
-- Actual change: `_submit` and `_locked_receipts`
+- Actual change: `_submit` and `_locked_receipts`. A successful worker receipt
+  keeps the control lock until automatic isolation finishes, so lookup cannot
+  observe the intermediate unknown turn.
 - Verification: busy submit and busy worker regressions
 - Remaining risk: a 10 s worker persistence wait can still delay that worker
 
