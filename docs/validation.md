@@ -236,7 +236,9 @@ guest contents, messages, credentials or model inputs.
 
 These observations apply to the offline fixtures only. The
 [target Linux KVM drills](linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm)
-remain **Not run**. Stage 2 remains deferred.
+remain **Not run**. Stage 2 remains deferred. The proposed
+[solo and paired pilot](stage-2-experiment-plan.md) defines a comparison,
+cost estimates and acceptance criteria for separate review.
 
 ## First-version stable-operation bar (`B48`)
 
