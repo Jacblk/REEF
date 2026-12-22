@@ -1,6 +1,11 @@
 # Stage 2 pilot for solo and paired members
 
-**Proposal only · Deferred · Not run · Authorized spend is zero.**
+**The previous attempt was Inconclusive. The new run is deferred (Not run).
+Authorized spend is zero.**
+
+The [previous pair stopped early](reliability-timeouts.md#stage-2-pair-b).
+Do not resume that session or replace either unknown operation.
+See [candidate qualification](stage-2-qualification.md) for the next run.
 
 Does access to a peer help two members complete more independently checked
 work than two members working alone with the same total time and model
@@ -160,7 +165,7 @@ has no exact `deepseek-flash` rate.
 answer checking still need offline qualification.
 
 - **Stage 1 and authority.** The [native checklist](linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm)
-  still says **Not run**. Review the private drill records against the
+  records a historical pass with limits. Review the private drill records against the
   intended build and corrected template. Keep the five drills on a
   corrected test copy separate from cold boots of the installed package.
   Resolve material gaps and document Stage 1 acceptance before seeking

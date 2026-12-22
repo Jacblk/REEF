@@ -115,7 +115,7 @@ _ERROR_TYPES = frozenset({
     "gaierror", "herror", "SSLError", "SSLEOFError", "SSLCertVerificationError",
     "SSLZeroReturnError", "SSLWantReadError", "SSLWantWriteError", "SSLSyscallError",
     "HTTPException", "RemoteDisconnected", "IncompleteRead", "BadStatusLine", "LineTooLong",
-    "ValueError"})
+    "ValueError", "AssertionError"})
 
 
 def stream_diagnostic(value):

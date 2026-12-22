@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -22,6 +23,32 @@ def stream(response):
 
 
 class DeepSeekResponsesTests(unittest.TestCase):
+    def test_connect_guard_failure_precedes_http_handoff(self):
+        self.model = DeepSeekResponsesModel(self.broker)
+        with (patch("reef.brains._impl.model._connect", side_effect=AssertionError("private")) as connect,
+              patch("http.client.HTTPConnection.request") as request,
+              self.assertRaises(ModelStepError) as caught):
+            self.step()
+        connect.assert_called_once()
+        request.assert_not_called()
+        error = caught.exception
+        self.assertEqual(error.delivery, "not_sent")
+        self.assertFalse(error.uncertain)
+        self.assertEqual(error.stream_observation["received_bytes"], 0)
+        self.assertFalse(error.stream_observation["usage_unknown"])
+        self.assertEqual(error.stream_observation["error_type"], "AssertionError")
+        self.assertNotIn("private", str(error.stream_observation))
+
+    def test_custom_transport_assertion_has_no_proof_of_non_delivery(self):
+        def failed(*args, **kwargs):
+            raise AssertionError("private")
+
+        self.model = DeepSeekResponsesModel(self.broker, transport=failed)
+        with self.assertRaises(ModelStepError) as caught:
+            self.step()
+        self.assertEqual(caught.exception.delivery, "possibly_sent")
+        self.assertTrue(caught.exception.uncertain)
+
     def setUp(self):
         self.broker = CredentialBroker()
         self.broker.register_api("reef-core-deepseek-api-key", lambda: "private-deepseek-fixture-key")

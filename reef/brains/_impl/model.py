@@ -292,7 +292,11 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
         if diagnostic is not None:
             failure.stream_observation = diagnostic
         raise failure from None
-    except (OSError, http.client.HTTPException, ValueError) as error:
+    except (OSError, http.client.HTTPException, ValueError, AssertionError) as error:
+        # A connector may reject admission before returning a socket. Only
+        # this exchange knows whether the HTTP request has been handed off.
+        if isinstance(error, AssertionError) and (sent or phase != "dns"):
+            raise
         # Socket shutdown can surface as EOF, a TLS error or an incomplete read.
         # Check the clock and bytes consumed instead of matching error messages.
         if method != "POST":
@@ -305,7 +309,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             "received_bytes": total, "error_type": type(error).__name__,
             "errno": getattr(error, "errno", None),
             "timeout_ms": max(0, int(settings.get("timeout_seconds", 0) * 1000)),
-            "event_count": events, "usage_unknown": True, "tool_side_effects": False,
+            "event_count": events, "usage_unknown": sent, "tool_side_effects": False,
             "cancel_source": ("interrupt" if clock.cancelled or interrupted is not None and interrupted()
                               else "deadline" if clock.expired else None)}
         if first_byte is not None:
