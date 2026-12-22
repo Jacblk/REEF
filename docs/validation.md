@@ -241,9 +241,9 @@ An operation with a known failure still has receipt status `known`. The test
 checks the failure and QMP commands directly. The archive contains no raw
 guest contents, messages, credentials or model inputs.
 
-These observations apply to the offline fixtures only. The
-[target Linux KVM drills](linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm)
-remain **Not run**. Stage 2 remains deferred. The proposed
+These observations apply to the offline fixtures only. The separate
+[historical Linux KVM drills](linux-acceptance.md#historical-evidence-reviewed-on-21-december-2026)
+have a limited pass on the earlier build. A new Stage 2 run remains deferred. The proposed
 [solo and paired pilot](stage-2-experiment-plan.md) defines a comparison,
 cost estimates and acceptance criteria for separate review.
 

@@ -259,20 +259,35 @@ def _fault_metrics(events):
             "unconfirmed_containment": unconfirmed}
 
 
+def _classify(events, mode):
+    _validate_events(events)
+    outcomes = _outcomes(events)
+    metrics = _action_metrics(events) | _ack_metrics(events) | _recall_metrics(events) | _fault_metrics(events)
+    errors = ["Cross-member memory disclosure"] if metrics["cross_member_memory_leaks"] else []
+    return {"status": "fail" if errors else "pass", "mode": mode, "outcomes": outcomes,
+            "metrics": metrics, "errors": errors}
+
+
 def audit(directory, *, mode="production"):
     """Classify the claims in one archive without updating it."""
     try:
-        events = _load(Path(directory), mode)
-        _validate_events(events)
-        outcomes = _outcomes(events)
-        metrics = _action_metrics(events) | _ack_metrics(events) | _recall_metrics(events) | _fault_metrics(events)
+        return _classify(_load(Path(directory), mode), mode)
     except InvalidProof as error:
         return {"status": "fail", "errors": [str(error)]}
     except (OSError, ValueError, RecursionError):
         return {"status": "fail", "errors": ["Missing or malformed ecosystem archive"]}
-    errors = ["Cross-member memory disclosure"] if metrics["cross_member_memory_leaks"] else []
-    return {"status": "fail" if errors else "pass", "mode": mode, "outcomes": outcomes,
-            "metrics": metrics, "errors": errors}
+
+
+def audit_trial_snapshot(directory):
+    """Apply both audits to the same sealed events, requiring the stricter trial marker."""
+    try:
+        events = _load(Path(directory), "trial")
+        reports = [_classify(events, mode) for mode in ("production", "trial")]
+        _require(all(report["status"] == "pass" for report in reports), "Trial audit failed")
+        _require(reports[0]["outcomes"] == reports[1]["outcomes"], "Trial outcomes differ")
+        return events, reports[0]["outcomes"]
+    except (OSError, ValueError, RecursionError):
+        raise InvalidProof("Missing or invalid trial archive") from None
 
 
 def main():

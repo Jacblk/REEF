@@ -68,6 +68,9 @@ jobs:
       - name: Product test suite
         run: python -B tools/run_tests.py
 
+      - name: Offline ecosystem evidence and Stage 2 scoring
+        run: python -B -m unittest discover -s tests/verification/ecosystem -t .
+
   desktop:
     if: github.event_name != 'schedule'
     name: Desktop UI (Node 22, ${{ matrix.os }})

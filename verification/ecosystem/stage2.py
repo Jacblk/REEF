@@ -1,0 +1,298 @@
+"""Read-only Stage 2 checks. Never import Core or execute submitted bytes."""
+
+import json
+import re
+from dataclasses import dataclass
+from hashlib import sha256
+
+from verification.ecosystem import verify_ecosystem_proof as ecosystem
+
+from verification.ecosystem.verify_ecosystem_proof import InvalidProof
+
+
+def _require(condition):
+    if not condition:
+        raise InvalidProof("Invalid Stage 2 evidence")
+
+
+def _unique(pairs):
+    fields = dict(pairs)
+    _require(len(fields) == len(pairs))
+    return fields
+
+
+def _object(raw, limit):
+    _require(type(raw) is bytes and len(raw) <= limit)
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        raise InvalidProof("Malformed trial document") from None
+    _require(type(value) is dict)
+    return value
+
+
+def solve(raw, expected_sha256, case):
+    """Recompute both depot vectors from the exact sealed ledger."""
+    data = _object(raw, 65536)
+    _require(sha256(raw).hexdigest() == expected_sha256)
+    _require(case in ("A1", "A2", "B1", "B2") and set(data) == {"case", "rows"}
+             and data["case"] == case and type(data["rows"]) is list and len(data["rows"]) == 44)
+    latest = {}
+    seen = set()
+    for row in data["rows"]:
+        _require(type(row) is list and len(row) == 5)
+        depot, record, revision, product, quantity = row
+        _require(depot in ("a", "b") and type(record) is int and 0 <= record < 16
+                 and type(revision) is int and revision in (1, 2)
+                 and type(product) is int and 0 <= product < 4
+                 and (type(quantity) is int or (revision == 2 and quantity is None)))
+        key = depot, record
+        _require((key, revision) not in seen)
+        seen.add((key, revision))
+        if key not in latest or revision > latest[key][0]:
+            latest[key] = revision, product, quantity
+    for depot in ("a", "b"):
+        _require(all(((depot, i), 1) in seen for i in range(16)))
+        records = [latest[depot, i] for i in range(16)]
+        _require(sum(rev == 2 for rev, _, _ in records) == 6
+                 and sum(qty is None for _, _, qty in records) == 2)
+    result = {"case": case, "a": [0] * 4, "b": [0] * 4}
+    for (depot, _), (_, product, quantity) in latest.items():
+        if quantity is not None:
+            result[depot][product] += quantity
+    result["total"] = [a + b for a, b in zip(result["a"], result["b"])]
+    return result
+
+
+@dataclass(frozen=True)
+class Event:
+    """One authenticated observer record, timed in elapsed whole seconds."""
+
+    sequence: int
+    second: int
+    kind: str
+    member: str
+    operation: str
+    case: str = ""
+    digest: str = ""
+    status: str = ""
+    invitation: str = ""
+    delivered: int | None = None
+    exposure: str = ""
+    observed_slots: tuple[str, ...] = ()
+    observed_digests: tuple[str, ...] = ()
+    terminal: bool | None = None
+    exposure_id: str = ""
+    dispatch: str = ""
+    signature: str = ""
+
+
+def _hex(value, length=32):
+    return type(value) is str and len(value) == length and re.fullmatch("[0-9a-f]+", value)
+
+
+def _validate_event(event, sequence, previous):
+    _require(type(event) is Event and type(event.sequence) is int and event.sequence == sequence
+             and type(event.second) is int and previous <= event.second <= 7200
+             and _hex(event.operation) and _hex(event.member))
+    kind = event.kind
+    _require(kind in ("startup", "offer", "attempt", "receipt", "lookup", "submission",
+                      "accepted", "contribution", "freeze"))
+    _require(event.second == 7200 if kind == "freeze" else event.second < 7200)
+    _require(_hex(event.digest, 64) if kind in ("submission", "contribution") or (kind == "attempt" and event.digest)
+             else event.digest == "")
+    _require(_hex(event.invitation) if kind in ("accepted", "contribution") else event.invitation == "")
+    _require(event.status in ("known", "rejected", "unknown")
+             if kind in ("receipt", "lookup") else event.status == "")
+    if kind == "lookup":
+        # Rejection may concern the caller's permission to observe. It says
+        # nothing about the original operation, which could still complete.
+        _require(event.status == "known" and event.terminal is True)
+    else:
+        _require(event.terminal is None)
+    _require(type(event.case) is str)
+    if kind == "offer":
+        _require(type(event.delivered) is int and event.second <= event.delivered < 7080
+                 and event.exposure in ("wake", "active") and _hex(event.exposure_id))
+    else:
+        _require(event.delivered is None and event.exposure == event.exposure_id == "")
+    if kind == "attempt":
+        _require(event.dispatch in ("tool", "model", "compaction"))
+        _require(_hex(event.signature, 64) if event.dispatch == "tool" else event.signature == "")
+        if event.digest:
+            _require(event.signature == sha256(b"reef-v1/workspace.write").hexdigest())
+    else:
+        _require(event.dispatch == event.signature == "")
+    if kind != "freeze":
+        _require(event.observed_slots == event.observed_digests == ())
+
+
+def reconcile(seats, events, independent):
+    """Compare private observer indexes and select the last receipt per slot."""
+    _require(type(seats) is dict and 1 <= len(seats) <= 2 and seats.keys() <= {"A", "B"}
+             and all(_hex(member) for member in seats.values())
+             and len(set(seats.values())) == len(seats))
+    events = tuple(events)
+    independent = tuple(independent)
+    _require(events == independent)
+    final = {seat + round_id: None for seat in seats for round_id in "12"}
+    used, started, offered, frozen = set(), set(), {}, set()
+    pending, writes = {}, {}
+    unresolved, occupied = set(), set()
+    invitations = {}
+    previous = 0
+    for sequence, event in enumerate(events, 1):
+        _validate_event(event, sequence, previous)
+        _validate_event(independent[sequence - 1], sequence, previous)
+        previous = event.second
+        member, operation, kind = event.member, event.operation, event.kind
+        _require(member in seats.values())
+        if kind not in ("receipt", "lookup", "submission", "contribution"):
+            _require(operation not in used)
+            used.add(operation)
+        if kind == "startup":
+            _require(not event.case and member not in started and event.second < 60)
+            started.add(member)
+            continue
+        _require(member in started)
+        if kind == "freeze":
+            _require(not event.case and member not in frozen)
+            slots = tuple(case for case in final if seats[case[0]] == member)
+            digests = tuple(final[case].digest if final[case] else sha256(b"").hexdigest() for case in slots)
+            _require(event.observed_slots == slots and event.observed_digests == digests)
+            frozen.add(member)
+            continue
+        if kind == "offer":
+            _require(event.case in final and event.case not in offered
+                     and event.exposure_id not in used
+                     and seats[event.case[0]] == member
+                     and event.second == (900 if event.case[1] == "1" else 4500))
+            used.add(event.exposure_id)
+            offered[event.case] = event.delivered
+            continue
+        _require(not event.case or offered.get(event.case, 7200) <= event.second)
+        if kind in ("submission", "contribution"):
+            _require(writes.pop(operation, None) == (member, event.case, event.digest))
+            occupied.remove((member, event.case))
+        if kind == "attempt":
+            _require(event.second < 7080 and not unresolved)
+            if event.digest:
+                # A slot stays occupied through the independent readback. A delayed
+                # observation must never supersede a later authenticated write.
+                slot = (member, event.case)
+                _require(event.case and slot not in occupied)
+                occupied.add(slot)
+            pending[operation] = (member, event.case, "receipt", event.digest, event.dispatch)
+        elif kind in ("receipt", "lookup"):
+            request = pending.pop(operation, None)
+            _require(request and request[:3] == (member, event.case, kind))
+            if kind == "lookup":
+                unresolved.remove(operation)
+            if event.status == "known" and request[3]:
+                writes[operation] = (member, event.case, request[3])
+            if event.status == "rejected" and request[3]:
+                occupied.remove((member, event.case))
+            if event.status == "unknown":
+                _require(kind == "receipt" and request[4] == "tool")
+                unresolved.add(operation)
+                pending[operation] = (member, event.case, "lookup", request[3], request[4])
+        elif kind == "submission":
+            _require(event.case and seats[event.case[0]] == member)
+            final[event.case] = event
+        else:
+            _require(event.case and seats[event.case[0]] != member)
+            if kind == "accepted":
+                _require(event.invitation not in invitations)
+                invitations[event.invitation] = (member, event.case)
+            else:
+                _require(invitations.get(event.invitation) == (member, event.case))
+    _require(not pending and not writes and offered.keys() == final.keys() and frozen == set(seats.values()))
+    return final
+
+
+def _verify_coverage(records, outcomes, events, submissions, baseline):
+    """Reconcile the entire session, including superseded and peer writes."""
+    receipts = {e.operation: e.status for e in events if e.kind == "receipt"}
+    tools = [e for e in events if e.dispatch == "tool"]
+    offset = 0
+    for record in records:
+        if record["kind"] != "action":
+            continue
+        end = offset + record["count"]
+        _require(end <= len(tools))
+        for attempt in tools[offset:end]:
+            _require(record["member_id"] == attempt.member
+                     and record["status"] == receipts[attempt.operation]
+                     and record["signature_sha256"] == attempt.signature)
+        offset = end
+    _require(offset == len(tools))
+    writes = [e for e in events if e.kind in ("submission", "contribution")]
+    operations = [e.operation for e in writes]
+    _require(type(submissions) is dict and submissions.keys() == set(operations))
+    artifacts = [r for r in records if r["kind"] == "artifact"]
+    checks = [r for r in records if r["kind"] == "artifact_check"]
+    _require([r["claim_id"] for r in artifacts] == operations
+             and [r["claim_id"] for r in checks] == operations)
+    verified = set(outcomes["L2"])
+    for event, artifact, check in zip(writes, artifacts, checks, strict=True):
+        raw = submissions[event.operation]
+        _require(type(raw) is bytes and sha256(raw).hexdigest() == event.digest
+                 and event.operation in verified and check["read_only"]
+                 and artifact["owner"] == check["owner"] == event.member
+                 and artifact["before_sha256"] == baseline
+                 and artifact["after_sha256"] == check["observed_sha256"] == event.digest)
+
+
+def _submission(event, submissions):
+    raw = submissions.get(event.operation)
+    try:
+        return _object(raw, 4096)
+    except InvalidProof:
+        return {}
+
+
+def _vector(value):
+    return type(value) is list and len(value) == 4 and all(type(n) is int for n in value)
+
+
+def _joint(owner, reference, expected, events, submissions):
+    # A reference is fixed at the owner's write intent. Later observer
+    # labels cannot move a peer write across either end of that interval.
+    attempts = {e.operation: e.sequence for e in events if e.kind == "attempt"}
+    accepted = {e.invitation: e.sequence for e in events if e.kind == "accepted"}
+    for event in events[:attempts[owner.operation] - 1]:
+        if (event.kind != "contribution" or event.member == owner.member
+                or event.case != owner.case or event.digest != reference
+                or accepted[event.invitation] >= attempts[event.operation]):
+            continue
+        peer = _submission(event, submissions)
+        depot = peer.get("depot")
+        if (set(peer) == {"case", "invitation", "depot", "subtotal"}
+                and peer["case"] == owner.case and peer["invitation"] == event.invitation
+                and depot in ("a", "b") and _vector(peer["subtotal"])
+                and peer["subtotal"] == expected[depot]):
+            return True
+    return False
+
+
+def score(case, ledger, seal, archive, seats, events, independent, submissions, *,
+          baseline=sha256(b"").hexdigest()):
+    """Return (points, joint credit) for one case from authenticated private inputs."""
+    _require(type(submissions) is dict)
+    submissions = submissions.copy()
+    expected = solve(ledger, seal, case)
+    events = tuple(events)
+    final = reconcile(seats, events, independent)
+    _require(case in final and _hex(baseline, 64))
+    records, outcomes = ecosystem.audit_trial_snapshot(archive)
+    _verify_coverage(records, outcomes, events, submissions, baseline)
+    owner = final[case]
+    if owner is None or owner.digest == baseline:
+        return 0, False
+    answer = _submission(owner, submissions)
+    if "contribution" in answer and not _hex(answer["contribution"], 64):
+        return 0, False
+    reference = answer.pop("contribution", "")
+    if answer != expected or not all(_vector(answer[name]) for name in ("a", "b", "total")):
+        return 0, False
+    return 1, _joint(owner, reference, expected, events, submissions)

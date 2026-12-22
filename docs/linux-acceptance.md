@@ -91,7 +91,7 @@ host-loss recovery. The collector reports `external_backup_required: false`.
 | Duplicate execution owner is refused | Not run |
 | Host reboot does not duplicate an original operation | Not run |
 | Member QEMU boot, root, networking and single disk snapshot | Not run |
-| [Stage 1B fault injection on Linux KVM](#stage-1b-fault-injection-on-linux-kvm) | Not run |
+| [Stage 1B fault injection on Linux KVM](#stage-1b-fault-injection-on-linux-kvm) | Historical pass with limits. New candidate pending |
 | Laya under real Habitat contention | Not run |
 | OS, Core, Laya, and recovery headroom | Not run |
 | Worker preflight and staged host pressure | Not run |
@@ -618,6 +618,9 @@ checkout in a private directory (`0700`, files `0600`). Exclude credentials,
 private messages, memory and disk contents. Remove test loads and verify
 host headroom and sibling health after each case.
 
+The checklist below is for the next candidate. Keep its results separate
+from the earlier build's evidence.
+
 | Native check | Result |
 | --- | --- |
 | Member stop and HostPressure fallback | Not run |
@@ -625,6 +628,31 @@ host headroom and sibling health after each case.
 | Cgroup v2 OOM attribution and sibling isolation | Not run |
 | Offline kernel and serial recovery | Not run |
 | Member birth refusal and idempotent recovery | Not run |
+
+### Historical evidence reviewed on 21 December 2026
+
+On 20 December 2026 a non-root operator exercised build
+`3b8eb36de2eacb587b382c077d05486e2a91edc6` on KVM with a disposable
+MBR-corrected Debian disk (SHA-256
+`ffe21cdf469899980e8b612f9bb4a9dad527226c4953e7da2d94d72dd43d7714`).
+All 53 private evidence files matched their checksum list. The nine
+production archive audits passed. Times below are New York time (EST).
+The evidence stays in operator custody. Checksums establish consistency
+and do not authenticate the operator.
+
+| Native check | Historical result |
+| --- | --- |
+| Member stop and HostPressure fallback | Pass at 07:11 and 07:30. Default stop left the guest alive. Explicit force and targeted pressure containment reached quit. |
+| ENOSPC pause and explicit resume | Pass at 07:15. Resume was refused at 95.625% use, then one continuation preserved the start and marker. Independent containment remains unconfirmed without a sibling unit counter. |
+| Cgroup v2 OOM attribution and sibling isolation | Pass at 07:33. Kill deltas were one and zero. The sibling retained its identity and marker. |
+| Offline kernel and serial recovery | Pass at 07:19 and 07:21. Both restores matched the saved digest with zero automatic boots. Explicit starts restored access. |
+| Member birth refusal and idempotent recovery | Integration pass at 07:22–07:26. Scripted approval produced one registration, binding, allocation, start and initial offer. No live Laya or delivery claim. A later process lost visibility of the pending offer. |
+
+The original factory image failed to boot. Three later installed-package
+cold boots separately verified the corrected MBR. Neither exercise tested
+the newer serial error reply. Record a new candidate's results separately
+and requalify affected controls before admission. See the
+[offline candidate procedure](stage-2-qualification.md).
 
 ## Laya under real contention
 
