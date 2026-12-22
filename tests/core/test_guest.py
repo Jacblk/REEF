@@ -8,6 +8,7 @@ from pathlib import Path
 import socket
 import struct
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
@@ -343,7 +344,10 @@ class GuestProxyTests(unittest.TestCase):
             "command": ["create-result"], "timeout_seconds": 5}, "operation_id": "a" * 32}
         result = self.session.execute("workspace", command)
         self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["reason"], "guest_operation_unconfirmed")
+        self.assertEqual(result["result"]["cause"], "guest_channel_timeout")
         self.assertNotIn("diagnostic", json.dumps(result))
+        self.assertNotIn("Private transport diagnostic", json.dumps(result))
         fresh = Session(self.context, [GuestWorkspaceAdapter(self.context, self.channel)], authorize=lambda *args: True)
         original = fresh.lookup(result["operation"])
         self.assertEqual(original["status"], "known")
@@ -596,6 +600,49 @@ class GuestProxyTests(unittest.TestCase):
                     "command": ["busy"], "timeout_seconds": 5}, "operation_id": "a" * 32})
         self.assertFalse(issubclass(ContainmentLost, Exception))
         self.assertEqual((self.root / "cgroup.kill").read_text().strip(), "1")
+
+    def test_busy_guest_channel_lock_wait_ends_with_the_exchange_deadline(self):
+        from reef.core._impl.ownership import exclusive_file_lock
+
+        control = self.root / "channel.sock"
+        channel = GuestChannel(control, principal=self.context.principal, scope=self.context.scope,
+                               verify=lambda: True, peer_pid=1, timeout_seconds=0.2)
+        started = time.monotonic()
+        with exclusive_file_lock(control.with_name("guest-channel.lock")):
+            with self.assertRaises(TimeoutError):
+                channel.request("lookup", context=self.context, operation={
+                    "principal": self.context.principal, "scope": self.context.scope,
+                    "capability": "workspace", "version": 1, "operation_id": "a" * 32})
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_serial_handler_failure_returns_unknown_for_the_original_operation(self):
+        operation = "c" * 32
+        written = self.session.execute("workspace", {"version": 1, "action": "write",
+            "arguments": {"path": "note.txt", "content": "kept"}, "operation_id": operation})
+        self.assertEqual(written["status"], "known")
+
+        class Broken:
+            context = self.context
+
+            def correlation(self, request):
+                return guest_runtime.GuestService.correlation(request)
+
+            def handle(self, request):
+                raise RuntimeError("serial handler failed after commit")
+
+        frame = json.dumps({"request_id": "d" * 32, "method": "execute",
+                            "context": {"principal": self.context.principal, "scope": self.context.scope,
+                                        "guest_boot": self.context.guest_boot},
+                            "command": {"version": 1, "action": "write",
+                                        "arguments": {"path": "note.txt", "content": "kept"},
+                                        "operation_id": operation}}).encode()
+        reply = json.loads(guest_runtime.serial_reply(Broken(), frame))
+        self.assertEqual(reply["result"]["status"], "unknown")
+        self.assertEqual(reply["result"]["reason"], "guest_operation_unconfirmed")
+        self.assertEqual(reply["result"]["operation"]["operation_id"], operation)
+        recovered = self.session.lookup(reply["result"]["operation"])
+        self.assertEqual(recovered["status"], "known")
+        self.assertEqual((self.workspace / "note.txt").read_text(), "kept")
 
     def test_missing_command_group_evidence_stops_the_dispatcher(self):
         def launch(command, **kwargs):

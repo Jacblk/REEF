@@ -169,11 +169,12 @@ adds its own CPU and memory peak. A large idle guest has no live processor
 or memory charge after a confirmed stop or before its first launch. Members
 may voluntarily stop their own running guest via `habitat.stop` without
 modifying the saved snapshot. `LinuxQemuDriver.stop` sends ACPI
-`system_powerdown` first: member `habitat.stop` defaults to `force=false` and
-reports `graceful_stop_timed_out` without cutting power if the guest stays
-running, allowing an explicit follow-up with `force=true`; emergency
-`HostPressure` stops and confirmed `snapshot`/`restore` operations default to
-`force=true` and fall back to QMP `quit` after the graceful timeout.
+`system_powerdown` first. An omitted `force` flag means `force=false`:
+graceful timeout reports `graceful_stop_timed_out` and leaves the guest
+running. An explicit follow-up with `force=true` may send QMP `quit`.
+Emergency `HostPressure` stops and confirmed `snapshot`/`restore` operations
+pass `force=true` themselves and may fall back to `quit` after the graceful
+timeout.
 
 ### Network and ports
 

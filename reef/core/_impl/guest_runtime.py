@@ -270,13 +270,45 @@ class GuestService:
         return {"request_id": request_id, "context": binding, "result": result, "operation_complete": complete}
 
 
+def serial_reply(service, raw):
+    """Return one serial frame. A lost reply stays unknown and never retries."""
+    request_id = operation = None
+    binding = {"principal": service.context.principal, "scope": service.context.scope,
+               "guest_boot": service.context.guest_boot}
+    try:
+        request = decode(raw)
+        request_id = service.correlation(request)
+        command = request.get("command") if type(request) is dict else None
+        lookup = request.get("operation") if type(request) is dict else None
+        source = command if type(command) is dict else lookup if type(lookup) is dict else None
+        if type(source) is dict and type(source.get("operation_id")) is str:
+            operation = {"principal": service.context.principal, "scope": service.context.scope,
+                         "capability": "workspace", "version": 1, "operation_id": source["operation_id"]}
+        result = service.handle(request)
+        return json.dumps(json_copy(result, MAX_FRAME), ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8") + b"\n"
+    except Exception:
+        if request_id is None:
+            return None
+        # The original operation may already have committed. Reply unknown so
+        # the host can look up that ID instead of waiting for a silent timeout.
+        result = {"request_id": request_id, "context": binding, "operation_complete": False,
+                  "result": response("unknown", "guest_operation_unconfirmed", operation)}
+        return json.dumps(json_copy(result, MAX_FRAME), ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8") + b"\n"
+
+
 class GuestDispatcher:
     """Only the parent speaks serial. Workers settle the original guest journal."""
 
     def __init__(self, service, *, foreground_seconds=5):
         self.service = service
+        self.context = service.context
         self.foreground_seconds = foreground_seconds
         self.workers = {}
+
+    def correlation(self, request):
+        return self.service.correlation(request)
 
     def reap(self, *, wait=False):
         for pid in list(self.workers):
@@ -378,10 +410,10 @@ def main():
                 while raw and not raw.endswith(b"\n"):
                     raw = control.readline(MAX_FRAME + 2)
                 continue
+            encoded = serial_reply(service, raw)
+            if encoded is None:
+                continue
             try:
-                result = service.handle(decode(raw))
-                encoded = json.dumps(json_copy(result, MAX_FRAME), ensure_ascii=False,
-                                     separators=(",", ":")).encode("utf-8") + b"\n"
                 remaining = memoryview(encoded)
                 while remaining:
                     written = control.write(remaining)
@@ -389,7 +421,7 @@ def main():
                         raise OSError("No progress writing to the serial channel")
                     remaining = remaining[written:]
             except Exception:
-                # No raw traceback or uncertain replacement is sent over serial.
+                # The journal remains authoritative if the serial write fails.
                 continue
 
 

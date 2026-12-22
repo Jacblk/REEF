@@ -6,14 +6,16 @@ additional request body. A link is provenance only. Settlement still requires
 the matching original receipt and does not send another command.
 """
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import json
 import re
+import sqlite3
 import time
 from typing import NamedTuple
 
-from reef._foundation import digest
+from reef._foundation import StatusReadDeadline, digest
+from reef._state_storage import failure_state
 
 
 class _Origin(NamedTuple):
@@ -109,10 +111,46 @@ def _settled(origin, reply):
     return result
 
 
+class ReadDeadline(StatusReadDeadline):
+    """The status read must leave time for the caller's reply."""
+
+
+@contextmanager
+def read_snapshot(database, deadline, *, control_lock=None):
+    """Bound writer contention by elapsed time, including oversleep on virtual hosts."""
+    # SQLite's busy timeout counts requested sleeps. A coarse host timer can
+    # stretch their sum past the client deadline. Retry only snapshot acquisition.
+    while time.monotonic() < deadline:
+        with ExitStack() as stack:
+            try:
+                db = stack.enter_context(database(timeout=0))
+                if control_lock is not None:
+                    # The service index owns its transaction under the control lock.
+                    # Domain stores already open a transaction on entry.
+                    if not control_lock.acquire(timeout=max(0, deadline - time.monotonic())):
+                        raise ReadDeadline
+                    stack.callback(control_lock.release)
+                    stack.enter_context(db)
+                    db.execute("BEGIN")
+                db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            except sqlite3.Error as error:
+                remaining = deadline - time.monotonic()
+                if failure_state(error) != "busy" or remaining <= 0:
+                    raise
+            else:
+                if time.monotonic() >= deadline:
+                    raise ReadDeadline
+                yield db
+                return
+        # Release the connection and control lock before waiting for a writer.
+        time.sleep(min(.05, remaining))
+    raise ReadDeadline
+
+
 def _decision(store, operation, deadline):
     if not store.path.exists():
         return
-    with store._database(timeout=max(0, deadline - time.monotonic())) as db:
+    with read_snapshot(store._database, deadline) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_decisions'").fetchone():
             return
         origin = db.execute("SELECT operation_id,actor,action,member_id,at_ns,fingerprint "
@@ -133,7 +171,7 @@ def _decision(store, operation, deadline):
 
 
 def _resource(store, operation, deadline):
-    with store._database(timeout=max(0, deadline - time.monotonic())) as db:
+    with read_snapshot(store._database, deadline) as db:
         row = db.execute("SELECT fingerprint,response FROM receipt_history WHERE operation_id=?",
                          (operation,)).fetchone()
         if not row:
@@ -153,7 +191,7 @@ def _resource(store, operation, deadline):
 def _human(store, operation, deadline):
     if not store.path.exists():
         return
-    with store._database(timeout=max(0, deadline - time.monotonic())) as db:
+    with read_snapshot(store._database, deadline) as db:
         row = db.execute("SELECT * FROM human_operations WHERE operation_id=?", (operation,)).fetchone()
         if not row:
             return

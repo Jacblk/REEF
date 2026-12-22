@@ -147,6 +147,13 @@ pinned design revision. Current task auditors check the new layout and source
 inventory. They do not provide compatibility for old packages. Changing an auditor or import
 path never repairs missing historical raw data or converts partial acceptance into a pass.
 
+## Reliability of waits and unknown outcomes
+
+[Reliability notes](reliability-timeouts.md) record the VMware timer
+measurements, the Core busy-reply race, and the remaining unconfirmed Stage 2
+and guest-write facts. Offline tests cover classification and original-ID
+lookup. They do not authorize a paid Stage 2 restart.
+
 ## Offline ecosystem audit
 
 Run [the auditor](../verification/ecosystem/verify_ecosystem_proof.py) on a

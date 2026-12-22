@@ -17,7 +17,7 @@ import threading
 import unicodedata
 from weakref import WeakValueDictionary
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 from reef._state_storage import sync_directory
 
 from .birth_requests import BirthRequestStore
@@ -1672,7 +1672,7 @@ class DecisionExecutor:
         _private(self.root, directory=True)
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=timeout)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=sqlite_busy_timeout(timeout))
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA trusted_schema=OFF")

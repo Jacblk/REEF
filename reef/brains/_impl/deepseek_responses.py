@@ -23,7 +23,7 @@ from reef.brains._impl.model import (
 from reef.brains._impl.responses_model import _context_metadata
 from reef.brains._impl.responses_stream import (
     _StreamTerminal, _contains_secret, direct_result, parse_responses_sse)
-from reef.brains.contracts import ModelStepError, valid_model_name
+from reef.brains.contracts import ModelStepError, stream_diagnostic, valid_model_name
 from reef.capabilities.contracts import json_copy
 
 
@@ -163,6 +163,22 @@ class DeepSeekResponsesModel:
             raise
         except _Denied:
             raise ModelStepError("model_permission_revoked", delivery="local") from None
-        except Exception:
+        except Exception as error:
             reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
-            raise ModelStepError(reason, uncertain=True) from None
+            failure = ModelStepError(reason, uncertain=True,
+                                     delivery="response_received" if response_info.get("status") is not None
+                                     else "possibly_sent")
+            diagnostic = stream_diagnostic({
+                "code": reason, "phase": "response_body" if response_info.get("status") is not None else "send",
+                "delivery": failure.delivery, "http_status": response_info.get("status"),
+                "request_id": response_info.get("request_id"), "error_type": type(error).__name__,
+                "errno": getattr(error, "errno", None), "usage_unknown": True,
+                "tool_side_effects": False, "elapsed_ms": response_info.get("elapsed_ms"),
+                "received_bytes": response_info.get("received_bytes"),
+                "first_byte_ms": response_info.get("first_byte_ms"),
+                "last_progress_ms": response_info.get("last_progress_ms"),
+                "event_count": response_info.get("event_count"),
+                "timeout_ms": response_info.get("timeout_ms")})
+            if diagnostic is not None:
+                failure.stream_observation = diagnostic
+            raise failure from None

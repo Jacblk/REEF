@@ -2,6 +2,9 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
+from types import SimpleNamespace
+import time
+import unittest
 from unittest.mock import patch
 
 from reef.habitats._impl.qemu import LinuxQemuDriver
@@ -29,7 +32,7 @@ class _TwoStageDriver:
     def observe(self, allocation):
         return dict(self.processes.get(allocation.start_id, {"state": "unknown"}))
 
-    def stop(self, allocation, *, authorize, force=True):
+    def stop(self, allocation, *, authorize, force=False):
         if authorize() is not True:
             raise PermissionError("Stop authorization denied")
         self.stops.append((allocation.start_id, force))
@@ -114,7 +117,7 @@ class StopAndHardeningTests(HabitatFixture):
         driver = LinuxQemuDriver(timeout_seconds=0.05, graceful_stop_seconds=0.05)
 
         @contextmanager
-        def fake_qmp(_allocation):
+        def fake_qmp(_allocation, timeout=None):
             yield _FakeQmp(status={"running": False, "status": "io-error"}, on_command=commands.append)
 
         with patch.object(driver, "_qmp", fake_qmp):
@@ -148,7 +151,7 @@ class StopAndHardeningTests(HabitatFixture):
         state = {"current": "running"}
 
         @contextmanager
-        def fake_qmp(_allocation):
+        def fake_qmp(_allocation, timeout=None):
             def on_cmd(name):
                 commands.append(name)
                 if name == "system_powerdown":
@@ -156,15 +159,15 @@ class StopAndHardeningTests(HabitatFixture):
             yield _FakeQmp(status={"running": True, "status": "running"}, on_command=on_cmd)
 
         with patch.object(driver, "_qmp", fake_qmp), \
-                patch.object(driver, "observe", lambda _a: {"state": state["current"]}):
+                patch.object(driver, "observe", lambda _a, timeout=None: {"state": state["current"]}):
             res = driver.stop(vm, authorize=lambda: True, force=False)
         self.assertEqual(res["state"], "stopped")
         self.assertEqual(commands, ["system_powerdown"])
 
         # 2. Guest ignores system_powerdown with force=False: returns timeout without quit.
         commands.clear()
-        with patch.object(driver, "_qmp", lambda _a: _qmp_ctx(commands)), \
-                patch.object(driver, "observe", lambda _a: {"state": "running"}):
+        with patch.object(driver, "_qmp", lambda _a, timeout=None: _qmp_ctx(commands)), \
+                patch.object(driver, "observe", lambda _a, timeout=None: {"state": "running"}):
             res = driver.stop(vm, authorize=lambda: True, force=False)
         self.assertEqual(res, {"state": "running", "reason": "graceful_stop_timed_out"})
         self.assertEqual(commands, ["system_powerdown"])
@@ -174,7 +177,7 @@ class StopAndHardeningTests(HabitatFixture):
         state["current"] = "running"
 
         @contextmanager
-        def fallback_qmp(_allocation):
+        def fallback_qmp(_allocation, timeout=None):
             def on_cmd(name):
                 commands.append(name)
                 if name == "quit":
@@ -183,7 +186,7 @@ class StopAndHardeningTests(HabitatFixture):
 
         checks = []
         with patch.object(driver, "_qmp", fallback_qmp), \
-                patch.object(driver, "observe", lambda _a: {"state": state["current"]}):
+                patch.object(driver, "observe", lambda _a, timeout=None: {"state": state["current"]}):
             res = driver.stop(vm, authorize=lambda: checks.append(1) or True, force=True)
         self.assertEqual(res["state"], "stopped")
         self.assertEqual(commands, ["system_powerdown", "quit"])
@@ -192,8 +195,8 @@ class StopAndHardeningTests(HabitatFixture):
         # 4. Authority revoked before fallback quit: raises PermissionError without sending quit.
         commands.clear()
         auth_calls = iter([True, False])
-        with patch.object(driver, "_qmp", lambda _a: _qmp_ctx(commands)), \
-                patch.object(driver, "observe", lambda _a: {"state": "running"}):
+        with patch.object(driver, "_qmp", lambda _a, timeout=None: _qmp_ctx(commands)), \
+                patch.object(driver, "observe", lambda _a, timeout=None: {"state": "running"}):
             with self.assertRaises(PermissionError):
                 driver.stop(vm, authorize=lambda: next(auth_calls), force=True)
         self.assertEqual(commands, ["system_powerdown"])
@@ -206,7 +209,7 @@ class StopAndHardeningTests(HabitatFixture):
         self.assertEqual(commands, [])
         state["current"] = "unknown"
         with patch.object(driver, "_qmp", fallback_qmp), \
-                patch.object(driver, "observe", lambda _a: {"state": state["current"]}):
+                patch.object(driver, "observe", lambda _a, timeout=None: {"state": state["current"]}):
             res = driver.stop(io_vm, authorize=lambda: True, force=True)
         self.assertEqual(res["state"], "stopped")
         self.assertEqual(commands, ["quit"])
@@ -239,6 +242,17 @@ class StopAndHardeningTests(HabitatFixture):
         self.assertEqual(self.driver.stops, [(self.driver.launches[0].start_id, False),
                                              (self.driver.launches[0].start_id, True)])
 
+    def test_omitted_force_does_not_authorize_quit_after_graceful_timeout(self):
+        self.allocate()
+        self.start()
+        self.driver.ignore_graceful = True
+        omitted = self.session.execute("habitats", self.command("stop"))
+        self.assertEqual(omitted["status"], "known", omitted)
+        self.assertEqual(omitted["result"]["operation_state"], "failed")
+        self.assertEqual(omitted["result"]["reason"], "graceful_stop_timed_out")
+        self.assertEqual(omitted["result"]["habitat"]["state"], "running")
+        self.assertEqual(self.driver.stops, [(self.driver.launches[0].start_id, False)])
+
     def test_fallback_quit_confirms_stopped_if_guest_exits_between_graceful_timeout_and_quit(self):
         self.allocate()
         self.start()
@@ -249,7 +263,7 @@ class StopAndHardeningTests(HabitatFixture):
         state = {"current": "running"}
 
         @contextmanager
-        def racing_qmp(_allocation):
+        def racing_qmp(_allocation, timeout=None):
             calls["qmp"] += 1
             if calls["qmp"] == 1:
                 yield _FakeQmp(status={"running": True, "status": "running"}, on_command=lambda _n: None)
@@ -259,7 +273,7 @@ class StopAndHardeningTests(HabitatFixture):
             raise ValueError("Original QMP socket unavailable")
 
         with patch.object(driver, "_qmp", racing_qmp), \
-                patch.object(driver, "observe", lambda _a: {"state": state["current"]}):
+                patch.object(driver, "observe", lambda _a, timeout=None: {"state": state["current"]}):
             res = driver.stop(vm, authorize=lambda: True, force=True)
         self.assertEqual(res["state"], "stopped")
         self.assertEqual(calls["qmp"], 2)
@@ -277,6 +291,28 @@ class StopAndHardeningTests(HabitatFixture):
         self.assertEqual(forced["result"]["operation_state"], "completed")
         self.assertEqual(forced["result"]["habitat"]["state"], "stopped")
         self.assertEqual(forced["result"]["habitat"]["pid"], 3001)
+
+
+class QmpWaitDeadlineTests(unittest.TestCase):
+    def test_wait_stopped_caps_each_qmp_observation_to_the_remaining_deadline(self):
+        vm = SimpleNamespace(start_id="a" * 32, pid=None, process_start=None, host_boot=None)
+        driver = LinuxQemuDriver(timeout_seconds=1.0, graceful_stop_seconds=0.2)
+        budgets = []
+
+        @contextmanager
+        def slow_qmp(_allocation, timeout=None):
+            budgets.append(driver.timeout if timeout is None else timeout)
+            time.sleep(0.05)
+            yield _FakeQmp(status={"running": True, "status": "running"}, on_command=lambda _n: None)
+
+        started = time.monotonic()
+        with patch.object(driver, "_qmp", slow_qmp):
+            result = driver._wait_stopped(vm, 0.2)
+        elapsed = time.monotonic() - started
+        self.assertEqual(result["state"], "running")
+        self.assertTrue(budgets)
+        self.assertTrue(all(budget <= 0.2 + 1e-6 for budget in budgets), budgets)
+        self.assertLess(elapsed, 0.6)
 
 
 @contextmanager

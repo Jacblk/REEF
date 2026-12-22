@@ -161,6 +161,137 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertEqual(client.request("lookup", operation_id=op)["result"]["operation_id"], op)
             self.assertEqual(client.request("events", cursor=cursor)["status"], "known")
 
+    def test_busy_service_snapshot_reports_contention_before_the_client_wait(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        with self.serving(core) as (service, client):
+            self.assertEqual(client.request("snapshot")["status"], "known")
+            with closing(sqlite3.connect(service._path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                start = time.monotonic()
+                reply = client.request("snapshot")
+                self.assertEqual((reply["status"], reply["reason"]), ("unknown", "status_read_busy"))
+                self.assertLess(time.monotonic() - start, 3)
+            self.assertEqual(client.request("snapshot")["status"], "known")
+            self.assertEqual(client.request("connections")["status"], "known")
+
+    def test_busy_lifecycle_status_reports_contention_before_the_client_wait(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        with self.serving(core) as (_, client):
+            created = client.request("governance_change", action="set_public_rule", value={"key": "rule"},
+                                     operation_id=self.op())
+            self.assertEqual(created["status"], "known", created)
+            self.assertTrue(core._decisions.path.exists())
+            with closing(sqlite3.connect(core._decisions.path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                start = time.monotonic()
+                reply = client.request("lifecycle_status")
+                self.assertEqual((reply["status"], reply["reason"]), ("unknown", "status_read_busy"))
+                self.assertLess(time.monotonic() - start, 3)
+            self.assertEqual(client.request("lifecycle_status")["status"], "known")
+
+    def test_busy_worker_receipt_update_does_not_hold_the_control_lock(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        member = "a" * 32
+        with self.serving(core) as (service, client), ThreadPoolExecutor(2) as pool:
+            entered = threading.Event()
+            original = service._database
+
+            def observe(**kwargs):
+                entered.set()
+                return original(**kwargs)
+
+            with closing(sqlite3.connect(service._path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                with patch.object(service, "_database", side_effect=observe):
+                    def update_receipt():
+                        try:
+                            service._perform("activity_stop", {"member_id": member, "operation_id": self.op(),
+                                                               "target_operation_id": self.op()})
+                        except (ValueError, OSError, sqlite3.Error):
+                            pass
+
+                    worker = threading.Thread(target=update_receipt, daemon=True)
+                    worker.start()
+                    self.assertTrue(entered.wait(2))
+                    started = time.monotonic()
+                    connections = client.request("connections")
+                    self.assertEqual(connections["status"], "known", connections)
+                    self.assertLess(time.monotonic() - started, 2)
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+
+    def test_busy_lifecycle_write_returns_before_the_client_wait_without_a_new_operation(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        with self.serving(core) as (_, client):
+            created = client.request("governance_change", action="set_public_rule", value={"key": "rule"},
+                                     operation_id=self.op())
+            self.assertEqual(created["status"], "known", created)
+            operation = self.op()
+            with closing(sqlite3.connect(core._decisions.path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                start = time.monotonic()
+                reply = client.request("governance_change", action="set_public_rule",
+                                       value={"key": "busy"}, operation_id=operation)
+                self.assertEqual(reply["status"], "unknown", reply)
+                self.assertLess(time.monotonic() - start, 3)
+            recovered = client.request("lookup", operation_id=operation)
+            self.assertIn(recovered["status"], {"known", "unknown"})
+            retry = client.request("governance_change", action="set_public_rule",
+                                   value={"key": "busy"}, operation_id=operation)
+            self.assertEqual(retry["status"], "known", retry)
+            self.assertEqual(client.request("lookup", operation_id=operation)["result"]["operation_id"], operation)
+
+    def test_busy_identity_receipt_does_not_hold_the_control_lock(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        with self.serving(core) as (service, client), ThreadPoolExecutor(2) as pool:
+            entered = threading.Event()
+            original = service._database
+
+            def observe(**kwargs):
+                entered.set()
+                return original(**kwargs)
+
+            with closing(sqlite3.connect(service._path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                with patch.object(service, "_database", side_effect=observe):
+                    creating = pool.submit(client.request, "member_rename", member_id="a" * 32,
+                                           display_name="Busy", operation_id=self.op())
+                    self.assertTrue(entered.wait(2))
+                    started = time.monotonic()
+                    connections = client.request("connections")
+                    self.assertEqual(connections["status"], "known", connections)
+                    self.assertLess(time.monotonic() - started, 2)
+                    reply = creating.result(timeout=5)
+                    self.assertEqual(reply["status"], "unknown", reply)
+            self.assertEqual(client.request("connections")["status"], "known")
+
+    def test_busy_submit_does_not_hold_the_control_lock_for_the_sqlite_default_wait(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        member = "a" * 32
+        with self.serving(core) as (service, client), ThreadPoolExecutor(2) as pool:
+            entered = threading.Event()
+            original = service._database
+
+            def observe(**kwargs):
+                entered.set()
+                return original(**kwargs)
+
+            with closing(sqlite3.connect(service._path, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                with patch.object(service, "_database", side_effect=observe):
+                    stopping = pool.submit(client.request, "activity_stop", member_id=member,
+                                           operation_id=self.op(), target_operation_id=self.op())
+                    self.assertTrue(entered.wait(2))
+                    started = time.monotonic()
+                    connections = client.request("connections")
+                    self.assertEqual(connections["status"], "known", connections)
+                    self.assertLess(time.monotonic() - started, 2)
+                    reply = stopping.result(timeout=5)
+                    self.assertEqual(reply["status"], "unknown", reply)
+            self.assertIn(client.request("activity_stop", member_id=member, operation_id=self.op(),
+                                         target_operation_id=self.op())["status"],
+                          {"known", "rejected"})
+
     def test_brief_writer_does_not_lose_lookup_or_block_unrelated_control_requests(self):
         _, core = self.make_core(decision_model=_ScriptedDecisionModel())
         op = self.op()

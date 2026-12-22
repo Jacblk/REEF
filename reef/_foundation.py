@@ -4,13 +4,49 @@ These preserve the existing member registry encoding and directory checks.
 Experiment-specific canonical encodings remain owned by their experiments.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
-from contextlib import contextmanager
 import os
 from pathlib import Path
 import sqlite3
 import stat
+import time
+
+
+class StatusReadDeadline(TimeoutError):
+    """A status read must leave time for the caller's reply."""
+
+
+_status_read_deadline = ContextVar("reef_status_read_deadline", default=None)
+
+
+@contextmanager
+def status_reads(deadline):
+    """Share one monotonic deadline across nested status-store opens."""
+    token = _status_read_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _status_read_deadline.reset(token)
+
+
+control_waits = status_reads
+
+
+def sqlite_busy_timeout(default):
+    """Use a zero busy timeout while a control wait owns the remaining time.
+
+    SQLite counts requested sleeps, so a positive busy timeout can outlast the
+    caller. Control reads and writes retry from the shared deadline instead.
+    """
+    deadline = _status_read_deadline.get()
+    if deadline is None:
+        return default
+    if time.monotonic() >= deadline:
+        raise StatusReadDeadline
+    return 0
 
 
 def canonical(value):

@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 from reef.brains import unparsed_tool_syntax
 from . import collaboration, conversation_storage, conversation_transfer
 from .page_cursor import parse_cursor
@@ -298,7 +298,7 @@ class ConversationStore:
             return
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path, timeout=timeout, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=sqlite_busy_timeout(timeout), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA auto_vacuum=FULL")

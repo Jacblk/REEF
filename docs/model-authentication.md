@@ -267,6 +267,14 @@ A permanent resolution failure ends the step without charging model work.
 
 Once the HTTP request starts, even a timeout before the first response byte
 can represent billable work. Core never resends that POST automatically.
+A received header proves only that a response started. The harness stores a
+privacy-safe `stream_observation` with phase, delivery, status, sanitized
+request ID, original operation ID, model, elapsed time, first-byte and last
+progress times, byte count, event count, timeout policy, usage-unknown,
+tool-side-effect flag, cancel source, and error type when those facts exist.
+It does not store bodies, prompts, reasoning text, or credentials. DeepSeek
+Responses is documented as stateless, so an unconfirmed request cannot be
+fetched later by response ID.
 An empty 408, 503 or 504, a `Retry-After` header, an SSE heartbeat or a closed
 socket cannot authorize a replacement request. A generic 429 follows the access
 hold path. Quota and subscription denials retain their own reasons.

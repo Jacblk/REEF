@@ -6,7 +6,7 @@ import math
 import sqlite3
 
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
-from reef.brains.contracts import provider_diagnostic
+from reef.brains.contracts import provider_diagnostic, stream_diagnostic
 from reef.brains._impl import operation_receipts
 
 
@@ -130,6 +130,8 @@ def terminal_receipt(document):
                 "client_group", "delivery", "possible_duplicate_charge", "rejection_reason") if key in step}
         if diagnostic := provider_diagnostic(step.get("provider_observation")):
             kept["provider_observation"] = diagnostic
+        if observation := stream_diagnostic(step.get("stream_observation")):
+            kept["stream_observation"] = observation
         result["steps"].append(kept)
     for item in document["calls"]:
         kept = {key: item[key] for key in (*dispatch, "operation_id", "reference", "invalidated") if key in item}

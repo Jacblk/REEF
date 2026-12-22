@@ -100,6 +100,67 @@ def provider_diagnostic(value):
     return result
 
 
+_STREAM_PHASES = frozenset({
+    "dns", "tcp", "tls", "send", "response_headers", "response_body", "parse", "persist"})
+_STREAM_CODES = frozenset({
+    "model_dns_resolution_failed", "model_connection_unavailable", "model_connection_failed",
+    "model_tls_failed", "model_first_response_timeout", "model_response_timeout",
+    "model_stream_interrupted", "model_stream_unconfirmed", "model_stream_invalid",
+    "model_response_incomplete", "model_response_too_large", "model_response_encoding_unsupported",
+    "model_interrupted", "model_http_error", "model_permission_revoked"})
+_STREAM_DELIVERY = frozenset({"local", "not_sent", "possibly_sent", "response_received"})
+_ERROR_TYPES = frozenset({
+    "Exception", "OSError", "TimeoutError", "ConnectionError", "ConnectionRefusedError",
+    "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError", "PermissionError",
+    "gaierror", "herror", "SSLError", "SSLEOFError", "SSLCertVerificationError",
+    "SSLZeroReturnError", "SSLWantReadError", "SSLWantWriteError", "SSLSyscallError",
+    "HTTPException", "RemoteDisconnected", "IncompleteRead", "BadStatusLine", "LineTooLong",
+    "ValueError"})
+
+
+def stream_diagnostic(value):
+    """Bound privacy-safe inference transport evidence. Never keep bodies or secrets."""
+    if type(value) is not dict:
+        return None
+    code, phase, delivery = value.get("code"), value.get("phase"), value.get("delivery")
+    if (type(code) is not str or code not in _STREAM_CODES
+            or type(phase) is not str or phase not in _STREAM_PHASES
+            or type(delivery) is not str or delivery not in _STREAM_DELIVERY):
+        return None
+    result = {"code": code, "phase": phase, "delivery": delivery}
+    status = value.get("http_status")
+    if type(status) is int and 100 <= status <= 599:
+        result["http_status"] = status
+    identifier = value.get("request_id")
+    if type(identifier) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", identifier):
+        result["request_id"] = identifier
+    for name in ("elapsed_ms", "received_bytes", "first_byte_ms", "last_progress_ms",
+                 "event_count", "timeout_ms"):
+        number = value.get(name)
+        if type(number) is int and 0 <= number <= 2 ** 31 - 1:
+            result[name] = number
+    for name in ("usage_unknown", "tool_side_effects"):
+        flag = value.get(name)
+        if type(flag) is bool:
+            result[name] = flag
+    operation = value.get("operation_id")
+    if type(operation) is str and re.fullmatch(r"[0-9a-f]{32}", operation):
+        result["operation_id"] = operation
+    model = value.get("model")
+    if type(model) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", model):
+        result["model"] = model
+    cancel = value.get("cancel_source")
+    if cancel in {"interrupt", "deadline", "guard"}:
+        result["cancel_source"] = cancel
+    error_type = value.get("error_type")
+    if type(error_type) is str and error_type in _ERROR_TYPES:
+        result["error_type"] = error_type
+    errno = value.get("errno")
+    if type(errno) is int and -(2 ** 31) <= errno < 2 ** 31:
+        result["errno"] = errno
+    return result
+
+
 class ModelStepError(Exception):
     """Sanitized model failure, distinguishing rejection from uncertain dispatch."""
 

@@ -1,6 +1,7 @@
 """Linux KVM execution and bounded, identity-checked QMP observations."""
 
 from contextlib import contextmanager
+import inspect
 import json
 import os
 import re
@@ -319,12 +320,12 @@ class LinuxQemuDriver:
         return identity
 
     @contextmanager
-    def _qmp(self, allocation):
+    def _qmp(self, allocation, timeout=None):
         path = allocation.qmp_path
         if (path is None or not stat.S_ISSOCK(path.lstat().st_mode)
                 or path.resolve() != path):
             raise ValueError("Original QMP socket unavailable")
-        connection = Qmp(path, self.timeout)
+        connection = Qmp(path, self.timeout if timeout is None else timeout)
         try:
             if (connection.command("query-uuid").get("UUID") != allocation.vm_uuid
                     or connection.command("query-name").get("name") != "reef-" + allocation.member_id):
@@ -339,12 +340,12 @@ class LinuxQemuDriver:
         finally:
             connection.close()
 
-    def observe(self, allocation):
+    def observe(self, allocation, timeout=None):
         child = _CHILDREN.get(allocation.start_id)
         if child is not None and child.poll() is not None:
             del _CHILDREN[allocation.start_id]
         try:
-            with self._qmp(allocation) as qmp:
+            with self._qmp(allocation, timeout=timeout) as qmp:
                 status = qmp.command("query-status")
                 if status.get("running") is True and status.get("status") == "running":
                     return {"state": "running", **qmp.identity}
@@ -372,11 +373,32 @@ class LinuxQemuDriver:
                         return {"state": "stopped"}
             return {"state": "unknown", "reason": "original_qemu_unconfirmed"}
 
+    def _observe_until(self, allocation, deadline):
+        # Each QMP session otherwise receives a fresh driver timeout and can
+        # outlast the outer wait. Substitute drivers keep the one-argument
+        # observe contract.
+        remaining = min(self.timeout, deadline - time.monotonic())
+        if remaining <= 0:
+            return {"state": "unknown", "reason": "original_qemu_unconfirmed"}
+        try:
+            parameters = inspect.signature(self.observe).parameters
+        except (TypeError, ValueError):
+            return self.observe(allocation)
+        if ("timeout" in parameters
+                or any(parameter.kind is inspect.Parameter.VAR_KEYWORD
+                       for parameter in parameters.values())):
+            return self.observe(allocation, timeout=remaining)
+        return self.observe(allocation)
+
     def _wait_stopped(self, allocation, duration):
         deadline = time.monotonic() + duration
         last = {"state": "unknown"}
+        observed = False
         while True:
-            last = self.observe(allocation)
+            if observed and time.monotonic() >= deadline:
+                return last
+            last = self._observe_until(allocation, deadline)
+            observed = True
             if last["state"] == "stopped":
                 return last
             if time.monotonic() >= deadline:
@@ -395,8 +417,12 @@ class LinuxQemuDriver:
     def _wait_running(self, allocation, duration):
         deadline = time.monotonic() + duration
         last = {"state": "unknown"}
+        observed = False
         while True:
-            last = self.observe(allocation)
+            if observed and time.monotonic() >= deadline:
+                return last
+            last = self._observe_until(allocation, deadline)
+            observed = True
             if last["state"] in {"running", "stopped"} or last.get("io_error"):
                 return last
             if time.monotonic() >= deadline:
@@ -418,7 +444,7 @@ class LinuxQemuDriver:
             return result
         return {"state": result["state"], "reason": "original_resume_unconfirmed"}
 
-    def stop(self, allocation, *, authorize, force=True):
+    def stop(self, allocation, *, authorize, force=False):
         if type(force) is not bool:
             raise ValueError("Invalid force stop flag")
         if not allocation.io_error:

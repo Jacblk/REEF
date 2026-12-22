@@ -407,8 +407,10 @@ updating the index can still return a busy response. Background compaction
 yields to a busy index until its next tick.
 Lookup releases the control lock before checking the human, decision and
 resource journals. Waiting for the index and these journals shares one
-deadline from the existing three-second control wait, reserving 100 ms
-to return the result. A longer wait in the caller does not extend this local
+monotonic deadline from the existing three-second control wait, reserving 100 ms
+to return the result. Snapshot acquisition uses a zero SQLite busy timeout and
+retries only while that deadline remains, because a busy handler counts
+requested sleeps rather than elapsed time. A longer wait in the caller does not extend this local
 contention budget. An earlier client deadline can still end the call.
 An explicit `status_read_busy` answer preserves the last verified receipt
 and backs off only the read, with jitter. It does not spend a lost-reply

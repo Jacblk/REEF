@@ -37,7 +37,7 @@ class _ResumableDriver:
     def observe(self, allocation):
         return dict(self.processes.get(allocation.start_id, {"state": "unknown"}))
 
-    def stop(self, allocation, *, authorize, force=True):
+    def stop(self, allocation, *, authorize, force=False):
         if authorize() is not True:
             raise PermissionError("Stop authorization denied")
         self.stops.append((allocation.start_id, force))
@@ -158,7 +158,7 @@ class StorageGateAndResumeTests(HabitatFixture):
         state = {"status": "io-error", "running": False}
 
         @contextmanager
-        def fake_qmp(_allocation):
+        def fake_qmp(_allocation, timeout=None):
             def on_cmd(name):
                 commands.append(name)
                 if name == "cont":
@@ -191,7 +191,7 @@ class StorageGateAndResumeTests(HabitatFixture):
         commands.clear()
 
         @contextmanager
-        def sticky_io_error_qmp(_allocation):
+        def sticky_io_error_qmp(_allocation, timeout=None):
             yield _FakeQmp(status={"running": False, "status": "io-error"}, on_command=commands.append)
 
         with patch.object(driver, "_qmp", sticky_io_error_qmp):
