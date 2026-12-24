@@ -64,7 +64,22 @@ it("drops a refusal that never left the client and keeps polling a lost reply", 
   expect(again.operations).toHaveLength(1);
 });
 
-it("follows an accepted task on a fixed interval and pauses after the query cap", () => {
+it("checks each new active state after one interval even at maximum jitter", () => {
+  const run = { ...draft, kind: "execution", action: "run" };
+  const ledger = beginOperation(emptyLedger(), scope, run, now);
+  const receipt = (state: "accepted" | "running") => ({
+    status: "known" as const, result: { operation_id: operationId, member_id: draft.targetId, action: "run", state },
+  });
+  const accepted = observeReply(ledger, operationId, receipt("accepted"), now, 1);
+  expect(queriesDue(accepted, scope, now + 1499)).toEqual([]);
+  expect(queriesDue(accepted, scope, now + 1500).map(op => op.operationId)).toEqual([operationId]);
+  const unchanged = observeReply(accepted, operationId, receipt("accepted"), now + 1500, 1);
+  expect(queriesDue(unchanged, scope, now + 3000)).toEqual([]);
+  const running = observeReply(unchanged, operationId, receipt("running"), now + 6000, 1);
+  expect(queriesDue(running, scope, now + 7500).map(op => op.operationId)).toEqual([operationId]);
+});
+
+it("preserves acceptance across lost replies and pauses after the query cap", () => {
   let ledger = observeReply(started(), operationId, {
     status: "known", reason: null, result: { operation_id: operationId, state: "accepted", action: "conversation_send" },
   }, now, 0);

@@ -223,9 +223,10 @@ export function observeReply(ledger: OperationLedger, operationId: string, reply
     if ((state === "accepted" || state === "running") && row.operation_id === existing.operationId &&
         existing.kind !== "collaboration" && existing.kind !== "group") {
       const activeReads = existing.phase === state ? Math.min(8, (existing.activeReads ?? 1) + 1) : 1;
+      // Jitter on the first check can miss a full polling cycle.
+      const delay = activeReads === 1 ? CHECK_INTERVAL_MS : backoffDelay(activeReads, random);
       return replace(ledger, {
-        ...existing, phase: state, reason: null, attempts: 0, activeReads,
-        nextCheckAt: now + backoffDelay(activeReads, random), receipt,
+        ...existing, phase: state, reason: null, attempts: 0, activeReads, nextCheckAt: now + delay, receipt,
       });
     }
   }
