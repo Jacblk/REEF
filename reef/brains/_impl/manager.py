@@ -11,7 +11,7 @@ import time
 from uuid import uuid4
 
 from reef.capabilities.contracts import Outcome, json_copy
-from reef._foundation import canonical, digest, safe_directory, sqlite_busy_timeout
+from reef._foundation import canonical, digest, safe_directory, sqlite_busy_timeout, status_deadline
 from reef.members import retention_allows_activity
 from reef.brains.contracts import BackendCall, BackendResult, BrainConnection, TERMINAL
 from reef.brains._impl import operation_receipts, transcripts
@@ -94,17 +94,38 @@ class BrainManager:
                 raise ValueError("Duplicate connection revision")
             protocols.resolve(connection)
             self.connections[key] = connection
+        self._ensure_schema()
+        self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="reef-brain")
+        # Permission replies and cancellation must not queue behind blocked prompts.
+        self._controls = ThreadPoolExecutor(max_workers=4, thread_name_prefix="reef-brain-control")
+        self._lock, self._closed = threading.Lock(), False
+        self._workers, self._lost_workers = set(), set()
+
+    def _ensure_schema(self):
+        # A fresh Core observation constructs a short-lived manager. Check
+        # the last migration's index and legacy rows in one read snapshot.
+        with self._connect(opening=True) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise ValueError("Unknown brain store version")
+            installed = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+            if ({"transcript_retention", "receipt_profiles", "event_identity", "unindexed_events"} <= installed
+                    and not db.execute("SELECT 1 FROM events WHERE item_id IS NULL LIMIT 1").fetchone()):
+                return
         with self._connect(write=True) as db:
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise ValueError("Unknown brain store version")
             transcripts.manager_schema(db)
             operation_receipts.install(db)
             db.execute("CREATE INDEX IF NOT EXISTS operation_events ON events(operation_key)")
-        self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="reef-brain")
-        # Permission replies and cancellation must not queue behind blocked prompts.
-        self._controls = ThreadPoolExecutor(max_workers=4, thread_name_prefix="reef-brain-control")
-        self._lock, self._closed = threading.Lock(), False
-        self._workers, self._lost_workers = set(), set()
+            if not any(row["name"] == "item_id" for row in db.execute("PRAGMA table_info(events)")):
+                db.execute("ALTER TABLE events ADD COLUMN item_id TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS event_identity ON events(operation_key,item_id)")
+            # A pre-upgrade writer omits the identity column. Backfill only
+            # those rows, keeping cursor order and the original event intact.
+            db.execute("CREATE INDEX IF NOT EXISTS unindexed_events ON events(sequence) WHERE item_id IS NULL")
+            while rows := db.execute("SELECT sequence,payload FROM events WHERE item_id IS NULL LIMIT 128").fetchall():
+                db.executemany("UPDATE events SET item_id=? WHERE sequence=?",
+                               ((json.loads(row["payload"]).get("item_id") or "", row["sequence"]) for row in rows))
 
     def close(self, wait=True):
         with self._lock:
@@ -134,11 +155,32 @@ class BrainManager:
                 raise
 
     @contextmanager
-    def _connect(self, write=False):
+    def _connect(self, write=False, *, opening=False):
+        # Retry only snapshot acquisition. No capability, reservation or
+        # caller-supplied transaction may be replayed after the yield.
+        deadline = status_deadline(5)
+        while True:
+            timeout = sqlite_busy_timeout(5)
+            try:
+                db = self._begin(write, opening, timeout)
+            except sqlite3.OperationalError as error:
+                remaining = deadline - time.monotonic()
+                code = getattr(error, "sqlite_errorcode", 0) & 255
+                if timeout or remaining <= 0 or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                time.sleep(min(.01, remaining))
+            else:
+                break
+        with closing(db):
+            yield db
+            if write:
+                db.commit()
+
+    def _begin(self, write, opening, timeout):
         safe_directory(self.root)
         if self.path.is_symlink() or self.path.resolve() != self.path or not self.path.is_file():
             raise ValueError("Brain store is missing or redirected")
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=sqlite_busy_timeout(5), isolation_level=None)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=timeout, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA trusted_schema=OFF")
@@ -146,30 +188,42 @@ class BrainManager:
             db.execute("PRAGMA secure_delete=ON")
             if write:
                 db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_retention'").fetchone():
-                if not write:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_retention'").fetchone():
+                    transcripts.expire_manager(db, None, self.clock() / 1_000_000_000)
+            else:
+                # Check expiry in the very snapshot we return. Only due work
+                # competes for a writer. Recheck after changing transactions.
+                while True:
+                    db.execute("BEGIN")
+                    if opening and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                                  "AND name='transcript_retention'").fetchone():
+                        break
+                    if not db.execute("SELECT 1 FROM transcript_retention t "
+                                      "JOIN operations o ON o.operation_key=t.operation_key "
+                                      "WHERE t.expired=0 AND t.expires<=? LIMIT 1",
+                                      (self.clock() / 1_000_000_000,)).fetchone():
+                        break
+                    db.rollback()
                     db.execute("BEGIN IMMEDIATE")
-                transcripts.expire_manager(db, None, self.clock() / 1_000_000_000)
-                if not write:
+                    transcripts.expire_manager(db, None, self.clock() / 1_000_000_000)
                     db.commit()
-            yield db
-            if write:
-                db.commit()
+            return db
         except BaseException:
-            if write:
-                db.rollback()
-            raise
-        finally:
             db.close()
+            raise
 
-    def _allowed(self, context, action, arguments, operation_id=None):
+    def _allowed(self, context, action, arguments, operation_id=None, *, observe=False):
         try:
             return self.authorize(context, "brains", action, json_copy(arguments), operation_id) is True
         except Exception:
+            if observe:
+                raise
             return False
 
-    def _member(self, context, member_id, *, effect=False):
+    def _member(self, context, member_id, *, effect=False, observe=False):
         result = self.members.execute(context, "read", {"member_id": member_id}, None)
+        if observe and result.status == "unknown":
+            raise OSError("Member authority unavailable")
         if result.status != "known":
             return None
         member = result.result["member"]
@@ -622,9 +676,10 @@ class BrainManager:
                 self._workers.discard(key)
 
     def _guard(self, context, action, arguments, operation_id, generation, check_action, check_arguments):
-        if not self._allowed(context, action, arguments, operation_id):
+        observe = check_action == "model_request"
+        if not self._allowed(context, action, arguments, operation_id, observe=observe):
             return False
-        if self._member(context, arguments["member_id"], effect=True) is None:
+        if self._member(context, arguments["member_id"], effect=True, observe=observe) is None:
             return False
         with self._connect() as db:
             binding = self._binding(db, arguments["member_id"])
@@ -781,7 +836,8 @@ class BrainManager:
                 event.pop("text")
                 event["content_cleared"] = True
             if kind == "output" and "item_id" in event:
-                for row in db.execute("SELECT payload FROM events WHERE operation_key=?", (key,)):
+                for row in db.execute("SELECT payload FROM events WHERE operation_key=? AND item_id=?",
+                                      (key, event["item_id"])):
                     previous = json.loads(row[0])
                     if previous.get("item_id") == event["item_id"]:
                         if previous != event:
@@ -800,8 +856,8 @@ class BrainManager:
             # Store the same UTF-8 representation that passed the frame check.
             # Event JSON is read as data, never used as an operation digest.
             payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-            db.execute("INSERT INTO events(member_id,generation,operation_key,payload) VALUES (?,?,?,?)",
-                       (operation["member_id"], generation, key, payload))
+            db.execute("INSERT INTO events(member_id,generation,operation_key,payload,item_id) VALUES (?,?,?,?,?)",
+                       (operation["member_id"], generation, key, payload, event.get("item_id", "")))
 
     def _finish(self, key, generation, result, *, transaction=None):
         with self._connect(write=True) if transaction is None else nullcontext(transaction) as db:

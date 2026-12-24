@@ -1,5 +1,7 @@
 """The desktop service keeps execution independent of a client's connection."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import sqlite3
 import threading
 import time
@@ -16,6 +18,49 @@ class CoreServiceTests(unittest.TestCase):
     reopen = fixtures.CoreRuntimeTests.reopen
     member = fixtures.CoreRuntimeTests.member
     final = staticmethod(fixtures.CoreRuntimeTests.final)
+
+    def test_waiting_for_model_admission_cannot_outlive_the_control_wait(self):
+        member, op = self.member(), uuid4().hex
+        with CoreService(self.core) as service, ThreadPoolExecutor(1) as pool:
+            with self.core._model_admission_lock, patch("reef.core._impl.service._CONTROL_WAIT_SECONDS", .55):
+                submitted = pool.submit(service.request, "run", member_id=member, operation_id=op,
+                                        objective="Do not dispatch while admission is locked")
+                reply = submitted.result(timeout=1)
+                self.assertEqual(reply["status"], "unknown", reply)
+            self.assertEqual(self.model_requests, [])
+
+    def test_brief_brain_commit_during_reservation_keeps_the_admitted_operation(self):
+        from reef.core._impl import activity
+        from tests.core.test_private_chat import PrivateChatTests
+
+        member, op = self.member(), uuid4().hex
+        self.steps.append(self.final("Only once"))
+        reserve = activity.reserve
+        waiting, release = threading.Event(), threading.Event()
+
+        def pause(core, *args, **options):
+            if not waiting.is_set():
+                waiting.set()
+                self.assertTrue(release.wait(3))
+            return reserve(core, *args, **options)
+
+        def write():
+            self.assertTrue(waiting.wait(3))
+            with closing(sqlite3.connect(self.root / "brains" / "brains.sqlite")) as writer:
+                writer.execute("BEGIN EXCLUSIVE")
+                release.set()
+                time.sleep(.15)
+                writer.commit()
+
+        with CoreService(self.core) as service, patch.object(activity, "reserve", side_effect=pause):
+            with ThreadPoolExecutor(1) as pool:
+                writing = pool.submit(write)
+                admitted = service.request("run", member_id=member, operation_id=op, objective="Original demand")
+                writing.result()
+            self.assertEqual(admitted["status"], "known", admitted)
+            final = PrivateChatTests.completed(self, service, op)["result"]
+            self.assertEqual(final["outcome"].get("operation_state"), "completed", final)
+            self.assertEqual(len(self.model_requests), 1)
 
     def test_failed_completion_receipt_blocks_new_activity_until_reconciliation(self):
         member_id, operation_id = self.member(), uuid4().hex

@@ -175,7 +175,7 @@ def build_plan(context, tools, policy, limit, *, pinned_indices=(), request_inde
         if not visible:
             raise ModelStepError("compaction_no_reducible_history")
         plan.update(groups=visible, group_indices=visible_indices,
-                    chunks=[], next_group=0, next_chunk=0, summary="", state="running")
+                    next_group=0, next_chunk=0, summary="", state="running")
         summary_request(plan, policy, limit, input_budget=input_budget)
         return plan
     except ModelStepError:

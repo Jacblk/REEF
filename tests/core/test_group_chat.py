@@ -430,15 +430,9 @@ class GroupChatTests(unittest.TestCase):
         self.consume_startup_steps = True
         self.steps.extend((self.final("Rest"), self.final("Rest")))
         with CoreService(reopened) as service:
-            for _ in range(2):
-                service.poll_startup_wakes()
-                for target in (member, other):
-                    notice = reopened.startup_wake(target)
-                    if notice["state"] == "accepted":
-                        self.completed(service, notice["operation_id"])
+            fixtures.settle_startup_notices(self, service, member, other)
             for target in (member, other):
                 notice = reopened.startup_wake(target)
-                self.assertEqual(notice["state"], "completed", notice)
                 self.assertNotIn(notice["operation_id"], {wake["operation_id"] for wake in wakes})
             after_restart = service.request("conversation_lookup", operation_id=operation)
             self.assertEqual(after_restart["result"]["wakes"], receipt["result"]["wakes"])

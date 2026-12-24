@@ -56,6 +56,26 @@ class PayloadGuardTests(unittest.TestCase):
         self.assertEqual(self.bound[0]["tools"][0]["type"], "namespace")
         self.assertNotIn("for_payload", self.sent[0])
 
+    def test_buffered_transport_rechecks_before_releasing_a_received_result(self):
+        for outcome, reason in [(False, "model_permission_revoked"), (None, "model_authority_unavailable")]:
+            with self.subTest(outcome=outcome):
+                self.sent.clear()
+
+                def policy(payload):
+                    if not self.sent:
+                        return True
+                    if outcome is None:
+                        raise OSError("private details")
+                    return outcome
+
+                model = OpenAIResponsesModel(self.broker, transport=self.transport)
+                with self.assertRaisesRegex(ModelStepError, reason) as caught:
+                    model.step(model="fixture-model", input_items=self.inputs, tools=self.tools,
+                               credential_ref="key", guard=self.guard(policy))
+                self.assertTrue(caught.exception.uncertain)
+                self.assertEqual(caught.exception.delivery, "response_received")
+                self.assertEqual(len(self.sent), 1)
+
     def test_failed_or_invalid_guard_binding_is_known_unsent(self):
         def broken(**payload):
             raise RuntimeError("Unavailable disclosure policy")
@@ -65,7 +85,7 @@ class PayloadGuardTests(unittest.TestCase):
             with self.subTest(binding=bind):
                 guard = self.guard(lambda payload: True)
                 guard.for_payload = bind
-                with self.assertRaisesRegex(ModelStepError, "model_permission_revoked") as caught:
+                with self.assertRaisesRegex(ModelStepError, "model_authority_unavailable") as caught:
                     model.step(model="fixture-model", input_items=self.inputs, tools=self.tools,
                                credential_ref="key", guard=guard)
                 self.assertFalse(caught.exception.uncertain)

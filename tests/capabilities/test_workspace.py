@@ -1,11 +1,15 @@
 """Workspace tools use delegated paths, current grants and original operations."""
 
 from pathlib import Path
+import errno
+import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from reef.capabilities import Context, Session, WorkspaceAdapter
 
@@ -19,6 +23,182 @@ class WorkspaceTests(unittest.TestCase):
         self.workspace.mkdir(mode=0o700)
         self.journal.mkdir(mode=0o700)
         self.context = Context("member", "delegated", "233cba9d-0c64-47b9-82ad-c75b42d8e2b6")
+
+    def session(self, **options):
+        adapter = WorkspaceAdapter(self.context, self.workspace, journal_root=self.journal, **options)
+        return Session(self.context, [adapter], authorize=lambda *args: True)
+
+    @staticmethod
+    def write_command(content="complete", name="target"):
+        return {"version": 1, "action": "write", "arguments": {"path": name, "content": content},
+                "operation_id": "ab" * 16}
+
+    def test_positive_byte_offset_inside_a_utf8_character_has_a_safe_read_diagnostic(self):
+        session = self.session(member_runner=lambda *args, **kwargs: None)
+        (self.workspace / "note").write_bytes("a中文".encode())
+        command = {"version": 1, "action": "read", "arguments": {"path": "note", "offset_bytes": 2}}
+        self.assertEqual(session.execute("workspace", command)["result"], {"error": "offset_not_utf8_boundary"})
+        command["arguments"]["offset_bytes"] = 4
+        self.assertEqual(session.execute("workspace", command)["result"]["content"], "文")
+        command["arguments"].update(offset_bytes=2, encoding="base64")
+        self.assertTrue(session.execute("workspace", command)["result"]["eof"])
+
+    def test_failed_staging_never_truncates_or_replays_the_target(self):
+        target = self.workspace / "target"
+        target.write_text("old")
+        command = self.write_command()
+        with patch("os.fsync", side_effect=OSError(errno.ENOSPC, "full")):
+            failed = self.session().execute("workspace", command)
+        self.assertEqual(failed["status"], "unknown")
+        self.assertEqual(target.read_text(), "old")
+        self.assertEqual(list(self.workspace.iterdir()), [target])
+        reopened = self.session()
+        self.assertEqual(reopened.lookup(failed["operation"])["status"], "unknown")
+        self.assertEqual(reopened.execute("workspace", command)["status"], "unknown")
+        self.assertEqual(target.read_text(), "old")
+
+    @unittest.skipUnless(os.name == "posix", "directory fsync and executable file modes")
+    def test_lost_parent_sync_has_complete_new_bytes_and_no_second_publication(self):
+        target = self.workspace / "target"
+        target.write_text("old")
+        target.chmod(0o750)
+        sync = os.fsync
+
+        def fail_after_replace(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EIO, "late")
+            sync(fd)
+
+        with patch("os.fsync", fail_after_replace), target.open() as original:
+            result = self.session().execute("workspace", self.write_command())
+            self.assertEqual(original.read(), "old")
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(target.read_text(), "complete")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o750)
+        target.write_text("later")
+        self.assertEqual(self.session().execute("workspace", self.write_command())["status"], "unknown")
+        self.assertEqual(target.read_text(), "later")
+
+    def test_changed_target_during_staging_is_not_overwritten(self):
+        target = self.workspace / "target"
+        target.write_text("old")
+        sync = os.fsync
+
+        def race(fd):
+            sync(fd)
+            target.write_text("concurrent edit")
+
+        with patch("os.fsync", race):
+            result = self.session().execute("workspace", self.write_command())
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(target.read_text(), "concurrent edit")
+        self.assertEqual(list(self.workspace.iterdir()), [target])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX replacement and process death")
+    def test_process_death_during_publication_preserves_the_claim_and_whole_file(self):
+        program = """
+import json, os, sys
+from pathlib import Path
+from reef.capabilities import Context, Session, WorkspaceAdapter
+ctx = Context("member", "delegated", "233cba9d-0c64-47b9-82ad-c75b42d8e2b6")
+root = Path(sys.argv[1])
+adapter = WorkspaceAdapter(ctx, root / "workspace", journal_root=root / "operations")
+session = Session(ctx, [adapter], authorize=lambda *args: True)
+replace = os.replace
+def crash(*args, **kwargs):
+    if sys.argv[2] == "after":
+        replace(*args, **kwargs)
+    os._exit(71)
+os.replace = crash
+session.execute("workspace", json.loads(sys.argv[3]))
+"""
+        for phase, old_or_new, identifier in (("before", "old", "a"), ("after", "complete", "b")):
+            with self.subTest(phase=phase):
+                target = self.workspace / phase
+                target.write_text("old")
+                command = dict(self.write_command(name=phase), operation_id=identifier * 32)
+                child = subprocess.run([sys.executable, "-B", "-c", program, str(self.root), phase,
+                                        json.dumps(command)], cwd=Path(__file__).resolve().parents[2], timeout=10)
+                self.assertEqual(child.returncode, 71)
+                self.assertEqual(target.read_text(), old_or_new)
+                target.write_text("later")
+                session = self.session()
+                replay = session.execute("workspace", command)
+                self.assertEqual(replay["status"], "unknown")
+                self.assertEqual(session.lookup(replay["operation"])["status"], "unknown")
+                self.assertEqual(target.read_text(), "later")
+
+    def test_same_size_edit_of_the_staged_file_is_not_published(self):
+        target = self.workspace / "target"
+        target.write_text("old")
+        sync = os.fsync
+
+        def race(fd):
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                next(self.workspace.glob(".reef-write-*")).write_bytes(b"tampered")
+
+        with patch("os.fsync", race):
+            result = self.session().execute("workspace", self.write_command())
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(target.read_text(), "old")
+
+    @unittest.skipUnless(hasattr(os, "setxattr"), "Linux file attributes")
+    def test_replacement_never_silently_discards_file_attributes(self):
+        target = self.workspace / "target"
+        target.write_text("old")
+        try:
+            os.setxattr(target, "user.fixture", b"preserve")
+        except OSError as error:
+            if error.errno == errno.ENOTSUP:
+                self.skipTest("Filesystem does not support user attributes")
+            raise
+        self.assertEqual(self.session().execute("workspace", self.write_command())["status"], "unknown")
+        self.assertEqual(target.read_text(), "old")
+        self.assertEqual(os.getxattr(target, "user.fixture"), b"preserve")
+
+    def test_directory_cursor_covers_the_tail_and_detects_scope_or_directory_changes(self):
+        session = self.session()
+        for folder in ("left", "right"):
+            (self.workspace / folder).mkdir()
+        names = [f"item-{i:03}" for i in range(129)]
+        for name in reversed(names):
+            (self.workspace / "left" / name).touch()
+
+        def page(**args):
+            result = session.execute("workspace", {"version": 1, "action": "list", "arguments": args})
+            self.assertEqual(result["status"], "known", result)
+            return result["result"]
+
+        first = page(path="left")
+        self.assertEqual(first["entries"], names[:128])
+        token = first["next_cursor"]
+        last = page(path="left", cursor=token)
+        self.assertEqual(last["entries"], names[128:])
+        self.assertFalse(last["truncated"])
+        self.assertEqual(page(path="right", cursor=token)["error"], "directory_changed")
+        (self.workspace / "left" / "added").touch()
+        self.assertEqual(page(path="left", cursor=token)["error"], "directory_changed")
+
+    def test_encoded_command_is_refused_before_claiming_a_write(self):
+        command = self.write_command("字" * 5500)
+        result = self.session().execute("workspace", command)
+        self.assertEqual(result["reason"], "command_too_large")
+        self.assertFalse(list(self.journal.iterdir()))
+        self.assertFalse(list(self.workspace.iterdir()))
+        self.assertEqual(self.session().execute("workspace", self.write_command())["status"], "known")
+
+    def test_escaped_process_output_fits_the_terminal_receipt(self):
+        def runner(*args, **options):
+            return {"exit_code": 42, "stdout": "\x01" * 8192, "stderr": "\x02" * 8192}
+        session = self.session(runner=runner)
+        result = session.execute("workspace", {"version": 1, "action": "run", "operation_id": "ad" * 16,
+            "arguments": {"command": ["escaped"], "timeout_seconds": 1}})
+        self.assertEqual(result["status"], "known", result)
+        self.assertEqual(result["result"]["exit_code"], 42)
+        self.assertTrue(result["result"]["output_truncated"])
+        self.assertLessEqual(len(json.dumps(result["result"], separators=(",", ":")).encode()), 24576)
+        self.assertEqual(session.lookup(result["operation"]), result)
 
     def test_write_then_read_and_lookup_original_after_restart(self):
         adapter = WorkspaceAdapter(self.context, self.workspace, journal_root=self.journal)

@@ -1,6 +1,7 @@
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import policy from "./bridgePolicy.json";
 import type { BridgeIO, PasswordTransport } from "./passwordSsh";
 import type { LocalSetup } from "./local";
 import {
@@ -99,34 +100,26 @@ export function buildSpawnSpec(profile: ConnectionProfile, localRepoRoot: string
   throw new Error(`Unsupported bridge mode: ${profile.mode}`);
 }
 
+type Lane = keyof typeof policy.limits;
+
+function classify(action: string): Lane {
+  if (policy.controls.includes(action)) return "control";
+  return policy.observations.includes(action) ? "observation" : "normal";
+}
+
 interface PendingCall {
+  lane: Lane;
+  size: number;
   resolve: (reply: ServiceReply) => void;
   timer: NodeJS.Timeout;
   operationId?: string;
 }
 
-const DEFAULT_TIMEOUT_MS = 12_000;
-const SLOW_TIMEOUT_MS = 32_000;
-const SLOW_ACTIONS = new Set([
-  "password_change", "human_reset_password", "human_provision", "human_remove", "human_leave_confirm",
-  "human_suspend", "human_resume",
-  "connection_configure", "connection_models", "member_create", "member_remove", "recovery_export_metadata",
-  "migrate_deployment", "rollback_deployment", "termination_stage_b",
-  "allocate",
-  "habitat_configure",
-  "habitat_suggest",
-  "habitat_apply_suggestion",
-  "habitat_snapshot",
-  "habitat_restore",
-  "conversation_send",
-  "conversation_history",
-  "group_read",
-  "account_status",
-  "account_logout",
-  "subscription_check",
-  "account_verify",
-  "account_refresh",
-]);
+// Allow the host to admit, authenticate and settle a reply inside the outer wait.
+const DEFAULT_TIMEOUT_MS = (policy.defaultSeconds + 4) * 1000;
+const SLOW_TIMEOUT_MS = (policy.slowSeconds + 4) * 1000;
+const SLOW_ACTIONS = new Set(policy.slow);
+const MAX_BUFFERED = Object.values(policy.limits).reduce((sum, entry) => sum + entry.bytes, 0);
 
 export type SpawnFn = (command: string, args: string[]) => ChildProcessWithoutNullStreams;
 
@@ -313,7 +306,7 @@ export class BridgeManager {
   private send(
     action: string,
     args: Record<string, unknown>,
-    lane: RequestLane
+    _hint: RequestLane
   ): Promise<ServiceReply> {
     const child = this.child;
     if (!child || child.killed || !child.stdin.writable) {
@@ -326,9 +319,24 @@ export class BridgeManager {
 
     const id = randomUUID();
     // The Python bridge cannot recover a request ID from an oversized line.
+    const group = classify(action);
+    const lane = group === "normal" ? "normal" : "priority";
     const frame = JSON.stringify({ id, lane, action, arguments: args }) + "\n";
-    if (Buffer.byteLength(frame, "utf8") > 2 * 1024 * 1024) {
+    const size = Buffer.byteLength(frame, "utf8");
+    if (size > policy.maxFrame) {
       return Promise.resolve({ status: "rejected", result: null, reason: "bridge_frame_too_large" });
+    }
+    let count = 0;
+    let bytes = size;
+    for (const item of this.pending.values()) {
+      if (item.lane === group) {
+        count++;
+        bytes += item.size;
+      }
+    }
+    const limits = policy.limits[group];
+    if (count >= limits.count || bytes > limits.bytes || child.stdin.writableLength + size > MAX_BUFFERED) {
+      return Promise.resolve({ status: "rejected", result: null, reason: "bridge_overloaded" });
     }
     const operationId = typeof args.operation_id === "string" ? args.operation_id : undefined;
     const timeoutMs = SLOW_ACTIONS.has(action) ? SLOW_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
@@ -345,7 +353,7 @@ export class BridgeManager {
         });
       }, timeoutMs);
 
-      this.pending.set(id, { resolve, timer, operationId });
+      this.pending.set(id, { resolve, timer, operationId, size, lane: group });
 
       child.stdin.write(frame, "utf8", (err) => {
         if (err && this.pending.delete(id)) {

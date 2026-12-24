@@ -16,7 +16,7 @@ from reef._foundation import canonical, digest, safe_directory
 from reef._state_storage import database_files, inspect_database, publish, replace_after_loss, sync_directory
 from reef.capabilities import Context
 from reef.capabilities.contracts import Outcome, json_copy
-from reef.memories.contracts import OrdinaryMemoryProfile, SyntheticMemoryProfile
+from reef.memories.contracts import INITIAL_RECORD_BYTES, OrdinaryMemoryProfile, SyntheticMemoryProfile
 from .capability import MemoriesAdapter
 from . import capacity, influence, practice, recall, sources, storage_leases, trials
 
@@ -92,6 +92,12 @@ class MemoryStore:
             stage = Path(folder) / path.name
             os.close(os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             _initialize_database(stage, profile=profile, scope=scope)
+            if type(profile) is OrdinaryMemoryProfile:
+                profile.validate_initial()
+                reason = capacity.check(profile, capacity.Usage(), capacity.Usage(), stage.stat().st_size,
+                                        shutil.disk_usage(folder).free, INITIAL_RECORD_BYTES)
+                if reason:
+                    raise ValueError(reason)
             if not cls.inspect_store(folder, profile=profile, scope=scope)["healthy"]:
                 raise OSError("Memory initialization could not be verified")
             sync_directory(folder)

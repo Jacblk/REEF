@@ -44,6 +44,10 @@ class WorkerCapacityTests(unittest.TestCase):
         report = self.core.check_resources(peaks=peaks)["result"]
         self.assertEqual(report["limits"]["cpu"], 3)
         self.assertEqual(report["limits"]["memory"], 2)
+        self.assertEqual(report["calculation"]["memory"], {
+            "unit": "MiB", "observed": 8192, "host_reserve": 1024, "laya_reserve": 2048,
+            "runtime_commitments": 0, "occupied_workers": 0, "remaining": 5120, "per_slot": 2560})
+        self.assertEqual(report["calculation"]["cpu"]["remaining"], 6)
         self.assertEqual(report["available_slots"], 2)
         self.assertEqual(report["limiting_reasons"], ["host_memory_capacity"])
         self.assertIsNone(self.core.resource_snapshot()["supply"])

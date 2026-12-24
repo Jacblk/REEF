@@ -159,7 +159,7 @@ class AutonomyStore:
                 (substr(source,1,1)='{' OR instr(response,'"status":')>0)""")
 
     @contextmanager
-    def _database(self):
+    def _database(self, *, snapshot=False):
         current = getattr(self._local, "database", None)
         if current is not None:
             yield current
@@ -169,10 +169,11 @@ class AutonomyStore:
         db = sqlite3.connect(self.path, timeout=sqlite_busy_timeout(10), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA auto_vacuum=FULL")
+            if not snapshot:
+                db.execute("PRAGMA auto_vacuum=FULL")
             db.execute("PRAGMA secure_delete=ON")
             db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN" if snapshot else "BEGIN IMMEDIATE")
             self._local.database = db
             yield db
             db.commit()
@@ -250,16 +251,18 @@ class AutonomyStore:
 
     def read(self, member_id):
         _identifier(member_id)
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             row = db.execute("SELECT * FROM policies WHERE member_id=?", (member_id,)).fetchone()
             if row is None:
                 return _reply("known", {"member_id": member_id, "policy": {**_DEFAULT, "wake_on": []},
                     "version": 0, "adopted_at_ns": None, "state": "resting", "next_at_ns": None,
                     "reason": None, "operation_id": None, "updated_at_ns": None})
             policy = json.loads(row["policy"])
-            self._refresh_pending(db, member_id)
-            active = db.execute("SELECT * FROM operations WHERE member_id=? AND kind='attempt' "
-                "AND state NOT IN ('ended','refused') ORDER BY created_ns LIMIT 1", (member_id,)).fetchone()
+            # Writers retire invalid candidates. An observation filters those
+            # same candidates without consuming a source or claiming work.
+            attempts = db.execute("SELECT * FROM operations WHERE member_id=? AND kind='attempt' "
+                "AND state NOT IN ('ended','refused') ORDER BY created_ns", (member_id,))
+            active = next((item for item in attempts if item["state"] != "pending" or self._valid(db, item)), None)
             state = "resting" if active is None else ("ready" if active["state"] == "pending" else active["state"])
             reason = row["reason"] if active is None else active["reason"]
             if row["reason"] and (active is None or active["state"] == "pending"):
@@ -294,7 +297,7 @@ class AutonomyStore:
                 db.execute(f"DELETE FROM {table} WHERE member_id=?", (member_id,))
 
     def configured_members(self):
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             return [row[0] for row in db.execute("SELECT member_id FROM policies WHERE version>0 ORDER BY member_id")]
 
     def configure(self, member_id, policy, expected_version, operation_id):
@@ -495,7 +498,7 @@ class AutonomyStore:
     def valid(self, member_id, operation_id):
         _identifier(member_id)
         _identifier(operation_id)
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             row = db.execute("SELECT * FROM operations WHERE operation_id=? AND member_id=?",
                              (operation_id, member_id)).fetchone()
             return self._valid(db, row)

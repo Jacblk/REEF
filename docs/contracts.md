@@ -112,6 +112,13 @@ The version 1 capability supports `create`, `read`, `rename`, `remove` and `acti
 - `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations and private material remain for audit. Core requires evidence of no allocation, no previous start or a confirmed stop. Removal never stops external processes.
 - `activate` records and runs one fixed local first activity. Exact replay retains the original activation; an uncertain dispatch cannot become a replacement worker.
 
+Local first-activity inspection never repairs storage. An owned writer
+can let SQLite recover a valid hot DELETE journal for the original
+private database. It verifies file ownership, mode, link count, journal
+shape, database integrity and the member binding. Preserve other sidecars,
+corruption or an absent main database for explicit recovery. A successful
+rollback does not establish whether the original worker ran.
+
 The 4,096-character initial note must fit the entire 16,384-byte UTF-8 JSON
 command, including the name, operation ID and JSON escapes. Core also checks
 the private seed before reserving enrollment or requesting birth priority.
@@ -499,18 +506,27 @@ apply to subsequent turns.
 For new Core turns, `ModelRequestPolicy` sets the serialized request and
 response budgets, first-response wait, idle wait, optional total time and
 bounded retry settings. The initial transport budgets are 32 MiB outbound
-and 1 MiB inbound. A confirmed temporary refusal, transient pre-send
-failure or a timeout before any inference output may lead to another
-live attempt after cancellation and exponential backoff. A previous
-attempt can still be billed. Keep the same dispatch and recipient,
-recheck authority and never replay a tool, partial stream or uncertain
-operation on restart. See [retry eligibility](model-authentication.md#inference-timeouts-and-retry).
+and 1 MiB inbound. Optional per-event and normalized-result limits
+apply separately. A live retry requires evidence of a transient failure
+before inference handoff. After handoff even an empty timeout, a refusal
+or a lost connection cannot authorize another POST. Keep the same dispatch
+and recipient, recheck authority and never replay a tool, partial stream
+or uncertain operation on restart. See [retry eligibility](model-authentication.md#inference-timeouts-and-retry).
 Existing turns without these snapshots keep their prior behavior.
 New Core-managed turns have no ceiling on total elapsed time, model steps
 or tool calls, and no default cumulative journal limit. Existing durable turns
 preserve their saved policy. Members plan their own work using the advisory
 journal estimate in [activity admission](activity-admission.md#turn-policy-storage-and-migration).
 The execution journal no longer claims an entire turn at admission.
+It stores immutable tool receipts once and references them from active
+context and archived steps. Restart checks the receipt identity and
+digest before reconstructing a step. Missing evidence stops recovery.
+Retained-text events have an item identity index. Terminal privacy
+cleanup covers the separate receipts as well as the active document.
+A rejected argument or an unresolved operation can retain a safe reason
+and its original ID without exposing the rejected input. Independent
+results retain their own provenance. Revocation still invalidates every
+dependent disclosure and a model must receive a protocol-valid group.
 Core profiles do not configure a cumulative token ceiling. Synthetic and ordinary
 turns both omit that limit, including when compaction is enabled.
 

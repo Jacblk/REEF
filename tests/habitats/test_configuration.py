@@ -1,5 +1,6 @@
 """QEMU hardware choices and append-only data disks, without native guests."""
 
+from pathlib import Path
 import stat
 from unittest.mock import patch
 
@@ -76,9 +77,12 @@ class HardwareTests(HabitatFixture):
         self.assertEqual(command[command.index("-smp") + 1], "3")
         drives = [command[i + 1] for i, flag in enumerate(command) if flag == "-drive"]
         self.assertEqual(len(drives), 3)
-        self.assertIn(str(vm.disk_path), drives[0])
-        self.assertIn(str(volume), drives[1])
-        self.assertIn(str(vm.data_disks[1][0]), drives[2])
+        # Long Unix socket paths select a runtime-relative launch. Verify the
+        # exact disk identity and ordering for both command representations.
+        for drive, expected in zip(drives, [vm.disk_path, volume, vm.data_disks[1][0]], strict=True):
+            self.assertTrue(drive.startswith("file="))
+            supplied = Path(drive.split(",", 1)[0].removeprefix("file="))
+            self.assertEqual(vm.runtime_dir / supplied, expected)
         self.assertEqual(sum("bootindex=" in item for item in command), 1)
         for drive in drives[1:]:
             self.assertIn("discard=unmap", drive)

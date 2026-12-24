@@ -285,6 +285,8 @@ class CodexSubscriptionTests(unittest.TestCase):
             account_root.parent.mkdir(mode=0o700, exist_ok=True)
             account_root.mkdir(mode=0o700)
             (account_root / "codex").mkdir(mode=0o777)
+            # Exercise an untrusted home even under a restrictive process umask.
+            (account_root / "codex").chmod(0o777)
             denied = self.maintain(service, account)
             self.assertEqual(denied["reason"], "codex_home_untrusted")
             self.assertFalse((self.control / "requests").exists())

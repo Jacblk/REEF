@@ -31,7 +31,7 @@ def _policy(entry):
 
 def upgrade_legacy(profile):
     """Read even the v1 profiles that were writable but rejected on restart."""
-    if {"context_policies", "context_windows", "unresolved_context", "request_policies"} & profile.keys():
+    if {"context_policies", "context_windows", "unresolved_context", "request_policies", "context_disabled"} & profile.keys():
         raise ValueError("Unexpected connection policies in legacy bootstrap")
     configured = profile.pop("context_compaction", None)
     overrides = profile.pop("context_compaction_overrides", {})
@@ -89,6 +89,10 @@ def upgrade_legacy(profile):
 def validate(profile):
     routes = profile.get("connections", {})
     _legacy_windows(profile)
+    for key, disabled in profile.get("context_disabled", {}).items():
+        if (disabled is not True or "credential_ref" not in routes.get(key, {})
+                or key in profile.get("context_policies", {})):
+            raise ValueError("Invalid compaction opt-out")
     for key, entry in profile.get("context_policies", {}).items():
         if key not in routes:
             raise ValueError("Unregistered context policy")
@@ -101,9 +105,25 @@ def validate(profile):
             raise ValueError("Context window differs from saved override")
 
 
+def origin(profile, key):
+    """Only an effort change can reuse the verified window of its credential owner."""
+    policies = profile.get("context_policies", {})
+    if key in policies:
+        return key
+    if key in profile.get("context_disabled", {}) or key in profile.get("context_windows", {}):
+        return None
+    routes = profile.get("connections", {})
+    route = routes.get(key, {})
+    parent = route.get("credential_ref")
+    # validate_routes has already checked protocol, endpoint, owner and credential identity.
+    if parent in policies and routes[parent]["model"] == route["model"]:
+        return parent
+    return None
+
+
 def selected(profile, key):
-    entry = profile.get("context_policies", {}).get(key)
-    return _policy(entry) if entry is not None else None
+    source = origin(profile, key)
+    return _policy(profile["context_policies"][source]) if source is not None else None
 
 
 def _legacy_windows(profile):
@@ -150,14 +170,18 @@ def status(profile):
         if len(overrides) != len(windows):
             result["connection_window_overrides"] = dict(windows)
     if result["enabled"]:
-        for key, entry in profile["context_policies"].items():
-            policy, metadata = _policy(entry)
-            connection = profile["connections"][key]
+        for key, connection in profile["connections"].items():
+            source = origin(profile, key)
+            if source is None:
+                continue
+            policy, metadata = _policy(profile["context_policies"][source])
             model = connection["model"]
             fields = {**asdict(policy), "trigger_tokens": policy.trigger_tokens,
                       "usable_tokens": policy.usable_tokens, "metadata": metadata}
             connections[key] = {"provider": connection["provider"], "endpoint": connection["endpoint"],
                                 "model": model, **fields}
+            if source != key:
+                connections[key]["inherited_from"] = source
             if len(routes[model]) == 1:
                 models[model] = fields
         result.update(version=2, connections=connections, models=models)
@@ -218,12 +242,16 @@ def update(profile, policy, overrides, keys, discover, connection_overrides=None
             else:
                 ContextCompactionPolicy(context_window_tokens=window)
                 windows[matches[0]] = window
+    disabled = dict(profile.get("context_disabled", {}))
     for key in keys:
         if policy is None:
             policies.pop(key, None)
+            if "credential_ref" in profile["connections"][key]:
+                disabled[key] = True
         else:
+            disabled.pop(key, None)
             policies[key] = _entry(policy, windows.get(key), lambda: discover(key))
-    return {**profile, "context_policies": policies, "context_windows": windows}
+    return {**profile, "context_policies": policies, "context_windows": windows, "context_disabled": disabled}
 
 
 def refresh(profile, discover):
@@ -231,14 +259,16 @@ def refresh(profile, discover):
     policies = dict(profile.get("context_policies", {}))
     windows = profile.get("context_windows", {})
     report = {"refreshed": [], "retained": [], "unavailable": []}
+    disabled = dict(profile.get("context_disabled", {}))
     for key in profile.get("connections", {}):
         try:
             value = _entry(AUTO, windows.get(key), lambda: discover(key))
             _policy(value)
         except (AuthRequired, RefreshUnknown, ModelStepError, ValueError, TypeError, OSError):
             # Do not expose catalog diagnostics or use a different credential.
-            report["retained" if key in policies else "unavailable"].append(key)
+            report["retained" if origin(profile, key) is not None else "unavailable"].append(key)
         else:
             report["refreshed"].append(key)
+            disabled.pop(key, None)
             policies[key] = value
-    return {**profile, "context_policies": policies}, report
+    return {**profile, "context_policies": policies, "context_disabled": disabled}, report

@@ -920,6 +920,46 @@ class BirthRequestTests(unittest.TestCase):
         self.assertEqual(core.evaluate_birth_reminders()["result"]["timed_out_request_ids"], [])
         self.assertEqual([m["member_id"] for m in self.members(core)], [approved["result"]["member_id"]])
 
+    def test_legacy_pending_approval_without_review_proof_never_consults_twice(self):
+        self.provision(max_members=1)
+        model = ScriptedDecisionBackend(lambda purpose, projection, candidates: candidates[0]["id"])
+        core = self.open_core(decision_model=model)
+        request, op = self.op(), self.op()
+        core.register_local("first", model="local")
+        core.set_default_connection("first")
+        core.submit_birth_request(self.make_request(request), actor=HUMAN)
+        self.assertEqual(core.create_member("Full", "", self.op())["status"], "known")
+        self.assertEqual(core.approve_birth_request(request, op, actor=HUMAN)["reason"], "capacity_unavailable")
+        # The old writer recorded this before the consultation, with no
+        # way to distinguish a lost response from a pre-dispatch crash.
+        with closing(sqlite3.connect(core._decisions.births.path)) as db, db:
+            pending = {"status": "unknown", "result": None, "reason": "birth_commit_interrupted"}
+            db.execute("UPDATE birth_operations SET response=? WHERE operation_id=?",
+                       (json.dumps(pending), op))
+        reopened = self.open_core(decision_model=model)
+        reopened.expand_capacity(2, self.op())
+        self.assertEqual(reopened.approve_birth_request(request, op, actor=HUMAN), pending)
+        self.assertEqual(len(self.members(reopened)), 1)
+        self.assertEqual(sum(c["purpose"] == "birth_recheck" for c in model.calls), 1)
+
+    def test_original_approval_resumes_after_capacity_change_without_a_second_consultation(self):
+        self.provision(max_members=1)
+        model = ScriptedDecisionBackend(lambda purpose, projection, candidates: candidates[0]["id"])
+        core = self.open_core(decision_model=model)
+        request, op = self.op(), self.op()
+        core.register_local("first", model="local")
+        core.set_default_connection("first")
+        core.submit_birth_request(self.make_request(request), actor=HUMAN)
+        self.assertEqual(core.create_member("Full", "", self.op())["status"], "known")
+        self.assertEqual(core.approve_birth_request(request, op, actor=HUMAN)["reason"], "capacity_unavailable")
+        core = self.open_core(decision_model=model)
+        core.expand_capacity(2, self.op())
+        finished = core.approve_birth_request(request, op, actor=HUMAN)
+        self.assertEqual(finished["result"]["birth_state"], "committed", finished)
+        self.assertEqual(core.approve_birth_request(request, op, actor=HUMAN), finished)
+        self.assertEqual(len(self.members(core)), 2)
+        self.assertEqual(sum(c["purpose"] == "birth_recheck" for c in model.calls), 1)
+
     def test_birth_expires_during_model_recheck_and_releases_admission(self):
         self.provision()
 

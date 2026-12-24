@@ -7,6 +7,7 @@ read-only lookups, isolation and shutdown. Never resume by creating a new gate.
 import re
 from threading import Lock
 from time import monotonic_ns
+from uuid import uuid4
 
 from reef.brains.contracts import ModelRequestBlocked, ModelStepError
 
@@ -35,9 +36,16 @@ class PilotGate:
         self._anchor = None
         self._active = self._frozen = self._stopped = False
         self._used = set()
-        self._pending = set()
+        self._pending = {}
         self._unknown = set()
         self._offered = {}
+        self._control_ids = {profile: uuid4().hex for profile, _, _ in self._plan}
+
+    def bind(self, profile):
+        """Bind a trusted Core dispatch observer to one planned profile."""
+        if profile not in self._control_ids:
+            raise ValueError("Unplanned pilot profile")
+        return _DispatchControl(self, profile, self._control_ids[profile])
 
     def _second(self):
         return (self._clock() - self._anchor) // 10**9 - self._plan[0][2]
@@ -58,11 +66,11 @@ class PilotGate:
         return (self._active and not self._stopped and not self._frozen
                 and profile == self._plan[0][0] and member in self._plan[0][1].values())
 
-    def _claim(self, operation):
+    def _claim(self, operation, member, kind):
         if not _identifier(operation) or operation in self._used:
             return False
         self._used.add(operation)
-        self._pending.add(operation)
+        self._pending[operation] = (member, kind)
         return True
 
     def offer(self, profile, member, case, operation):
@@ -71,7 +79,7 @@ class PilotGate:
             if (not self._current(profile, member) or case not in ("A1", "A2", "B1", "B2")
                     or self._plan[0][1].get(case[0]) != member or case in self._offered
                     or self._second() != (900 if case[1] == "1" else 4500)
-                    or not self._claim(operation)):
+                    or not self._claim(operation, member, "offer")):
                 return False
             self._offered[case] = operation
             return True
@@ -80,12 +88,38 @@ class PilotGate:
         """Check at final handoff. A queued intent is never a send permit."""
         with self._lock:
             return (kind in ("model", "tool", "compaction") and self._current(profile, member)
-                    and 0 <= self._second() < 7080 and self._claim(operation))
+                    and 0 <= self._second() < 7080 and self._claim(operation, member, kind))
 
     def can_dispatch(self, profile, member):
         """A pre-connect check never authorizes the subsequent handoff."""
         with self._lock:
             return self._current(profile, member) and 0 <= self._second() < 7080
+
+    def check(self, profile, member, kind, operation):
+        with self._lock:
+            if not _identifier(operation) or kind not in ("model", "compaction", "tool"):
+                return False
+            if operation in self._used and self._pending.get(operation) != (member, kind):
+                return False
+            # Only a model response already in flight may drain after cutoff.
+            end = 7200 if kind != "tool" and operation in self._pending else 7080
+            return self._current(profile, member) and 0 <= self._second() < end
+
+    def guest_send(self, profile, member, operation):
+        """Recheck the original tool admission after guest connection setup."""
+        with self._lock:
+            if not self._current(profile, member) or not 0 <= self._second() < 7080:
+                return False
+            if operation is None:  # Read-only commands have no guest mutation ID.
+                return (member, "tool") in self._pending.values()
+            return self._pending.get(operation) == (member, "tool")
+
+    def observe(self, profile, operation, status):
+        if not self.settle(operation, status, profile=profile):
+            self.stop()
+            return False
+        with self._lock:
+            return not self._stopped
 
     def model_handoff(self, profile, member, kind, operation):
         """Call once at the POST boundary instead of an assertion or cached permit."""
@@ -94,13 +128,14 @@ class PilotGate:
                 self._stopped = True
                 raise ModelStepError("model_stream_unconfirmed", uncertain=True, delivery="possibly_sent")
             if (kind not in ("model", "compaction") or not self._current(profile, member)
-                    or not 0 <= self._second() < 7080 or not self._claim(operation)):
+                    or not 0 <= self._second() < 7080 or not self._claim(operation, member, kind)):
                 raise ModelRequestBlocked("dispatch_admission_denied")
 
-    def settle(self, operation, status):
+    def settle(self, operation, status, *, profile=None):
         """Record a terminal observation or halt. Lookup remains outside admission."""
         with self._lock:
-            if not _identifier(operation) or operation not in self._pending:
+            if (not _identifier(operation) or operation not in self._pending
+                    or profile is not None and profile != self._plan[0][0]):
                 return False
             if self._second() >= 7200:
                 self._stopped = True
@@ -110,7 +145,7 @@ class PilotGate:
             elif status in ("known", "rejected"):
                 if operation in self._unknown and status == "rejected":
                     return False
-                self._pending.remove(operation)
+                del self._pending[operation]
                 self._unknown.discard(operation)
                 if status == "rejected" and operation in self._offered.values():
                     self._stopped = True
@@ -150,3 +185,25 @@ class PilotGate:
     def stop(self):
         with self._lock:
             self._stopped = True
+
+
+class _DispatchControl:
+    """Observe original external outcomes separately from local resource settlement."""
+
+    def __init__(self, gate, profile, identity):
+        self.gate, self.profile, self.identity = gate, profile, identity
+
+    def check(self, member, kind, operation):
+        return self.gate.check(self.profile, member, kind, operation)
+
+    def guest_send(self, member, operation):
+        return self.gate.guest_send(self.profile, member, operation)
+
+    def handoff(self, member, kind, operation):
+        if kind == "tool":
+            return self.gate.admit(self.profile, member, kind, operation)
+        self.gate.model_handoff(self.profile, member, kind, operation)
+        return True
+
+    def observe(self, operation, status):
+        return self.gate.observe(self.profile, operation, status)

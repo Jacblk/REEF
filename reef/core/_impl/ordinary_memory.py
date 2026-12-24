@@ -396,6 +396,11 @@ class OrdinaryMemoryContext(SyntheticMemoryContext):
         return self._disclose(call, session, payload, manifest)
 
     def dependencies(self, call, session, binding, arguments, outcome):
+        if (binding.get("capability") == "workspace"
+                and binding.get("action") in {"list", "read", "write", "run", "status"}):
+            # Workspace observations are scoped to this delegated guest. The
+            # model step already carries every source used to choose the call.
+            return []
         if (binding.get("capability") == "collaboration" and binding.get("action") in {"status", "inbox", "invite"}
                 and outcome.get("status") == "known"):
             result = outcome["result"]

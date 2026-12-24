@@ -161,6 +161,21 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertEqual(client.request("lookup", operation_id=op)["result"]["operation_id"], op)
             self.assertEqual(client.request("events", cursor=cursor)["status"], "known")
 
+    def test_health_wait_includes_the_active_human_check(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        # Listing the default admin alone needs no database. Let Core
+        # provision a private store before taking the competing writer.
+        self.assertEqual(core.add_human("External", 2124, self.op())["status"], "known")
+        with self.serving(core) as (_, client):
+            self.assertEqual(client.request("humans")["status"], "known")
+            with closing(sqlite3.connect(core.humans.path.as_uri() + "?mode=rw", uri=True, isolation_level=None)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                start = time.monotonic()
+                reply = client.request("snapshot", health_only=True)
+                self.assertEqual((reply["status"], reply["reason"]), ("unknown", "status_read_busy"))
+                self.assertLess(time.monotonic() - start, 3)
+            self.assertEqual(client.request("snapshot", health_only=True)["status"], "known")
+
     def test_busy_service_snapshot_reports_contention_before_the_client_wait(self):
         _, core = self.make_core(decision_model=_ScriptedDecisionModel())
         with self.serving(core) as (service, client):
@@ -264,6 +279,34 @@ class CoreServiceLifecycleTests(unittest.TestCase):
                     reply = creating.result(timeout=5)
                     self.assertEqual(reply["status"], "unknown", reply)
             self.assertEqual(client.request("connections")["status"], "known")
+
+    def test_submit_cannot_renew_the_control_wait_after_authentication(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        op, member = self.op(), "a" * 32
+        with CoreService(core) as service, closing(sqlite3.connect(service._path, isolation_level=None)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            active = core.humans.is_active
+
+            def delayed(person):
+                time.sleep(.24)
+                return active(person)
+
+            with patch("reef.core._impl.service._CONTROL_WAIT_SECONDS", .5), \
+                    patch.object(core.humans, "is_active", delayed):
+                started = time.monotonic()
+                reply = service.request("activity_stop", member_id=member, operation_id=op,
+                                        target_operation_id=self.op())
+                self.assertEqual(reply["status"], "unknown", reply)
+                self.assertLess(time.monotonic() - started, .55)
+            db.rollback()
+            self.assertIsNone(db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (op,)).fetchone())
+
+    def test_status_cannot_wait_for_a_lifecycle_slot_past_the_reply_reserve(self):
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel())
+        with CoreService(core) as service, ThreadPoolExecutor(1) as pool:
+            with service._lock, patch("reef.core._impl.service._CONTROL_WAIT_SECONDS", .3):
+                status = pool.submit(service.request, "birth_status")
+                self.assertEqual(status.result(timeout=.75)["reason"], "status_read_busy")
 
     def test_busy_submit_does_not_hold_the_control_lock_for_the_sqlite_default_wait(self):
         _, core = self.make_core(decision_model=_ScriptedDecisionModel())
@@ -383,6 +426,159 @@ class CoreServiceLifecycleTests(unittest.TestCase):
             self.assertEqual(found["result"]["outcome"]["status"], "rejected")
             self.assertEqual(found["result"]["outcome"]["request_id"], request)
             self.assertNotIn("Private name", str(found))
+
+    def test_slow_reviews_are_visible_before_the_reply_and_settle_once_after_admission(self):
+        entered, release = threading.Event(), threading.Event()
+        slow = []
+
+        def choose(purpose, projection, candidates):
+            if purpose in {"termination_recheck", "birth_queue_order"} or (
+                    slow and purpose == "birth_recheck"):
+                slow.append(purpose)
+                entered.set()
+                release.wait(5)
+            return candidates[0]["id"]
+
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel(choose))
+        operations = []
+        with CoreService(core) as service, ThreadPoolExecutor(1) as pool:
+            requests = [self.op() for _ in range(3)]
+            for request in requests:
+                self.assertEqual(service.request("birth_submit", request_id=request,
+                                                 intent="create_member")["status"], "known")
+            member = service.request("birth_approve", request_id=requests[0],
+                                     operation_id=self.op())["result"]["member_id"]
+            stage = self.op()
+            fields = {"member_id": member, "intent": "terminate"}
+            service.request("termination_stage_a", operation_id=stage, **fields)
+            for action, args in (("termination_stage_b", {**fields, "stage_a_id": stage}),
+                                 ("birth_reorder", {}), ("birth_approve", {"request_id": requests[1]})):
+                with self.subTest(action=action), patch("reef.core._impl.service._CONTROL_WAIT_SECONDS", .35):
+                    op = self.op()
+                    entered.clear()
+                    release.clear()
+                    future = pool.submit(service.request, action, operation_id=op, **args)
+                    try:
+                        self.assertTrue(entered.wait(3))
+                        pending = service.request("lookup", operation_id=op)
+                        self.assertEqual(pending["reason"], "operation_pending", pending)
+                        self.assertEqual(pending["result"]["operation_id"], op)
+                        self.assertEqual(pending["result"]["action"], action)
+                        if action == "birth_approve":
+                            queue = service.request("birth_status")
+                            self.assertEqual(queue["status"], "known", queue)
+                            self.assertIn(requests[1], queue["result"]["queue"])
+                            self.assertFalse(future.done())
+                        time.sleep(.36)
+                    finally:
+                        release.set()
+                    result = future.result(timeout=5)
+                    self.assertEqual(result["status"], "known", result)
+                    self.assertEqual(service.request(action, operation_id=op, **args), result)
+                    operations.append(op)
+        _, core = self.make_core(decision_model=_ScriptedDecisionModel(choose))
+        with CoreService(core) as service:
+            for op in operations:
+                self.assertEqual(service.request("lookup", operation_id=op)["result"]["state"], "settled")
+        self.assertEqual(slow, ["termination_recheck", "birth_queue_order", "birth_recheck"])
+
+    def test_disconnected_observer_recovers_the_original_deferral_without_a_second_review(self):
+        waiting, release = threading.Event(), threading.Event()
+
+        def choose(purpose, projection, candidates):
+            if purpose == "termination_recheck":
+                waiting.set()
+                release.wait(4)
+                return "defer"
+            return candidates[0]["id"]
+
+        model = _ScriptedDecisionModel(choose)
+        root, core = self.make_core(decision_model=model)
+        request, stage, op = self.op(), self.op(), self.op()
+        with self.serving(core) as (_, client):
+            if not isinstance(client, CoreServiceClient):
+                self.skipTest("Requires the protected Unix socket")
+            client.request("birth_submit", request_id=request, intent="create_member")
+            member = client.request("birth_approve", request_id=request, operation_id=self.op())["result"]["member_id"]
+            fields = {"member_id": member, "intent": "terminate"}
+            client.request("termination_stage_a", operation_id=stage, **fields)
+            short = CoreServiceClient(root, timeout_seconds=.4)
+            try:
+                lost = short.request("termination_stage_b", stage_a_id=stage, operation_id=op, **fields)
+                self.assertTrue(waiting.is_set())
+                self.assertEqual(lost["reason"], "service_reply_unknown")
+                self.assertEqual(client.request("lookup", operation_id=op)["reason"], "operation_pending")
+            finally:
+                release.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                found = client.request("lookup", operation_id=op)
+                if found["status"] == "known":
+                    break
+                time.sleep(.02)
+            self.assertEqual(found["result"]["outcome"]["domain_state"], "deferred")
+        _, core = self.make_core(decision_model=model)
+        with CoreService(core) as service:
+            result = service.request("termination_stage_b", stage_a_id=stage, operation_id=op, **fields)
+            self.assertEqual(result["result"]["state"], "deferred")
+        self.assertEqual(sum(c["purpose"] == "termination_recheck" for c in model.calls), 1)
+
+    def test_lost_authority_during_consultation_denies_commit_and_settles_the_original(self):
+        active = True
+
+        def choose(purpose, projection, candidates):
+            nonlocal active
+            if purpose == "termination_recheck":
+                active = False
+                return "pass"
+            return candidates[0]["id"]
+
+        model = _ScriptedDecisionModel(choose)
+        _, core = self.make_core(decision_model=model)
+        request, stage, op = self.op(), self.op(), self.op()
+        with CoreService(core) as service:
+            service.request("birth_submit", request_id=request, intent="create_member")
+            member = service.request("birth_approve", request_id=request, operation_id=self.op())["result"]["member_id"]
+            fields = {"member_id": member, "intent": "terminate"}
+            service.request("termination_stage_a", operation_id=stage, **fields)
+            with patch.object(core.humans, "is_active", side_effect=lambda *_: active):
+                denied = service.request("termination_stage_b", stage_a_id=stage, operation_id=op, **fields)
+            self.assertEqual(denied["reason"], "human_not_authorized")
+            self.assertEqual(service.request("lookup", operation_id=op)["result"]["state"], "refused")
+            replay = service.request("termination_stage_b", stage_a_id=stage, operation_id=op, **fields)
+            self.assertEqual(replay["reason"], "human_not_authorized")
+            self.assertEqual(sum(c["purpose"] == "termination_recheck" for c in model.calls), 1)
+
+    def test_broker_phases_do_not_spend_the_acknowledgement_wait_or_publish_secrets(self):
+        calls = []
+        _, core = self.make_core()
+        op = self.op()
+
+        def host(action, **kwargs):
+            calls.append(action)
+            pending = service.request("lookup", operation_id=op)
+            self.assertEqual(pending["reason"], "operation_pending", pending)
+            self.assertNotIn("privateuser", str(pending))
+            time.sleep(.32)
+            return {"status": "known", "reason": None, "result": {"linux_uid": 40312,
+                                                                   "initial_password": "one-time-secret"}}
+
+        with CoreService(core, account_host=host) as service, patch(
+                "reef.core._impl.service._CONTROL_WAIT_SECONDS", .35):
+            issued = service.request("human_provision", display_name="Private", login_name="privateuser",
+                                     operation_id=op)
+            self.assertEqual(issued["status"], "known", issued)
+            self.assertEqual(issued["result"]["initial_password"], "one-time-secret")
+            replay = service.request("human_provision", display_name="Private", login_name="privateuser",
+                                     operation_id=op)
+            self.assertEqual(replay["status"], "known", replay)
+            self.assertNotIn("initial_password", replay["result"])
+            self.assertEqual(calls, ["prepare", "issue"])
+        _, core = self.make_core()
+        with CoreService(core) as service:
+            receipt = service.request("lookup", operation_id=op)
+            self.assertEqual(receipt["result"]["state"], "settled")
+            self.assertNotIn("one-time-secret", str(receipt))
 
     def test_deferred_stage_b_identifies_the_request_and_retains_the_reason(self):
         def choose(purpose, projection, candidates):

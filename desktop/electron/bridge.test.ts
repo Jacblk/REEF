@@ -166,6 +166,30 @@ describe("Electron bridge & security validation", () => {
     expect(manager.getState()).toMatchObject({ connected: false, profileId: null, mode: null });
   });
 
+  it("bounds mislabeled frames while preserving capacity for interrupt", async () => {
+    const proc = makeFakeChild();
+    const sent: string[] = [];
+    proc.stdin.setEncoding("utf8");
+    proc.stdin.on("data", (chunk: string) => {
+      const frame = JSON.parse(chunk);
+      sent.push(frame.action);
+      if (frame.action !== "conversation_send") proc.stdout.write(JSON.stringify({
+        id: frame.id, reply: { status: "known", result: { bridge_version: 1 }, reason: null },
+      }) + "\n");
+    });
+    const mgr = new BridgeManager("/repo", () => proc);
+    await mgr.connect({ id: "local-1", name: "Local", mode: "local", coreRoot: "/core" });
+    const requests = Array.from({ length: 48 }, () => mgr.request("conversation_send", {}, "priority"));
+    try {
+      expect((await mgr.request("interrupt", {}, "normal")).status).toBe("known");
+      expect(sent.filter(action => action === "conversation_send").length).toBeLessThan(requests.length);
+    } finally {
+      mgr.disconnect();
+    }
+    const replies = await Promise.all(requests);
+    expect(replies.some(r => r.reason === "bridge_overloaded" && r.status === "rejected")).toBe(true);
+  });
+
   it("preserves operation_id as unknown on disconnect without retrying mutations", async () => {
     const proc = makeFakeChild();
     const sentLines: string[] = [];

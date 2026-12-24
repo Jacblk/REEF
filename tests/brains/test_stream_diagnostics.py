@@ -2,8 +2,10 @@
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import ssl
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from reef.brains import CredentialBroker, DeepSeekResponsesModel, ModelStepError
@@ -21,6 +23,31 @@ def completed_stream():
 
 
 class StreamDiagnosticTests(unittest.TestCase):
+    def test_completed_response_with_segmented_optional_suffix(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        model = self.model_for(self.serve(Handler))
+        for line in (b"\n", b"\r\n", b"\r"):
+            frame = completed_stream().replace(b"\n", line)
+            tail = b"data: [DONE]" + line * 2
+            for split in range(len(tail) + 1):
+                with self.subTest(line=line, split=split):
+                    pieces = [frame + tail[:split]]
+                    if split < len(tail):
+                        pieces.append(tail[split:])
+                    with patch("http.client.HTTPResponse.read1", side_effect=pieces):
+                        self.assertEqual(self.step(model)["response_id"], "resp_diag")
+        with patch("http.client.HTTPResponse.read1", side_effect=[frame + frame]):
+            with self.assertRaises(ModelStepError):
+                self.step(model)
+
     def serve(self, handler):
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
@@ -29,18 +56,70 @@ class StreamDiagnosticTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return server
 
-    def model_for(self, server):
+    def test_chunked_message_must_end_before_releasing_a_terminal_result(self):
+        frame = completed_stream()
+        for pieces, accepted in (((frame, b"data: [DONE]\n\n"), True),
+                                 ((frame + frame,), False), ((frame, frame), False),
+                                 ((frame, b"da"), False),
+                                 ((frame, b"data: [DO"), False)):
+            class Handler(BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def do_POST(self):
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    for part in pieces:
+                        self.wfile.write(b"%X\r\n" % len(part) + part + b"\r\n")
+                    self.wfile.write(b"0\r\n\r\n")
+
+                def log_message(self, *args):
+                    pass
+
+            with self.subTest(sizes=list(map(len, pieces))):
+                model = self.model_for(self.serve(Handler))
+                if accepted:
+                    self.assertEqual(self.step(model)["response_id"], "resp_diag")
+                else:
+                    with self.assertRaises(ModelStepError):
+                        self.step(model)
+
+    def test_contradictory_completed_response_never_releases_tools(self):
+        from reef.brains._impl.responses_stream import parse_responses_sse
+
+        for fields in ({"error": {"code": "invalid_api_key"}},
+                       {"incomplete_details": {"reason": "max_output_tokens"}}):
+            response = {"id": "r", "status": "completed", "output": [
+                {"type": "function_call", "name": "write", "call_id": "1", "arguments": "{}"}], **fields}
+            data = "data: " + json.dumps({"type": "response.completed", "response": response}) + "\n\n"
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                parse_responses_sse(data.encode())
+
+    def model_for(self, server, scheme="http"):
         broker = CredentialBroker()
         broker.register_api("reef-core-deepseek-api-key", lambda: "private-deepseek-fixture-key")
 
         def transport(endpoint, *args, **kwargs):
-            return _exchange(urlsplit("http://127.0.0.1:%s/responses" % server.server_port), *args, **kwargs)
+            return _exchange(urlsplit(f"{scheme}://127.0.0.1:{server.server_port}/responses"), *args, **kwargs)
 
         return DeepSeekResponsesModel(broker, transport=transport)
 
     def step(self, model):
         return model.step(model="deepseek-flash", input_items=[{"role": "user", "content": "Hello"}],
                           tools=[], guard=lambda *args: True, timeout_seconds=2)
+
+    def test_tls_refusal_before_send_is_known_unsent_with_a_safe_phase(self):
+        model = self.model_for(self.serve(BaseHTTPRequestHandler), scheme="https")
+        error = ssl.SSLCertVerificationError("private certificate details")
+        with patch("ssl.SSLContext.wrap_socket", side_effect=error), \
+                patch("http.client.HTTPConnection.request") as send, self.assertRaises(ModelStepError) as caught:
+            self.step(model)
+        send.assert_not_called()
+        failure = caught.exception
+        self.assertEqual((failure.reason, failure.uncertain, failure.delivery), ("model_tls_failed", False, "not_sent"))
+        self.assertEqual(failure.stream_observation["phase"], "tls")
+        self.assertNotIn("private", repr(failure.stream_observation))
 
     def test_headers_then_disconnect_are_interrupted_not_a_generic_unknown(self):
         class Handler(BaseHTTPRequestHandler):
@@ -80,6 +159,29 @@ class StreamDiagnosticTests(unittest.TestCase):
         self.assertIn("event_count", observation)
         self.assertNotIn("private-deepseek-fixture-key", json.dumps(observation))
         self.assertNotIn("Hello", json.dumps(observation))
+
+    def test_echoed_credential_is_excluded_from_wire_and_parser_failure_evidence(self):
+        secret = "private-deepseek-fixture-key"
+        for failure in ("parse", "wire"):
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                    self.send_response(200)
+                    self.send_header("x-request-id", "req-" + secret)
+                    if failure == "wire":
+                        self.send_header("Content-Encoding", "gzip")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"type":"response.created"}\n\n')
+
+                def log_message(self, *args):
+                    pass
+
+            with self.subTest(failure=failure), self.assertRaises(ModelStepError) as caught:
+                self.step(self.model_for(self.serve(Handler)))
+            error = caught.exception
+            self.assertEqual(error.delivery, "response_received")
+            self.assertNotIn("request_id", error.stream_observation)
+            self.assertNotIn(secret, str(vars(error)))
 
     def test_oversize_and_unsupported_encoding_keep_distinct_reasons(self):
         class Oversize(BaseHTTPRequestHandler):

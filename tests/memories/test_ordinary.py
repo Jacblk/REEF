@@ -34,6 +34,49 @@ class OrdinaryMemoryTests(unittest.TestCase):
             "record": {"record_id": record_id or uuid4().hex, "kind": "experience", "body": body,
                        "source": self.source}, "adopt": True, "initial": "optional"}, uuid4().hex)
 
+    def test_new_profiles_must_have_usable_logical_physical_and_filesystem_space(self):
+        with self.assertRaises(ValueError):
+            replace(self.profile, max_physical_bytes=65536)
+        with self.assertRaises(ValueError):
+            replace(self.profile, max_member_bytes=1024)
+        legacy = OrdinaryMemoryProfile.from_config({"max_member_bytes": 1024, "max_bytes": 1024,
+                                                     "reserve_bytes": 0, "max_physical_bytes": 65536})
+        self.assertEqual(legacy.max_physical_bytes, 65536)
+        with self.assertRaisesRegex(ValueError, "memory_physical_capacity_exhausted"):
+            self.open(replace(self.profile, max_physical_bytes=131072))
+        self.assertFalse(self.root.exists())
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = 65536
+            with self.assertRaisesRegex(ValueError, "memory_storage_headroom_unavailable"):
+                self.open()
+        self.assertFalse(self.root.exists())
+        store = self.open(replace(self.profile, max_member_bytes=2048, max_physical_bytes=147456))
+        store.keys = RevisionKeys(self.root.parent / "keys")
+        result = store.execute(self.context, "commit", {"expected_head": 0, "record": {
+            "record_id": uuid4().hex, "kind": "experience", "body": "x"}}, uuid4().hex)
+        self.assertEqual(result.status, "known", result)
+        report = self.open().capacity(self.context).result
+        self.assertEqual(report["physical_control_reserve_bytes"], 147456 // 8)
+        self.assertEqual(report["migration_required_free_bytes"], 2 * 147456)
+        self.assertEqual(report["rollback_journal_bytes"], report["physical_bytes"])
+        self.assertIn("physical_growth_available_bytes", report)
+        self.assertIn("filesystem_growth_available_bytes", report)
+        self.assertEqual(report["growth_available_bytes"], min(
+            report[name + "_growth_available_bytes"] for name in ("physical", "filesystem", "member", "global")))
+
+    def test_unavailable_migration_headroom_leaves_source_and_destination_untouched(self):
+        store = self.protected()
+        original = self.commit(store)
+        target = self.root.parent / "expanded"
+        required = store.capacity(self.context).result["migration_required_free_bytes"]
+        with patch("shutil.disk_usage") as usage:
+            usage.return_value.free = required - 1
+            with self.assertRaisesRegex(ValueError, "Insufficient room"):
+                with store.migration(target, profile=self.profile):
+                    self.fail("Unverified destination exposed")
+        self.assertFalse(target.exists())
+        self.assertEqual(store.execute(self.context, "read", original.result["record"]).status, "known")
+
     def test_revision_129_survives_reopen_and_selected_recovery(self):
         store = self.open(replace(self.profile, max_member_bytes=1048576, max_bytes=2097152))
         identity = uuid4().hex
@@ -159,6 +202,19 @@ class OrdinaryMemoryTests(unittest.TestCase):
             usage.side_effect = lambda path: type("Disk", (), {"free": 10 ** 8 if path == self.root else 0})
             self.assertEqual(self.commit(store).reason, "memory_storage_headroom_unavailable")
         self.assertEqual(store.capacity(self.context).result["member_records"], 0)
+
+    def test_many_matching_topics_do_not_reopen_the_same_protected_body_at_page_edges(self):
+        self.profile = replace(self.profile, max_member_bytes=131072)
+        store = self.protected()
+        topics = [f"topic-{i}" for i in range(9)]
+        for index in range(10):
+            result = store.execute(self.context, "commit", {"expected_head": index, "record": {
+                "record_id": uuid4().hex, "kind": "experience", "body": "x", "topics": topics}}, uuid4().hex)
+            self.assertEqual(result.status, "known", result)
+        with patch.object(store.keys, "read", wraps=store.keys.read) as opened:
+            recalled = store.execute(self.context, "recall", {"topics": topics, "limit": 2})
+            self.assertEqual(recalled.result["minimum_events"], 10)
+            self.assertEqual(opened.call_count, 10)
 
     def test_recall_counts_eligible_events_across_pages(self):
         store = self.open(replace(self.profile, max_member_bytes=1048576, max_bytes=2097152))

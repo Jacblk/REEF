@@ -128,6 +128,51 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(model.requests[1]["input_items"][-1]["type"], "function_call_output")
         self.assertEqual(json.loads(model.requests[2]["input_items"][-1]["output"])["result"], {"total": 11})
 
+    def test_opaque_guest_lookup_on_resume_closes_control_before_the_next_request(self):
+        from reef.brains import ModelRequestPolicy
+
+        observed = []
+
+        class Control:
+            identity = uuid4().hex
+
+            def check(self, *args):
+                return not any(status == "unknown" for _, status in observed)
+
+            handoff = check
+
+            def observe(self, op, status):
+                observed.append((op, status))
+                return self.check()
+
+        class Guest(CounterAdapter):
+            name = "workspace"
+
+            def execute(self, action, arguments, operation_id):
+                super().execute(action, arguments, operation_id)
+                raise KeyboardInterrupt
+
+            def lookup(self, operation_id):
+                self.lookups.append(operation_id)
+                return Outcome("unknown", reason="guest_operation_unconfirmed")
+
+        def request(args):
+            args["attempt"].handoff()
+            return choose("workspace.add", {"amount": 1})(args)
+
+        guest = Guest(self.member_context)
+        self.session = Session(self.member_context, [guest], authorize=lambda *_: True)
+        model = ScriptedModel(request, final("Must not send"))
+        options = dict(guest_workspace=True, request_policy=ModelRequestPolicy(), dispatch_control=Control())
+        with self.assertRaises(KeyboardInterrupt):
+            self.backend(model, **options).submit(self.call, "One action", self.events.append, self.guard)
+        result = self.backend(model, **options).resume(
+            replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(observed[-1], (guest.dispatches[0], "unknown"))
+        self.assertEqual(result.state, "held")
+        self.assertEqual(guest.lookups, guest.dispatches)
+        self.assertEqual((len(model.requests), guest.total), (1, 1))
+
     def test_timeout_after_a_real_tool_result_does_not_repeat_the_tool(self):
         from reef.brains import ModelRequestPolicy
         from reef.brains._impl.inference import Transient
@@ -579,6 +624,33 @@ class HarnessTests(unittest.TestCase):
         outputs = [item for item in context if item.get("type") == "function_call_output"]
         self.assertEqual(json.loads(outputs[0]["output"])["result"], {"total": 11})
         self.assertNotIn("Text-only fallback", json.dumps(context))
+
+    def test_cli_preflight_and_first_output_are_separate_but_share_the_total_deadline(self):
+        from unittest.mock import patch
+        from reef.brains import CodingCliModel, ModelRequestPolicy
+        from reef.brains._impl.inference import Attempt
+        from reef.brains._impl import request_clock
+
+        observed = []
+        now = 10
+
+        def exchange(model, data, deadline, limit, interrupted, check):
+            nonlocal now
+            now += 4
+            check()
+            observed.append((deadline, check.response_clock.deadline))
+            check()
+            return '{"answer":"OK"}', {"input_tokens": 1, "output_tokens": 1}
+
+        adapter = CodingCliModel(exchange, endpoint="fixture-cli", serialize=lambda data: (data, len(data)))
+        with patch.object(request_clock, "time") as clock:
+            clock.monotonic.side_effect = lambda: now
+            for total in (None, 17):
+                now = 10
+                adapter.step(model="test", input_items=[{"role": "user", "content": "Hi"}], tools=[],
+                    timeout_seconds=5, guard=lambda *_: True,
+                    attempt=Attempt(ModelRequestPolicy(first_response_seconds=5), total))
+        self.assertEqual(observed, [(15, 19), (15, 17)])
 
     def test_oversized_serialized_client_request_holds_without_charging_a_model_step(self):
         from reef.brains import CodingCliModel, ModelRequestPolicy

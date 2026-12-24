@@ -522,9 +522,12 @@ class DecisionExecutor:
                 pending = canonical(_reply("unknown", reason="decision_unresolved"))
                 if not (direct or releasing or resume_review):
                     db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, pending))
+                    domain_receipts.bind_decision(db, operation_id, fingerprint)
                     if action in _CONTROLS and normalized["kind"] == "member":
                         db.execute("INSERT INTO member_control_requests VALUES (?,?)",
                                    (operation_id, normalized["member_id"]))
+            if not (direct or releasing):
+                domain_receipts.admitted(operation_id)
             try:
                 if resume_review:
                     prepared = self._stage_b(operation_id, normalized, member_id, intent, stage_a_id,
@@ -537,8 +540,12 @@ class DecisionExecutor:
                 if direct or releasing or resume_review:
                     raise
                 with self._database(write=True) as db:
-                    db.execute("DELETE FROM operations WHERE operation_id=? AND response=?",
-                               (operation_id, pending))
+                    deleted = db.execute("DELETE FROM operations WHERE operation_id=? AND response=?",
+                                         (operation_id, pending))
+                    if deleted.rowcount and db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE name='service_decisions'").fetchone():
+                        db.execute("DELETE FROM service_decisions WHERE operation_id=? AND fingerprint=?",
+                                   (operation_id, fingerprint))
                 raise
 
             needs_ledger = callable(prepared) and (
@@ -552,7 +559,11 @@ class DecisionExecutor:
                     if prior is not None:
                         return prior
                     db.execute("INSERT INTO operations VALUES (?,?,?)", (operation_id, fingerprint, pending))
-                result = prepared(db) if callable(prepared) else prepared
+                if action == "termination_stage_b" and (
+                        not domain_receipts.authorized() or not self._can_act_on_member(normalized, member_id)):
+                    result = _reply("rejected", reason="human_not_authorized")
+                else:
+                    result = prepared(db) if callable(prepared) else prepared
                 self._finish(db, operation_id, result)
                 domain_receipts.bind_decision(db, operation_id, fingerprint)
 

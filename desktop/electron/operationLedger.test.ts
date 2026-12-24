@@ -64,7 +64,22 @@ it("drops a refusal that never left the client and keeps polling a lost reply", 
   expect(again.operations).toHaveLength(1);
 });
 
-it("follows an accepted task on a fixed interval and pauses after the query cap", () => {
+it("checks each new active state after one interval even at maximum jitter", () => {
+  const run = { ...draft, kind: "execution", action: "run" };
+  const ledger = beginOperation(emptyLedger(), scope, run, now);
+  const receipt = (state: "accepted" | "running") => ({
+    status: "known" as const, result: { operation_id: operationId, member_id: draft.targetId, action: "run", state },
+  });
+  const accepted = observeReply(ledger, operationId, receipt("accepted"), now, 1);
+  expect(queriesDue(accepted, scope, now + 1499)).toEqual([]);
+  expect(queriesDue(accepted, scope, now + 1500).map(op => op.operationId)).toEqual([operationId]);
+  const unchanged = observeReply(accepted, operationId, receipt("accepted"), now + 1500, 1);
+  expect(queriesDue(unchanged, scope, now + 3000)).toEqual([]);
+  const running = observeReply(unchanged, operationId, receipt("running"), now + 6000, 1);
+  expect(queriesDue(running, scope, now + 7500).map(op => op.operationId)).toEqual([operationId]);
+});
+
+it("preserves acceptance across lost replies and pauses after the query cap", () => {
   let ledger = observeReply(started(), operationId, {
     status: "known", reason: null, result: { operation_id: operationId, state: "accepted", action: "conversation_send" },
   }, now, 0);
@@ -100,6 +115,39 @@ it("settles a saved message without minting another id and restores a submit aft
   expect(queriesDue(reloaded, scope, now + 10)).toHaveLength(1);
   expect(lookupAction("message")).toBe("conversation_lookup");
   expect(lookupAction("execution")).toBe("lookup");
+});
+
+it("retains unresolved IDs across restarts and ages from settlement", () => {
+  const day = 86_400_000;
+  const run = { ...draft, kind: "execution", action: "run" };
+  const running = { operation_id: operationId, member_id: draft.targetId, state: "running", action: "run" };
+  const start = beginOperation(emptyLedger(), scope, run, now);
+  const active = observeReply(start, operationId, { status: "known", result: running }, now);
+  const lost = observeReply(start, operationId, { status: "unknown", result: null }, now);
+  for (const ledger of [start, active, lost]) {
+    for (const age of [30 * day + 1, 31 * day, 365 * day]) {
+      const after = awaken(sanitizeLedger(ledger), now + age);
+      expect(queriesDue(after, scope, now + age).map(row => row.operationId)).toEqual([operationId]);
+    }
+  }
+  const end = now + 365 * day;
+  const done = sanitizeLedger(observeReply(active, operationId, { status: "known",
+    result: { ...running, state: "settled" } }, end));
+  expect(visibleOperations(done, scope, end + 30 * day)).toHaveLength(1);
+  expect(visibleOperations(done, scope, end + 31 * day)).toHaveLength(0);
+});
+
+it("checks the oldest due IDs first and slows unchanged running observations", () => {
+  const run = { ...draft, kind: "execution", action: "run" };
+  let ledger = beginOperation(emptyLedger(), scope, run, now);
+  const running = { operation_id: operationId, member_id: draft.targetId, state: "running", action: "run" };
+  for (let i = 0; i < 8; i++) ledger = observeReply(ledger, operationId, { status: "known", result: running }, now);
+  expect(ledger.operations[0].nextCheckAt).toBeGreaterThan(now + CHECK_INTERVAL_MS);
+  for (let i = 1; i <= 8; i++) {
+    ledger = rememberOperation(ledger, scope, { ...draft, operationId: i.toString().repeat(32) }, now + i);
+  }
+  expect(queriesDue(ledger, scope, now + 99_999).map(row => row.operationId)).toEqual(
+    ["1", "2", "3"].map(id => id.repeat(32)));
 });
 
 it("reserves capacity per person, profile and host without dropping unresolved IDs", () => {

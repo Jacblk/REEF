@@ -140,12 +140,14 @@ class MemberCapacityTests(unittest.TestCase):
 
     def test_active_quota_refresh_does_not_reset_an_unknown_original_activation(self):
         local = LocalRuntime(self.root / "private")
+        observed = []
 
         class PendingRuntime:
             prepare = local.prepare
             inspect_prepared = local.inspect_prepared
 
             def observe(self, member_id, activation_id):
+                observed.append(member_id)
                 return {"state": "unknown"}
 
             def start(self, *args, **kwargs):
@@ -158,10 +160,15 @@ class MemberCapacityTests(unittest.TestCase):
         original_id, next_id = uuid4().hex, uuid4().hex
         original = registry.execute(self.context, "activate", {"member_id": first}, original_id)
         self.assertEqual(original.result["operation_state"], "unknown")
+        observed.clear()
         self.assertEqual(registry.execute(self.context, "activate", {"member_id": second}, next_id).reason,
                          "activity_capacity_unavailable")
+        self.assertEqual(observed, [first])
         self.grow(registry=self.open())
+        observed.clear()
         self.assertEqual(registry.execute(self.context, "activate", {"member_id": second}, next_id).status, "known")
+        # Both activities can fit even if the first is still unresolved.
+        self.assertNotIn(first, observed)
         self.assertEqual(registry.lookup(self.context, original_id).result, original.result)
 
 

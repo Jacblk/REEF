@@ -6,7 +6,7 @@ The embedding Reef coordinator owns session history and durable operation claims
 This adapter performs one request, without redirects, retries, or automatic login.
 """
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 import errno
 import hashlib
 import http.client
@@ -32,11 +32,42 @@ class _Denied(Exception):
     pass
 
 
+class _Unavailable(Exception):
+    pass
+
+
 def _allowed(guard, arguments):
     try:
         return guard("model_request", arguments) is True
     except Exception:
-        return False
+        raise _Unavailable() from None
+
+
+def _check_cancellation(interrupted, delivery="local"):
+    try:
+        cancelled = interrupted()
+    except Exception:
+        raise ModelStepError("model_interruption_check_unavailable",
+                             uncertain=delivery != "local", delivery=delivery) from None
+    if cancelled:
+        raise ModelStepError("model_interrupted", uncertain=delivery != "local", delivery=delivery)
+
+
+def _check_authority(guard, model, delivery="local"):
+    try:
+        if _allowed(guard, {"model": model}):
+            return
+        reason = "model_permission_revoked"
+    except _Unavailable:
+        reason = "model_authority_unavailable"
+    raise ModelStepError(reason, uncertain=delivery != "local", delivery=delivery)
+
+
+def _direct_guard(guard, *, model, **payload):
+    """Check the actual serialized request before acquiring a credential."""
+    bound = _payload_guard(guard, model=model, **payload)
+    _check_authority(bound, model)
+    return bound
 
 
 def _payload_guard(guard, *, model, endpoint, input_items, tools,
@@ -59,8 +90,10 @@ def _payload_guard(guard, *, model, endpoint, input_items, tools,
         if not callable(bound):
             raise ValueError("A concrete payload guard must be callable")
         return bound
+    except ModelStepError:
+        raise
     except Exception:
-        raise ModelStepError("model_permission_revoked", delivery="local") from None
+        raise ModelStepError("model_authority_unavailable", delivery="local") from None
 
 
 def _json_object(pairs):
@@ -173,6 +206,7 @@ def _resolve(host, port, clock):
 def _connect(endpoint, clock, interrupted):
     """Follow getaddrinfo order like socket.create_connection, under one watchdog."""
     addresses = _resolve(endpoint.hostname, endpoint.port or (443 if endpoint.scheme == "https" else 80), clock)
+    clock.phase = "tcp"
     local = endpoint.scheme == "http" or _loopback(endpoint.hostname)
     candidates = [row for row in addresses if row[0] in (socket.AF_INET, socket.AF_INET6)
                   and (not local or ipaddress.ip_address(row[4][0]).is_loopback)]
@@ -180,8 +214,7 @@ def _connect(endpoint, clock, interrupted):
         raise ValueError("No eligible endpoint address")
     for index, (family, kind, protocol, _, address) in enumerate(candidates):
         remaining = clock.remaining()
-        if interrupted is not None and interrupted():
-            raise InterruptedError()
+        clock.check_interruption()
         transport = None
         try:
             transport = clock.track(socket.socket(family, kind, protocol))
@@ -208,6 +241,17 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
     events = 0
     phase = "dns"
     stream = inference.StreamProgress() if attempt and stop_body is not None else None
+
+    def authorize():
+        try:
+            if not _allowed(guard, guard_arguments):
+                raise _Denied()
+        except (_Denied, _Unavailable):
+            # The combined dispatch guard also checks turn cancellation.
+            # Ask its owner before attributing a stop to permission loss.
+            clock.check_interruption()
+            raise
+
     try:
         with clock:
             transport = _connect(endpoint, clock, interrupted)
@@ -217,20 +261,26 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 transport = clock.track(ssl.create_default_context().wrap_socket(
                     transport, server_hostname=endpoint.hostname, do_handshake_on_connect=False))
                 transport.do_handshake()
-            if not _allowed(guard, guard_arguments) or interrupted is not None and interrupted():
-                raise _Denied()
+            authorize()
+            clock.check_interruption()
             clock.remaining()
+            next_check = time.monotonic() + .1
             # The watchdog bounds every phase, including slowly dripped headers.
             # Do not leave a shorter connect timeout on later streaming reads.
             transport.settimeout(None)
-            with closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port)) as connection:
+            with ExitStack() as stack:
+                connection = stack.enter_context(closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port)))
                 connection.sock = transport
+                if attempt is not None and attempt.handoff is not None:
+                    attempt.handoff()
                 sent = True
                 phase = "send"
                 connection.request(method, endpoint.path or "/", body=body, headers=headers)
-                response = connection.getresponse()
-                status = response.status
                 phase = "response_headers"
+                response = connection.getresponse()
+                if hasattr(response, "close"):
+                    stack.callback(response.close)
+                status = response.status
                 if response_info is not None:
                     response_info.update(status=status, request_id=(
                         response.getheader("x-request-id") or response.getheader("request-id")))
@@ -246,8 +296,12 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 phase = "response_body"
                 while True:
                     clock.remaining()
-                    if not _allowed(guard, guard_arguments) or interrupted is not None and interrupted():
-                        raise _Denied()
+                    # Authorization is time-based while draining. No body is
+                    # released without a fresh check, even for a one-read SSE.
+                    if time.monotonic() >= next_check:
+                        authorize()
+                        clock.remaining()
+                        next_check = time.monotonic() + .1
                     chunk = response.read1(min(65536, limit + 1 - total))
                     if not chunk:
                         break
@@ -262,12 +316,25 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                         last_progress = now
                         events += 1
                     chunks.append(chunk)
-                    if stop_body is not None and stop_body(chunk):
+                    # Framed HTTP still owns the message boundary after an
+                    # SSE terminal. A later chunk can contradict a tool call
+                    # or exceed the body budget. Only unframed peers may
+                    # deliberately leave the socket open after the terminal.
+                    if (status == 200 and stop_body is not None and stop_body(chunk)
+                            and response.length in (None, 0) and not getattr(response, "chunked", False)):
                         terminal = True
                         break
                 clock.remaining()
                 if not terminal and response.length not in (None, 0):
                     raise ValueError("Incomplete response")
+                data = b"".join(chunks)
+                if status == 200 and hasattr(stop_body, "bind_body"):
+                    # The decoder can still verify usage locally if a disclosure
+                    # is withdrawn at release. Never bind a partial HTTP message.
+                    stop_body.bind_body(data)
+                authorize()
+                clock.check_interruption()
+                clock.remaining()
                 if response_info is not None:
                     response_info.update(
                         elapsed_ms=max(0, int((time.monotonic() - started) * 1000)),
@@ -277,17 +344,18 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                         response_info["first_byte_ms"] = max(0, int((first_byte - started) * 1000))
                     if last_progress is not None:
                         response_info["last_progress_ms"] = max(0, int((last_progress - started) * 1000))
-                return status, b"".join(chunks) if status == 200 or read_error_body else b""
-    except _Denied:
-        if method != "POST" or not sent:
+                return status, data
+    except (_Denied, _Unavailable) as error:
+        if method != "POST" or not sent and isinstance(error, _Denied):
             raise
-        delivery = "response_received" if status is not None else "possibly_sent"
-        failure = ModelStepError("model_permission_revoked", uncertain=True, delivery=delivery)
+        delivery = "response_received" if status is not None else "possibly_sent" if sent else "not_sent"
+        code = "model_authority_unavailable" if isinstance(error, _Unavailable) else "model_permission_revoked"
+        failure = ModelStepError(code, uncertain=sent, delivery=delivery)
         diagnostic = stream_diagnostic({
-            "code": "model_permission_revoked", "phase": phase, "delivery": delivery, "http_status": status,
+            "code": code, "phase": phase, "delivery": delivery, "http_status": status,
             "request_id": None if response_info is None else response_info.get("request_id"),
             "elapsed_ms": max(0, int((time.monotonic() - started) * 1000)),
-            "received_bytes": total, "event_count": events, "usage_unknown": True,
+            "received_bytes": total, "event_count": events, "usage_unknown": sent,
             "tool_side_effects": False, "cancel_source": "guard"})
         if diagnostic is not None:
             failure.stream_observation = diagnostic
@@ -301,6 +369,8 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
         # Check the clock and bytes consumed instead of matching error messages.
         if method != "POST":
             raise
+        if phase == "dns":
+            phase = clock.phase
         delivery = "response_received" if status is not None else "possibly_sent" if sent else "not_sent"
         observation = {
             "phase": phase, "delivery": delivery, "http_status": status,
@@ -310,7 +380,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             "errno": getattr(error, "errno", None),
             "timeout_ms": max(0, int(settings.get("timeout_seconds", 0) * 1000)),
             "event_count": events, "usage_unknown": sent, "tool_side_effects": False,
-            "cancel_source": ("interrupt" if clock.cancelled or interrupted is not None and interrupted()
+            "cancel_source": ("guard" if clock.interruption_unavailable else "interrupt" if clock.cancelled
                               else "deadline" if clock.expired else None)}
         if first_byte is not None:
             observation["first_byte_ms"] = max(0, int((first_byte - started) * 1000))
@@ -322,7 +392,9 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             if diagnostic is not None:
                 failure.stream_observation = diagnostic
             raise failure from None
-        if clock.cancelled or interrupted is not None and interrupted():
+        if clock.interruption_unavailable:
+            fail("model_interruption_check_unavailable", uncertain=sent)
+        if clock.cancelled:
             fail("model_interrupted", uncertain=sent)
         if isinstance(error, TimeoutError) or clock.expired:
             if not sent and attempt is not None:
@@ -334,13 +406,15 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             message = str(error)
             if message == "Response limit exceeded":
                 fail("model_response_too_large", uncertain=True)
+            if message == "Event limit exceeded":
+                fail("model_event_too_large", uncertain=True)
             if message == "Unsupported response compression":
                 fail("model_response_encoding_unsupported", uncertain=True)
             if message == "Incomplete response":
                 fail("model_response_incomplete", uncertain=True)
+        if isinstance(error, ssl.SSLError):
+            fail("model_tls_failed", uncertain=sent)
         if sent:
-            if isinstance(error, ssl.SSLError):
-                fail("model_tls_failed", uncertain=True)
             if isinstance(error, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError,
                                   http.client.IncompleteRead, http.client.RemoteDisconnected)):
                 fail("model_stream_interrupted", uncertain=True)
@@ -457,10 +531,12 @@ class ChatCompletionsBackend:
             return BackendResult("unknown", reason="credential_exchange_unconfirmed")
         arguments = {"connection_id": call.connection.connection_id, "model": call.connection.model,
                      "input_bytes": len(body), "max_output_tokens": settings["max_output_tokens"]}
-        if not _allowed(guard, arguments):
-            return BackendResult("failed", reason="not_authorized")
         try:
+            if not _allowed(guard, arguments):
+                return BackendResult("failed", reason="not_authorized")
             status, raw = _exchange(urlsplit(call.connection.endpoint), body, headers, settings, guard, arguments)
+        except _Unavailable:
+            return BackendResult("failed", reason="model_authority_unavailable")
         except _Denied:
             return BackendResult("failed", reason="not_authorized")
         except ModelStepError as error:

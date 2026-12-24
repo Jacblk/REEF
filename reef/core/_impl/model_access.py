@@ -7,7 +7,7 @@ import time
 
 from reef.brains import AuthRequired, CodexCLI, ModelStepError, RefreshUnknown
 from reef.brains.contracts import (INCOMPLETE_STOP_REASONS, MODEL_REQUEST_MAX_BYTES, ModelRequestBlocked,
-                                  ModelRequestPolicy, valid_model_name)
+                                  ModelRequestPolicy, copy_model_result, valid_model_name)
 from reef.capabilities import Context
 from reef.capabilities.contracts import json_copy
 from reef.members import retention_allows_activity
@@ -37,14 +37,18 @@ class _MemberModelPolicy:
                         "max_response_bytes": max_response_bytes, "timeout_seconds": timeout_seconds}
         self._clock, self._model_factory = clock, model_factory
 
-    def _member_available(self, member_id):
+    def _member_available(self, member_id, *, observe=False):
         try:
             outcome = self._members.execute(self._context, "read", {"member_id": member_id}, None)
+            if outcome.status == "unknown" and observe:
+                raise OSError("Member authority unavailable")
             member = outcome.result["member"] if outcome.status == "known" else None
             return (type(member) is dict and member.get("member_id") == member_id
                     and member.get("identity_state") == "registered"
                     and retention_allows_activity(member, self._clock()))
         except Exception:
+            if observe:
+                raise
             return False
 
     def for_member(self, member_id, authorize):
@@ -124,7 +128,7 @@ class _MemberModel:
             raise ModelStepError("core_model_request_rejected", delivery="local")
         return _MemberModel(self._owner, self._context, self._authorize, limits={
             "timeout_seconds": policy.first_response_seconds, "max_context_bytes": policy.max_request_bytes,
-            "max_response_bytes": policy.max_response_bytes})
+            "max_response_bytes": policy.max_response_bytes, "max_result_bytes": policy.result_limit})
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
              timeout_seconds=60, max_response_bytes=1048576, interrupted=lambda: False,
@@ -154,19 +158,13 @@ class _MemberModel:
         policy_arguments.update(output_options)
 
         def authorized(action, arguments):
-            try:
-                return (action == "model_request" and arguments == {"model": model}
-                        and owner._member_available(self._context.principal)
-                        and self._authorize(self._context, "brains", "model_request",
-                                            dict(policy_arguments), None) is True)
-            except Exception:
-                return False
+            return (action == "model_request" and arguments == {"model": model}
+                    and owner._member_available(self._context.principal, observe=True)
+                    and self._authorize(self._context, "brains", "model_request",
+                                        dict(policy_arguments), None) is True)
 
         def allowed(action, arguments):
-            try:
-                return authorized(action, arguments) and guard(action, arguments) is True
-            except Exception:
-                return False
+            return authorized(action, arguments) and guard(action, arguments) is True
 
         requested_model = model
 
@@ -191,10 +189,7 @@ class _MemberModel:
                 raise ModelStepError("core_model_request_rejected", delivery="local")
 
             def final(action, arguments):
-                try:
-                    return authorized(action, arguments) and bound(action, arguments) is True
-                except Exception:
-                    return False
+                return authorized(action, arguments) and bound(action, arguments) is True
             return final
 
         def for_payload(*, model, endpoint, input_items, tools):
@@ -208,14 +203,25 @@ class _MemberModel:
         allowed.for_request = for_request
 
         def check():
-            if not allowed("model_request", {"model": model}):
+            try:
+                permitted = allowed("model_request", {"model": model})
+            except Exception:
+                raise ModelStepError("model_authority_unavailable", delivery="local") from None
+            if not permitted:
                 raise ModelStepError("core_model_not_authorized", delivery="local")
-            if interrupted():
+            try:
+                stopped = interrupted()
+            except Exception:
+                raise ModelStepError("model_interruption_check_unavailable", delivery="local") from None
+            if stopped:
                 raise ModelStepError("model_interrupted", delivery="local")
 
         check()
         try:
             adapter = owner._step_model()
+            if (attempt is not None and attempt.handoff is not None
+                    and getattr(adapter, "supports_controlled_handoff", False) is not True):
+                raise ModelRequestBlocked("model_handoff_unsupported")
             transport_options = dict(output_options)
             if attempt is not None and getattr(adapter, "supports_request_policy", False) is True:
                 transport_options["attempt"] = attempt
@@ -231,7 +237,7 @@ class _MemberModel:
                 fields.update(("status", "stop_reason"))
             if type(result) is not dict or set(result) - fields:
                 raise ValueError("Invalid core model observation")
-            return json_copy(result, max_response_bytes)
+            return copy_model_result(result, self._limits.get("max_result_bytes", max_response_bytes + 4096))
         except (AuthRequired, RefreshUnknown, ModelStepError):
             raise
         except Exception:

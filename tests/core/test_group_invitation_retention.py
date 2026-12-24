@@ -30,9 +30,14 @@ class GroupInvitationRetentionTests(unittest.TestCase):
     def document(self):
         path = self.root / "harness" / "harness.sqlite"
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            rows = db.execute("SELECT document FROM turns").fetchall()
-        self.assertEqual(len(rows), 1)
-        return json.loads(rows[0][0])
+            db.execute("BEGIN")
+            rows = db.execute("SELECT turn_key,document FROM turns").fetchall()
+            self.assertEqual(len(rows), 1)
+            key, raw = rows[0]
+            document = json.loads(raw)
+            document["stored_receipts"] = [json.loads(row[0]) for row in db.execute(
+                "SELECT payload FROM turn_audit WHERE turn_key=? AND section='receipts'", (key,))]
+            return document
 
     def last_active(self):
         # Observe the original deadline before output settlement clears the
@@ -78,14 +83,17 @@ class GroupInvitationRetentionTests(unittest.TestCase):
             self.final("Derived invitation judgment that is not lasting memory."))
         self.assertEqual(outcome["result"]["operation_state"], "completed", outcome)
         before = self.working
-        self.assertIn("Transient invitation payload", json.dumps(before))
+        self.assertIn("Transient invitation payload", json.dumps(before["stored_receipts"]))
+        self.assertIn("Transient invitation payload", json.dumps(self.model_requests[-1]["input_items"]))
         self.assertEqual(before.get("transcript_expires"), invitation["expires_ns"] / 1_000_000_000)
         self.assertTrue(any(token.startswith("invitation:") for token in before["transcript_sources"]))
 
         store(self.core).clock = lambda: invitation["expires_ns"]
         maintained = self.core.maintain_conversations()
         self.assertEqual(maintained["expired_turns"], 0, maintained)
-        self.assertTrue(self.document()["content_cleared"])
+        cleared = self.document()
+        self.assertTrue(cleared["content_cleared"])
+        self.assertEqual(cleared["stored_receipts"], [])
         for name in ("harness/harness.sqlite", "brains/brains.sqlite"):
             raw = (self.root / name).read_bytes()
             self.assertNotIn(b"Transient invitation payload", raw)

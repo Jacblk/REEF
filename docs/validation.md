@@ -173,6 +173,12 @@ capture. Trial mode requires the literal `true` flag and cannot verify when
 the operator made that declaration. Both modes reject free text, including chat, memory bodies,
 cue previews and tool arguments. Invalid archives return no partial report.
 
+Both modes classify the same structured evidence. A trial marker enables
+the additional eligibility check. The auditor cannot infer the effect of
+memory on later choices or compare group behavior from this marker. The
+[Stage 2 verifier](stage-2-qualification.md#controller-integration) separately
+checks matched sessions, independent indexes and exact submission bytes.
+
 `events.json` (up to 8 MiB) is a nonempty ordered array. Each row has a
 `kind` and exactly the fields below. Use 32 lowercase hexadecimal characters
 for IDs and participants and 64 for SHA-256 digests. Operation IDs are unique

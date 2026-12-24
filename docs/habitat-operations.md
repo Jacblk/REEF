@@ -29,6 +29,13 @@ python -m reef.core --root "$CORE_ROOT" habitat-capacity
 | `storage` | Check allocated filesystem blocks under this registry and Habitat root. The figures include retained files. Unknown measurements are null. They exclude other stores, backups and future copy space. |
 | `ports` | Check `reason`, `available_blocks` and `next_block`. The count describes whole ranges inside 1,024–49,151. `next_block` is the highest range a new claim would take. A descriptor shortage can prevent use of even a free range. A null count means the inventory could not be verified. |
 
+The default report uses the host tables and verifies the next candidate
+with live binds. `availability_basis=table_estimate` means some candidates
+have not been probed. See `probed_blocks` and `verified_available_blocks`.
+For a full live scan run `habitat-capacity --exhaustive`. A completed
+live inventory reports `bind_probes`. Allocation always rechecks the
+selected range and can still lose a race after observation.
+
 Check current CPU, RAM, Laya and worker supply separately in
 [activity admission](activity-admission.md). No inventory read holds a
 place, promises future host capacity or authorizes a guest launch.

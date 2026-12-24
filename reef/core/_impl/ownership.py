@@ -163,8 +163,10 @@ class OwnedSession(Session):
         super().__init__(*args, **kwargs)
 
     def execute(self, capability, command):
-        if (type(command) is dict and type(command.get("action")) is str
-                and command["action"] in READ_ACTIONS):
+        # Only this status query is a verified lookup. Other capabilities
+        # own their own status semantics and still take the execution claim.
+        action = command.get("action") if type(command) is dict else None
+        if type(action) is str and (action in READ_ACTIONS or capability == "workspace" and action == "status"):
             return super().execute(capability, command)
         with self._ownership.hold():
             return super().execute(capability, command)

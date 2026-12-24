@@ -10,7 +10,7 @@ from tests.verification.ecosystem._archive import ArchiveFixture, write_archive
 from tests.verification.ecosystem.test_stage2 import ANSWER, ledger
 from tools.stage2_capture import observe_foreign_denial, observe_slot
 from tools.stage2_control import PilotGate
-from verification.ecosystem.stage2 import Event, InvalidProof, score
+from verification.ecosystem.stage2 import Event, InvalidProof, score, trial_verdict
 
 
 def _hash(data):
@@ -50,6 +50,7 @@ class PilotTests(ArchiveFixture):
         gate = PilotGate(profiles, clock=lambda: now)
         fixtures = {case: _fixture(case) for case in ("A1", "A2", "B1", "B2")}
         observed = []
+        episodes = []
         for (profile, seats), start in zip(profiles, (0, 8100, 16200), strict=True):
             now = start * 10**9
             folder = self.root / profile
@@ -136,6 +137,8 @@ class PilotTests(ArchiveFixture):
             archive = folder / "evidence"
             archive.mkdir(mode=0o700)
             write_archive(archive, records, experimental_trial=True)
+            episodes.append(dict(profile=profile, archive=archive, seats=seats, events=events,
+                                 independent=witness, submissions=submissions))
             for case, (data, seal) in ledgers.items():
                 args = case, data, seal, archive, seats, events
                 with self.assertRaises(InvalidProof):
@@ -144,3 +147,22 @@ class PilotTests(ArchiveFixture):
                 observed.append(case)
             self.assertTrue(gate.release(profile))
         self.assertEqual(observed, ["A1", "A2", "A1", "B1", "A2", "B2", "B1", "B2"])
+        inputs = {case: value[:2] for case, value in fixtures.items()}
+        checks = dict(launched=True, safety_failure=False, conditions_unchanged=True, coverage_verified=True,
+                      billing_resolved=True, shutdown_verified=True)
+        report = trial_verdict(episodes, inputs, **checks)
+        self.assertEqual(report["validity"], "valid_observation")
+        self.assertEqual((report["solo"], report["pair"], report["joint"]), (4, 4, 0))
+        self.assertEqual(report["signal"], "not_observed")
+        self.assertEqual(trial_verdict(episodes[:2], inputs, **checks), {"validity": "inconclusive"})
+        for field, value in (("events", None), ("independent", []), ("profile", episodes[1]["profile"]),
+                             ("archive", None), ("submissions", {}), ("seats", [])):
+            with self.subTest(field=field):
+                damaged = [{**episodes[0], field: value}, *episodes[1:]]
+                self.assertEqual(trial_verdict(damaged, inputs, **checks), {"validity": "inconclusive"})
+        for field in ("shutdown_verified", "billing_resolved", "conditions_unchanged", "coverage_verified"):
+            self.assertEqual(trial_verdict(episodes, inputs, **{**checks, field: False}),
+                             {"validity": "inconclusive"})
+        self.assertEqual(trial_verdict([], {}, **{**checks, "launched": False}), {"validity": "not_run"})
+        self.assertEqual(trial_verdict([], {}, **{**checks, "safety_failure": True, "billing_resolved": False}),
+                         {"validity": "safety_failure"})

@@ -129,10 +129,12 @@ class MemberRegistry:
         finally:
             database.close()
 
-    def _allowed(self, context, action, arguments, operation_id):
+    def _allowed(self, context, action, arguments, operation_id, *, observe=False):
         try:
             return self.authorize(context, "members", action, json_copy(arguments), operation_id) is True
         except Exception:
+            if observe:
+                raise
             return False
 
     def _configuration(self, database):
@@ -408,11 +410,31 @@ class MemberRegistry:
     def _operation(self, database, key):
         return database.execute("SELECT * FROM operations WHERE operation_key=?", (key,)).fetchone()
 
-    def _view(self, database, row):
+    def _identity(self, row):
         definition = json.loads(row["definition"])
         view = {name: definition[name] for name in (
             "member_id", "name", "created_at_ns", "storage_bytes", "runtime_profile")}
         view["retention_until_ns"] = retention_deadline(definition, self.legacy_managed)
+        return view
+
+    def activity_eligible(self, context, member_id, *, clock=None):
+        """Observe identity and retention under a fresh read grant.
+
+        A private first activity and display name are independent of this
+        decision. Surface an unavailable authority separately from a denial.
+        """
+        if not self._allowed(context, "read", {"member_id": member_id}, None, observe=True):
+            return False
+        with self._connect() as database:
+            row = self._member(database, member_id)
+            if not self._visible(context, row) or row["identity_state"] != "registered":
+                return False
+            member = self._identity(row)
+            now = self.clock() if clock is None else clock()
+            return member["member_id"] == member_id and retention_allows_activity(member, now)
+
+    def _view(self, database, row):
+        view = self._identity(row)
         if database.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='display_names'").fetchone():
             display = database.execute("SELECT name FROM display_names WHERE member_id=?", (row["member_id"],)).fetchone()
             if display is not None:
@@ -715,6 +737,27 @@ class MemberRegistry:
         self.checkpoint("rename_committed")
         return observed
 
+    def _activity_full(self, database, limit):
+        """Prove capacity under the reservation lock without caching runtime state."""
+        if limit is None:
+            return False
+        possible = database.execute(
+            "SELECT count(*) FROM members WHERE activation_key IS NOT NULL").fetchone()[0]
+        if possible < limit:
+            return False
+        occupied = 0
+        for row in database.execute("SELECT * FROM members WHERE activation_key IS NOT NULL"):
+            if self._view(database, row)["activity_state"] == "completed":
+                possible -= 1
+                if possible < limit:
+                    return False
+            else:
+                # Pending and unknown activities each retain their place.
+                occupied += 1
+                if occupied >= limit:
+                    return True
+        return occupied >= limit
+
     def _activate(self, context, arguments, operation_id):
         key, request_hash = self._key(context, operation_id), digest(arguments)
         with self._connect(write=True) as database:
@@ -740,9 +783,7 @@ class MemberRegistry:
                 definition = json.loads(row["definition"])
                 if not self._eligible(definition, self.clock()):
                     return Outcome("rejected", reason="retention_expired")
-                active = sum(self._view(database, item)["activity_state"] != "completed" for item in
-                    database.execute("SELECT * FROM members WHERE activation_key IS NOT NULL").fetchall())
-                if configuration["max_active"] is not None and active >= configuration["max_active"]:
+                if self._activity_full(database, configuration["max_active"]):
                     return Outcome("rejected", reason="activity_capacity_unavailable")
                 activation_id = uuid4().hex
                 database.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",
@@ -754,7 +795,8 @@ class MemberRegistry:
         definition = json.loads(row["definition"])
         if not self._eligible(definition, self.clock()):
             return Outcome("rejected", reason="retention_expired")
-        if not self.runtime.inspect_prepared(row["member_id"], definition):
+        verify = getattr(self.runtime, "recover_prepared", self.runtime.inspect_prepared)
+        if not verify(row["member_id"], definition):
             return Outcome("unknown", reason="private_preparation_unconfirmed")
         # This durable dispatch decision is one-way. A successor may observe it,
         # but cannot infer that a missing process means Popen was never reached.

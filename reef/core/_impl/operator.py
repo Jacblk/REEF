@@ -130,6 +130,8 @@ def parser():
         "humans", "human_add", "human_remove", "human_suspend", "human_resume", "human_leave_request", "human_leave_confirm",
         "human_departure_status"))
     service.add_argument("--member", dest="member_id")
+    service.add_argument("--exhaustive", action="store_true", default=None,
+                         help="Probe every candidate port block for habitat_capacity")
     service.add_argument("--human", dest="human_id", help="32-char lowercase hex human ID")
     service.add_argument("--login-name", help="New managed Linux account name")
     service.add_argument("--linux-uid", dest="linux_uid", type=int, help="Non-root Linux UID for human_add")
@@ -275,6 +277,12 @@ def parser():
     total.add_argument("--no-total-timeout", action="store_true")
     request.add_argument("--max-request-bytes", type=int)
     request.add_argument("--max-response-bytes", type=int)
+    event = request.add_mutually_exclusive_group()
+    event.add_argument("--max-event-bytes", type=int, help="Maximum data bytes per SSE event")
+    event.add_argument("--clear-max-event-bytes", action="store_true", help="Use the response budget for each event")
+    normalized = request.add_mutually_exclusive_group()
+    normalized.add_argument("--max-result-bytes", type=int, help="Maximum normalized result bytes")
+    normalized.add_argument("--clear-max-result-bytes", action="store_true", help="Use the default result budget")
     request.add_argument("--max-retries", type=int, help="Zero disables retries. An empty attempt can still be billed")
     request.add_argument("--backoff-seconds", type=float)
     commands.add_parser("compaction-status", help="Read the context policy without model or credential access")
@@ -365,6 +373,7 @@ def parser():
     create.add_argument("--connection", help="Registered connection. Omit only when a fallback connection is configured")
     capacity = commands.add_parser("habitat-capacity", help="Show enrollment, reserved port blocks and disk usage")
     capacity.add_argument("--member", help="Include the current port assignment even after permanent exit")
+    capacity.add_argument("--exhaustive", action="store_true", help="Probe every candidate port block")
     for action in ("preview-deployment", "set-habitat-defaults"):
         child = commands.add_parser(action)
         child.add_argument("--image", type=Path, help="Installed birth template for new guests only")

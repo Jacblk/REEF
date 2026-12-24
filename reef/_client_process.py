@@ -56,10 +56,67 @@ def start_client(*args, **kwargs):
     try:
         record(process.pid)
     except BaseException:
-        with process, suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        with suppress(OSError):
+            close_client(process, immediate=True)
         raise
     return process
+
+
+def exit_code(process):
+    """Observe without releasing the group leader's PID until group cleanup."""
+    if process.returncode is not None or not hasattr(os, "WNOWAIT"):
+        return process.poll()
+    try:
+        status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return process.poll()
+    if status is None:
+        return None
+    return status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
+
+
+def signal_client(process, *, force):
+    """Only the owning launcher may signal its private, unreaped group."""
+    if process.returncode is not None:
+        return
+    with suppress(ProcessLookupError):
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+        elif force:
+            process.kill()
+        else:
+            process.terminate()
+
+
+def wait_exit(process, seconds):
+    until = time.monotonic() + seconds
+    while exit_code(process) is None:
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(.02, remaining))
+    return True
+
+
+def close_client(process, *, immediate=False):
+    """Bound EOF, termination and reaping separately from the expired request."""
+    try:
+        if process.stdin is not None:
+            with suppress(OSError):
+                process.stdin.close()
+        if not immediate and not wait_exit(process, .5 if process.stdin is not None else 0):
+            signal_client(process, force=False)
+            wait_exit(process, 1)
+        # A successful launcher can leave a worker running in this group.
+        signal_client(process, force=True)
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("Client shutdown unconfirmed") from None
+    finally:
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
 
 
 def trusted_client(path):
@@ -165,9 +222,9 @@ class ClientProcess:
                 if events.select(min(.1, self.remaining())):
                     part = self.stream.read(min(65536, limit + 1 - len(self.buffer)))
                     if not part:
-                        while self.process.poll() is None:
+                        while (code := exit_code(self.process)) is None:
                             time.sleep(min(.02, self.remaining()))
-                        if self.process.returncode:
+                        if code:
                             raise OSError("Client failed")
                         return bytes(self.buffer)
                     self.buffer.extend(part)
@@ -178,22 +235,5 @@ class ClientProcess:
         proc, self.process = self.process, None
         if proc is None:
             return
-        try:
-            if proc.stdin is not None:
-                # EOF lets the ACP server stop and its npm launcher reap it.
-                proc.stdin.close()
-                with suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=.5)
-            if proc.poll() is None:
-                with suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    try:
-                        proc.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-        finally:
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                if stream is not None:
-                    stream.close()
-            self.clear_history()
+        close_client(proc)
+        self.clear_history()

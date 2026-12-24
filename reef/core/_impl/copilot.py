@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-from reef._client_process import start_client
+from reef._client_process import close_client, start_client
 from reef._foundation import canonical, digest, safe_directory, trusted_ancestors
 from reef.brains import AuthRequired, CopilotModel, ModelStepError, RefreshUnknown
 from reef.brains.contracts import ClientPreflightInterrupted
@@ -100,13 +100,7 @@ class _Bridge:
     def stop(self):
         if self.process is not None:
             process, self.process = self.process, None
-            process.stdin.close()
-            try:
-                process.wait(timeout=.5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-            process.stdout.close()
+            close_client(process)
 
     def _wait(self, stream, mode, deadline, interrupted):
         with selectors.DefaultSelector() as selector:
@@ -296,8 +290,8 @@ class CopilotAccess(_MemberModelPolicy):
                 self._verify(bridge.action("status", deadline, interrupted))
                 check()
                 sent = True
-                bridge.send(data, deadline, interrupted)
                 bridge.response_clock = getattr(check, "response_clock", None)
+                bridge.send(data, deadline, interrupted)
                 return bridge.receive(deadline, limit=limit, interrupted=interrupted)
         except (AuthRequired, ModelStepError):
             raise

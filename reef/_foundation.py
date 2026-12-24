@@ -25,7 +25,8 @@ _status_read_deadline = ContextVar("reef_status_read_deadline", default=None)
 @contextmanager
 def status_reads(deadline):
     """Share one monotonic deadline across nested status-store opens."""
-    token = _status_read_deadline.set(deadline)
+    outer = _status_read_deadline.get()
+    token = _status_read_deadline.set(deadline if outer is None else min(deadline, outer))
     try:
         yield
     finally:
@@ -33,6 +34,30 @@ def status_reads(deadline):
 
 
 control_waits = status_reads
+
+
+def status_deadline(seconds):
+    """Clamp a nested observer to the remaining control wait, if any."""
+    outer = _status_read_deadline.get()
+    own = time.monotonic() + seconds
+    return own if outer is None else min(own, outer)
+
+
+@contextmanager
+def status_lock(lock):
+    """Include in-process admission in the current control wait."""
+    deadline = _status_read_deadline.get()
+    if deadline is None:
+        with lock:
+            yield
+        return
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not lock.acquire(timeout=remaining):
+        raise StatusReadDeadline
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def sqlite_busy_timeout(default):

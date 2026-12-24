@@ -8,6 +8,10 @@ import re
 COMMAND_BYTES = 16384
 
 
+class FrameTooLarge(ValueError):
+    """A valid JSON value exceeds this interface's serialized byte budget."""
+
+
 def response(status, reason=None, operation=None, result=None):
     return {"status": status, "reason": reason, "operation": operation, "result": result}
 
@@ -28,7 +32,7 @@ def json_copy(value, limit=32768):
     check(value)
     raw = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(raw) > limit:
-        raise ValueError("Capability frame is too large")
+        raise FrameTooLarge("Capability frame is too large")
     return json.loads(raw)
 
 

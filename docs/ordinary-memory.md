@@ -362,6 +362,18 @@ database limit, space for a rollback journal and free space on the live key
 volume are checked separately. A logical reservation cannot guarantee future
 filesystem availability.
 
+New ordinary profiles must fund at least one 1,728-byte charge after
+control reserves. This is a one-character, source-free fixture with a key.
+Larger records and grants can cost more. Provisioning checks the actual
+empty schema, 65,536 bytes of write overhead, four times the added charge
+and filesystem headroom. Existing profiles retain their saved limits.
+Read `physical_growth_available_bytes` separately from logical headroom.
+`migration_required_free_bytes` includes the filesystem reserve plus twice
+the larger of the database size and target physical ceiling. Migration
+retains a verified recovery path. Expiring a grant does not release the
+stored revisions. Ranked recall returns a bounded selection, so a missing
+search result cannot prove the absence of a record.
+
 - The member control reserve is one eighth of the ceiling up to 16 KiB.
   The pool reserve is one eighth up to 64 KiB. Ordinary writes and repeated
   empty selections cannot spend them. Real restrictions, withdrawal, sealing

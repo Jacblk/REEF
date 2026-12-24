@@ -1,7 +1,9 @@
 """Run the matched schedule with a virtual monotonic clock and no external I/O."""
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.brains import CredentialBroker, DeepSeekResponsesModel, ModelStepError
@@ -16,6 +18,65 @@ class PilotGateTests(unittest.TestCase):
         self.gate = PilotGate(self.profiles, clock=lambda: self.now)
         self.profile, seats = self.profiles[0]
         self.member = seats["A"]
+
+    def test_controlled_core_stops_at_unconfirmed_write_before_sibling_or_next_post(self):
+        from tests.core import test_provider_routing as fixture
+
+        case = fixture.ProviderRoutingTests()
+        self.addCleanup(case.doCleanups)
+        adapter = fixture.DeepSeekResponsesModel
+
+        def controlled_model(broker, *, transport, **options):
+            def handoff(endpoint, body, headers, settings, guard, arguments, **kwargs):
+                if kwargs.get("method") != "GET":
+                    settings["attempt"].handoff()
+                return transport(endpoint, body, headers, settings, guard, arguments, **kwargs)
+            handoff.supports_controlled_handoff = True
+            return adapter(broker, transport=handoff, **options)
+
+        with patch.object(fixture, "DeepSeekResponsesModel", controlled_model):
+            case.setUp()
+            case.core.register_deepseek(reasoning_effort="low")
+            case.core.model_access("deepseek-flash").set_key("deepseek-fixture-key")
+            case.core.configure_request("deepseek-flash", total_seconds=90, max_retries=0)
+            member = case.create("Offline pilot", connection="deepseek-flash")
+            case.start(member)
+            profiles = [(self.profile, {"A": member}), *self.profiles[1:]]
+            gate = PilotGate(profiles, clock=lambda: self.now)
+            self.assertTrue(gate.open(self.profile))
+            case.factories["dispatch_control"] = gate.bind(self.profile)
+            case.core = case.reopen()
+            guest = case.guest_sessions[member]
+            execute = guest.execute
+            writes = []
+
+            def lose_reply(name, command):
+                value = execute(name, command)
+                if name == "workspace" and command["action"] == "write":
+                    writes.append(value["operation"])
+                    raise TimeoutError("Reply unavailable")
+                return value
+
+            def batch(payload):
+                output = []
+                for name in ("first", "sibling"):
+                    raw = case.choose("workspace.write", {"path": name, "content": name}, name)(payload)
+                    output.append(json.loads(raw[6:])["response"]["output"][-1])
+                return fixture.completed(output)
+
+            case.steps["DeepSeek"].extend([
+                case.choose("tools.connect", {"capability": "workspace"}, "connect"), batch,
+                case.final("Must not send")])
+            with patch.object(guest, "execute", lose_reply):
+                outcome = case.run_member(member, "One controlled batch.")
+            self.assertEqual(len(writes), 1, outcome)
+            self.assertEqual(len(case.requests), 2)
+            self.assertFalse((case.guest_workspaces[member] / "sibling").exists())
+            self.assertFalse(gate.can_dispatch(self.profile, member))
+            self.assertEqual(guest.lookup(writes[0])["status"], "known")
+            self.assertTrue(gate.settle(writes[0]["operation_id"], "known"))
+            self.assertFalse(gate.can_dispatch(self.profile, member))
+            self.assertFalse(gate.freeze(self.profile))
 
     def test_three_sessions_have_distinct_windows_and_exact_cutoffs(self):
         for (profile, seats), offset in zip(self.profiles, (0, 8100, 16200), strict=True):
@@ -77,6 +138,107 @@ class PilotGateTests(unittest.TestCase):
         self.assertFalse(self.gate.admit(self.profile, self.member, "model", uuid4().hex))
         self.now = 8100 * 10**9
         self.assertFalse(self.gate.open(self.profiles[1][0]))
+
+    def test_closed_pilot_still_records_late_evidence_without_releasing_output(self):
+        for stop in ("unknown", "deadline", "operator"):
+            with self.subTest(stop=stop):
+                self.now = 0
+                gate = PilotGate(self.profiles, clock=lambda: self.now)
+                gate.open(self.profile)
+                control = gate.bind(self.profile)
+                op = uuid4().hex
+                self.assertTrue(control.handoff(self.member, "model", op))
+                self.assertFalse(control.check(self.member, "tool", op))
+                if stop == "deadline":
+                    self.now = 7200 * 10**9
+                elif stop == "operator":
+                    gate.stop()
+                else:
+                    other = uuid4().hex
+                    self.assertTrue(control.handoff(self.member, "tool", other))
+                    self.assertFalse(control.observe(other, "unknown"))
+                self.assertFalse(control.observe(op, "known"))
+                self.assertFalse(gate.settle(op, "known"))
+                self.assertFalse(gate.can_dispatch(self.profile, self.member))
+
+    def test_guest_send_rechecks_control_after_slow_verification_and_peer_identity(self):
+        import os
+        import socket
+        import struct
+        import tempfile
+        from pathlib import Path
+        from reef.capabilities import Context
+        from reef.core import GuestChannel, GuestWorkspaceAdapter
+
+        if not hasattr(socket, "SO_PEERCRED"):
+            self.skipTest("Requires Linux peer credentials")
+        ctx = Context(self.member, "guest", str(uuid4()))
+        for stop in ("cutoff", "unknown"):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as folder, \
+                    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                path = Path(folder) / "guest"
+                listener.bind(str(path))
+                self.now = 0
+                gate = PilotGate(self.profiles, clock=lambda: self.now)
+                self.assertTrue(gate.open(self.profile))
+                control = gate.bind(self.profile)
+                op, pending = uuid4().hex, uuid4().hex
+                self.assertTrue(control.handoff(self.member, "tool", op))
+                self.assertTrue(control.handoff(self.member, "model", pending))
+
+                def connect(address):
+                    if stop == "cutoff":
+                        self.now = 7080 * 10**9
+                    else:
+                        control.observe(pending, "unknown")
+
+                channel = GuestChannel(path, principal=self.member, scope=ctx.scope,
+                                       verify=lambda: True, peer_pid=os.getpid())
+                adapter = GuestWorkspaceAdapter(ctx, channel, dispatch_control=control)
+                with patch.object(socket, "socket") as create:
+                    peer = create.return_value.__enter__.return_value
+                    peer.connect.side_effect = connect
+                    peer.getsockopt.return_value = struct.pack("3i", os.getpid(), os.getuid(), os.getgid())
+                    result = adapter.execute("write", {"path": "trial", "content": "late"}, op)
+                peer.connect.assert_called_once()
+                peer.sendall.assert_not_called()
+                self.assertEqual((result.status, result.reason), ("rejected", "dispatch_admission_denied"))
+
+    def test_http_handoff_rechecks_the_real_transport_after_connection_setup(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from reef.brains import BackendCall, BrainConnection, ChatToolsModel, ModelRequestPolicy, ReefAgentBackend
+        from reef.capabilities import Context, Session
+
+        self.gate.open(self.profile)
+        control = self.gate.bind(self.profile)
+        operation = uuid4().hex
+        self.now = 7080 * 10**9 - 1
+        endpoint = "http://127.0.0.1/fixture"
+        context = Context(self.member, "pilot", str(uuid4()))
+        connection = BrainConnection("local", 1, "fixture", "none", None, "reef_agent", "1",
+                                     "reef_loop", "local", model="test/model", endpoint=endpoint)
+        call = BackendCall(connection, self.member, 1, "session", operation, operation, context=context)
+        session = Session(context, [], authorize=lambda *args: True)
+        http = Mock()
+
+        def after_connection(*args):
+            self.assertTrue(self.gate.can_dispatch(self.profile, self.member))
+            self.now += 1
+            return http
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / "harness"
+            ReefAgentBackend.provision(root)
+            backend = ReefAgentBackend(root, model=ChatToolsModel(None, endpoint=endpoint, auth_method="none"),
+                sessions=lambda _: session, request_policy=ModelRequestPolicy(), dispatch_control=control)
+            with patch("socket.socket.connect") as connect, patch("http.client.HTTPConnection", after_connection):
+                result = backend.submit(call, "Fixture.", lambda event: None, lambda *args: True)
+            connect.assert_called_once()
+            http.request.assert_not_called()
+            self.assertEqual(result.reason, "dispatch_admission_denied", result)
+            self.assertEqual(backend.inspect(call)["steps"][-1]["phase"], "not_sent")
 
     def test_late_settlement_remains_observable_but_cannot_validate_the_freeze(self):
         self.gate.open(self.profile)

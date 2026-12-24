@@ -11,7 +11,7 @@ import sys
 import threading
 from urllib.parse import urlsplit
 
-from reef.capabilities.contracts import json_copy
+from reef.capabilities.contracts import FrameTooLarge, json_copy
 from reef.capabilities import Context
 
 
@@ -21,6 +21,7 @@ STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", 
 INCOMPLETE_STOP_REASONS = frozenset({"length", "max_tokens", "max_output_tokens", "model_context_window_exceeded",
                                      "pause_turn"})
 MODEL_REQUEST_MAX_BYTES = 32 * 1024 * 1024
+MODEL_RESPONSE_MAX_BYTES = 1024**2
 
 
 def valid_model_name(model, *, allow_slash=False):
@@ -65,9 +66,17 @@ class ModelRequestPolicy:
     idle_seconds: float = 90
     total_seconds: float | None = None
     max_request_bytes: int = MODEL_REQUEST_MAX_BYTES
-    max_response_bytes: int = 1024**2
+    max_response_bytes: int = MODEL_RESPONSE_MAX_BYTES
     max_retries: int = 2
     backoff_seconds: float = 1
+    max_event_bytes: int | None = None
+    max_result_bytes: int | None = None
+
+    @property
+    def result_limit(self):
+        # A normalized message may add a response ID, roles, usage and
+        # content wrappers even when the entire HTTP body fit exactly.
+        return self.max_result_bytes or min(sys.maxsize - 1, self.max_response_bytes + 4096)
 
     def __post_init__(self):
         for duration in (self.first_response_seconds, self.idle_seconds, self.backoff_seconds,
@@ -75,7 +84,8 @@ class ModelRequestPolicy:
             if (type(duration) not in (int, float) or not .05 <= duration <= threading.TIMEOUT_MAX
                     or not math.isfinite(duration)):
                 raise ValueError("Invalid inference duration")
-        for size in (self.max_request_bytes, self.max_response_bytes):
+        for size in (self.max_request_bytes, self.max_response_bytes,
+                     *(n for n in (self.max_event_bytes, self.max_result_bytes) if n is not None)):
             if type(size) is not int or not 1024 <= size < sys.maxsize:
                 raise ValueError("Invalid inference byte limit")
         if type(self.max_retries) is not int or not 0 <= self.max_retries < sys.maxsize:
@@ -107,7 +117,9 @@ _STREAM_CODES = frozenset({
     "model_tls_failed", "model_first_response_timeout", "model_response_timeout",
     "model_stream_interrupted", "model_stream_unconfirmed", "model_stream_invalid",
     "model_response_incomplete", "model_response_too_large", "model_response_encoding_unsupported",
-    "model_interrupted", "model_http_error", "model_permission_revoked"})
+    "model_event_too_large", "model_result_too_large", "model_result_storage_unavailable", "model_result_withheld",
+    "model_interrupted", "model_http_error", "model_permission_revoked",
+    "model_authority_unavailable", "model_interruption_check_unavailable"})
 _STREAM_DELIVERY = frozenset({"local", "not_sent", "possibly_sent", "response_received"})
 _ERROR_TYPES = frozenset({
     "Exception", "OSError", "TimeoutError", "ConnectionError", "ConnectionRefusedError",
@@ -174,6 +186,27 @@ class ModelStepError(Exception):
             raise ValueError("Invalid model delivery evidence")
         self.delivery = delivery or ("possibly_sent" if uncertain else None)
         self.reason, self.uncertain = reason, uncertain
+
+
+def result_failure(reason, result):
+    """Keep bounded completion evidence without releasing the observed content."""
+    error = ModelStepError(reason, delivery="response_received")
+    usage = result.get("usage") if type(result) is dict else None
+    if (type(usage) is dict and usage.keys() <= {"input_tokens", "output_tokens"}
+            and all(type(n) is int and 0 <= n < 2**63 for n in usage.values())):
+        error.confirmed_usage = dict(usage)
+    error.stream_observation = {"code": error.reason, "phase": "parse" if reason == "model_result_withheld" else "persist",
+        "delivery": error.delivery, "usage_unknown": not bool(getattr(error, "confirmed_usage", None)),
+        "tool_side_effects": False}
+    return error
+
+
+def copy_model_result(result, limit):
+    """Bound a completed observation independently of its wire representation."""
+    try:
+        return json_copy(result, limit)
+    except FrameTooLarge:
+        raise result_failure("model_result_too_large", result) from None
 
 
 class ModelRequestBlocked(ModelStepError):

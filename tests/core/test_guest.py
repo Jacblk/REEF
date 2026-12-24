@@ -8,6 +8,7 @@ from pathlib import Path
 import socket
 import struct
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -107,6 +108,40 @@ class GuestProxyTests(unittest.TestCase):
             "arguments": {"command": ["without-deadline"]}, "operation_id": uuid4().hex})
         self.assertEqual(result["reason"], "invalid_command")
 
+    def test_channel_deadline_includes_shared_thread_wait_and_slow_verification(self):
+        entered, release = threading.Event(), threading.Event()
+        attempts = []
+
+        def verify():
+            attempts.append(1)
+            entered.set()
+            release.wait(1)
+            return True
+
+        channel = GuestChannel(self.root / "unused", principal=self.context.principal, scope=self.context.scope,
+                               verify=verify, peer_pid=1, timeout_seconds=.08)
+        try:
+            channel._thread_lock.acquire()
+            timer = threading.Timer(.5, channel._thread_lock.release)
+            timer.start()
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                channel.hello()
+            self.assertLess(time.monotonic() - start, .4)
+            self.assertEqual(attempts, [])
+            timer.join()
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                channel.hello()
+            self.assertTrue(entered.is_set())
+            self.assertLess(time.monotonic() - start, .4)
+            with self.assertRaises(TimeoutError):
+                channel.hello()
+            self.assertEqual(attempts, [1])
+        finally:
+            release.set()
+            timer.join()
+
     def test_legacy_hello_does_not_advertise_features_an_old_guest_lacks(self):
         channel = GuestChannel(self.root / "unused", principal=self.context.principal,
                                scope=self.context.scope, verify=lambda: True, peer_pid=1)
@@ -121,6 +156,9 @@ class GuestProxyTests(unittest.TestCase):
             return Session(context, [adapter], authorize=lambda *args: True).describe()[0]["commands"]
 
         current = commands()
+        self.assertIn("cursor", current["list"]["input_schema"]["properties"])
+        hello["result"].pop("directory_pages")
+        self.assertNotIn("cursor", commands()["list"]["input_schema"]["properties"])
         self.assertIn("offset_bytes", current["read"]["input_schema"]["properties"])
         self.assertNotIn("timeout_seconds", current["run"]["input_schema"]["required"])
         hello["result"].pop("member_commands")
@@ -353,6 +391,36 @@ class GuestProxyTests(unittest.TestCase):
         self.assertEqual(original["status"], "known")
         self.assertTrue(fresh.operation_complete(original["operation"], original))
         self.assertEqual(self.executions, [["create-result"]])
+
+    def test_legacy_status_uses_only_lookup_and_requires_terminal_proof(self):
+        self.channel.member_commands = False
+        session = Session(self.context, [GuestWorkspaceAdapter(self.context, self.channel)],
+                          authorize=lambda *args: True)
+        operation = uuid4().hex
+        result = session.execute("workspace", {"version": 1, "action": "run", "operation_id": operation,
+            "arguments": {"command": ["once"], "timeout_seconds": 10}})
+        self.assertEqual(result["status"], "known")
+        status = {"version": 1, "action": "status", "arguments": {"run_id": operation}}
+        with patch.object(self.channel, "request", wraps=self.channel.request) as observe:
+            observed = session.execute("workspace", status)
+            self.assertEqual(observed["result"], {"state": "completed", "result": result["result"]})
+            observe.assert_called_once_with("lookup", context=self.context, operation=result["operation"])
+        with patch.object(self.channel, "request", return_value={"result": result}):
+            self.assertEqual(session.execute("workspace", status)["status"], "unknown")
+        self.assertEqual(self.executions, [["once"]])
+
+    def test_status_recognizes_only_a_confirmed_non_run_receipt(self):
+        op = uuid4().hex
+        written = self.session.execute("workspace", {"version": 1, "action": "write",
+            "arguments": {"path": "note", "content": "private contents"}, "operation_id": op})
+        self.assertEqual(written["status"], "known")
+        status = {"version": 1, "action": "status", "arguments": {"run_id": op}}
+        self.channel.lost = True
+        self.assertEqual(self.session.execute("workspace", status)["status"], "unknown")
+        result = self.session.execute("workspace", status)
+        self.assertEqual((result["status"], result["reason"], result["result"]),
+                         ("rejected", "not_a_run_operation", None))
+        self.assertEqual(self.session.lookup(written["operation"]), written)
 
     def test_status_requires_the_current_lookup_grant_for_that_run(self):
         op = uuid4().hex

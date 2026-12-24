@@ -35,9 +35,11 @@ member.
 ## What the backend may decide
 
 Core offers the backend a closed candidate list for each request. A selection
-outside that list is not executed. The backend is never offered, and cannot
-cause, creating a member, terminating a member, deleting member data, or
-copying or forking a member.
+outside that list is not executed. The backend cannot initiate a birth or
+execute creation, termination, data deletion, copying or forking. It can
+approve an existing member-initiated birth after Core's guardrails pass.
+That approval is required for Core to commit this kind of birth. The human
+birth and termination paths have separate owners and checks.
 
 | Request | Who decides | What Core does |
 | --- | --- | --- |

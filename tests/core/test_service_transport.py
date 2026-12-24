@@ -140,6 +140,76 @@ class CoreServiceTransportTests(unittest.TestCase):
             pool.close()
         self.assertEqual(visits, [("shared", 2), ("owner", 1), ("next", 2)])
 
+    def test_received_fragments_do_not_restart_the_original_client_wait(self):
+        from reef.core._impl import service as transport
+
+        path = self.root / "control.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            with transport.unix_socket_address(path) as address:
+                server.bind(address)
+            path.chmod(0o600)
+            server.listen()
+            server.settimeout(3)
+
+            def drip():
+                with server.accept()[0] as peer:
+                    request = transport._receive(peer)
+                    try:
+                        for _ in range(6):
+                            peer.sendall(b" ")
+                            time.sleep(.065)
+                        transport._send(peer, {"request_id": request["request_id"], "status": "known"})
+                    except OSError:
+                        pass
+
+            worker = threading.Thread(target=drip)
+            worker.start()
+            try:
+                op = uuid4().hex
+                reply = CoreServiceClient(self.root, timeout_seconds=.25).request("lookup", operation_id=op)
+                self.assertEqual((reply["status"], reply["reason"]), ("unknown", "service_reply_unknown"))
+                self.assertEqual(reply["result"]["operation_id"], op)
+            finally:
+                worker.join(4)
+
+    def test_multipart_upload_uses_one_wait_and_keeps_original_publication_unrequested(self):
+        from reef.core._impl import service as transport
+
+        path = self.root / "control.sock"
+        seen = []
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            with transport.unix_socket_address(path) as address:
+                server.bind(address)
+            path.chmod(0o600)
+            server.listen()
+            server.settimeout(1)
+
+            def serve_parts():
+                try:
+                    for index in range(3):
+                        with server.accept()[0] as peer:
+                            req = transport._receive(peer)
+                            seen.append(req["action"])
+                            time.sleep(.21)
+                            transport._send(peer, {"request_id": req["request_id"],
+                                "result": {"operation_id": req["arguments"]["operation_id"]},
+                                "status": "known" if index < 2 else "unknown"})
+                except OSError:
+                    pass
+
+            worker = threading.Thread(target=serve_parts)
+            worker.start()
+            try:
+                op = uuid4().hex
+                reply = CoreServiceClient(self.root, timeout_seconds=.35).request(
+                    "conversation_send", operation_id=op, conversation_id=uuid4().hex, body="a" * 70000)
+                self.assertEqual(reply["status"], "unknown", reply)
+                self.assertFalse(reply["result"]["publication_requested"])
+                self.assertEqual(reply["result"]["operation_id"], op)
+                self.assertEqual(seen, ["conversation_stage"] * 2)
+            finally:
+                worker.join(3)
+
     def test_waiting_for_a_slot_does_not_restart_the_lookup_budget(self):
         from reef.core._impl import service as transport
 

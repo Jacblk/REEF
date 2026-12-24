@@ -18,7 +18,7 @@ from .recovery_io import _json as _strict_json
 
 LEGACY = "reef-core-v1"
 FORMAT = "reef-core-v2"
-POLICIES = frozenset({"context_policies", "context_windows", "unresolved_context", "request_policies"})
+POLICIES = frozenset({"context_policies", "context_windows", "unresolved_context", "request_policies", "context_disabled"})
 _RECORDS = POLICIES | {"connections", "member_connections", "creation_intents", "binding_reservations",
                        "human_defaults"}
 _INDEX = "connection_store"

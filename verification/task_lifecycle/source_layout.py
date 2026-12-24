@@ -174,7 +174,7 @@ def _locator(name):
         raise ValueError("Unsafe v2 source locator")
 
 
-def validate_source_layout(root, manifest, inventory):
+def validate_source_layout(root, manifest, inventory, *, byte_limit=None):
     if manifest.get("source_layout") != FORMAT:
         raise ValueError("Unsupported source layout; reproduce historical evidence with design at " + BASELINE)
     if type(inventory) is not dict or not REQUIRED <= set(inventory):
@@ -189,7 +189,18 @@ def validate_source_layout(root, manifest, inventory):
         if path.is_symlink() or path.resolve() != path:
             raise ValueError("Redirected v2 source member")
         if path.is_file():
-            members[path.relative_to(source).as_posix()] = path.read_bytes()
+            if byte_limit is None:
+                raw = path.read_bytes()
+            else:
+                size = path.stat().st_size
+                if size > byte_limit:
+                    raise ValueError("Source members exceed the proof budget")
+                with path.open("rb") as stream:
+                    raw = stream.read(size + 1)
+                    if len(raw) != size:
+                        raise ValueError("Source member size changed during validation")
+                byte_limit -= len(raw)
+            members[path.relative_to(source).as_posix()] = raw
     if not set(inventory) <= set(members):
         raise ValueError("Missing v2 source file")
     validate_source_members(manifest, inventory, members)

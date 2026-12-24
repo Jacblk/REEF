@@ -429,7 +429,8 @@ class ObservedModel:
                 # Turns written before per-route policies retain the profile
                 # defaults and cannot acquire live retries on upgrade.
                 policy = attempt.policy if attempt is not None else ModelRequestPolicy(
-                    first_response_seconds=self.core.profile["budgets"]["timeout_seconds"], max_retries=0)
+                    first_response_seconds=self.core.profile["budgets"]["timeout_seconds"],
+                    max_response_bytes=1048576, max_result_bytes=1048576, max_retries=0)
                 model = model._for_turn(policy)
             return model.step(**arguments)
         except RefreshUnknown as error:

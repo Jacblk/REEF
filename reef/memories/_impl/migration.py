@@ -27,7 +27,7 @@ def migrate(store, destination, profile):
         raise ValueError("Use an unused directory outside the source and key store")
     with recovery_read(store.path) as source:
         size = store.path.stat().st_size
-        if shutil.disk_usage(parent).free < profile.reserve_bytes + 2 * max(size, profile.max_physical_bytes):
+        if shutil.disk_usage(parent).free < capacity.migration_required(profile, size):
             raise ValueError("Insufficient room for the copy and recovery")
         if json.loads(source.execute("SELECT value FROM configuration").fetchone()[0]) != store.config:
             raise ValueError("The source profile changed")

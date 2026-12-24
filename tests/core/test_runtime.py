@@ -259,6 +259,17 @@ class CoreRuntimeTests(unittest.TestCase):
         for image in self.images:
             self.assertNotIn(b"credential", image["path"].read_bytes())
 
+    def test_workspace_discovery_checks_each_grant_once_and_observes_profile_revocation(self):
+        from unittest.mock import patch
+
+        session = self.core.workspace(self.member())
+        with patch.object(self.core._profiles, "read", wraps=self.core._profiles.read) as read:
+            tools, = session.describe()
+            self.assertEqual(tools["name"], "tools")
+            self.assertEqual(read.call_count, len(tools["commands"]) + 1)  # Include lookup.
+        self.revoke()
+        self.assertEqual(session.describe(), [])
+
     def test_profile_revocation_blocks_existing_guest_session_and_new_brain_work(self):
         member_id = self.member()
         session = self.core.workspace(member_id)
@@ -422,6 +433,25 @@ class CoreRuntimeTests(unittest.TestCase):
         replay = self.core.brain(member_id, "run", operation_id=operation_id, objective=objective, wait_seconds=10)
         self.assertEqual(replay["result"]["operation_state"], "completed")
         self.assertEqual(len(self.model_requests), 5)
+        self.assertEqual(len(self.executions), 1)
+
+    def test_status_can_observe_a_completed_run_while_another_facade_owns_execution(self):
+        member = self.member()
+        session = self.reopen().workspace(member, discover=False)
+        write = {"version": 1, "action": "write", "operation_id": uuid4().hex,
+                 "arguments": {"path": "calculate.py", "content": "print(42)"}}
+        self.assertEqual(session.execute("workspace", write)["status"], "known")
+        run = {"version": 1, "action": "run", "operation_id": uuid4().hex,
+               "arguments": {"command": ["/usr/bin/python3", "calculate.py"]}}
+        receipt = session.execute("workspace", run)
+        self.assertEqual(receipt["status"], "known", receipt)
+        with self.core.execution_owner():
+            status = session.execute("workspace", {"version": 1, "action": "status",
+                "arguments": {"run_id": run["operation_id"]}})
+            self.assertEqual(status["result"], {"state": "completed", "result": receipt["result"]})
+            for command in (write, run):
+                with self.assertRaises(PermissionError):
+                    session.execute("workspace", {**command, "operation_id": uuid4().hex})
         self.assertEqual(len(self.executions), 1)
 
     def test_member_can_inspect_the_original_run_and_read_a_large_guest_log_by_page(self):
@@ -691,6 +721,17 @@ class CoreRuntimeTests(unittest.TestCase):
         catalog = self.core.workspace(member_id).execute("memories", {"version": 1, "action": "catalog", "arguments": {}})
         self.assertEqual(catalog["result"]["head"], 1)
         self.assertEqual(catalog["result"]["records"], [receipt["result"]["record"]])
+
+
+def settle_startup_notices(case, service, *members):
+    """A poll can yield to background selection or a shared account owner."""
+    original = {member: service.core.startup_wake(member)["operation_id"] for member in members}
+    for member, operation in original.items():
+        service.poll_startup_wakes()
+        receipt = case.completed(service, operation)["result"]
+        case.assertEqual(receipt["state"], "settled", receipt)
+        wake = service.core.startup_wake(member)
+        case.assertEqual((wake["operation_id"], wake["state"]), (operation, "completed"), wake)
 
 
 def dispatched_work(requests):

@@ -16,8 +16,10 @@ import queue
 import re
 import subprocess
 import threading
+import time
 from uuid import uuid4
 
+from reef._client_process import signal_client, wait_exit
 from reef.brains._impl.shellenv import filter_env
 from reef.brains.contracts import BackendResult
 
@@ -32,6 +34,10 @@ _BLOCKED_ENV = frozenset({"PYTHONPATH", "PYTHONSTARTUP", "NODE_OPTIONS",
 
 
 class _Unavailable(Exception):
+    pass
+
+
+class _Deadline(_Unavailable):
     pass
 
 
@@ -80,6 +86,7 @@ class _Peer:
         self.process = subprocess.Popen(connection.options["command"],
             cwd=connection.options["cwd"], env=environment, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=False,
+            start_new_session=os.name == "posix",
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         self.writer = threading.Thread(target=self._write_loop, daemon=True, name="reef-acp-write")
         self.reader = threading.Thread(target=self._read_loop, daemon=True, name="reef-acp-read")
@@ -98,14 +105,18 @@ class _Peer:
             return {self.sanitize(key): self.sanitized_json(item) for key, item in value.items()}
         return value
 
-    def _fail(self):
+    def _fail(self, *, graceful=False):
         with self.lock:
+            if self.failed:
+                return
             self.failed = True
             for waiting in self.pending.values():
                 waiting[0].set()
-        if self.process.poll() is None:
+        try:
+            signal_client(self.process, force=not graceful)
+        except OSError:
             try:
-                self.process.terminate()
+                self.process.kill()
             except OSError:
                 pass
         try:
@@ -114,12 +125,14 @@ class _Peer:
             pass
 
     def close(self):
-        self._fail()
+        self._fail(graceful=True)
+        wait_exit(self.process, .5)
         try:
+            signal_client(self.process, force=True)
             self.process.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=1)
+            # No restart is authorized. The owner can still observe the peer.
+            return
         for thread in (self.reader, self.writer):
             if thread is not threading.current_thread():
                 thread.join(timeout=1)
@@ -134,40 +147,48 @@ class _Peer:
             item = self.outgoing.get()
             if item is None:
                 return
-            payload, guard, done, errors = item
+            payload, guard, done, errors, deadline = item
             try:
                 if self.failed:
                     raise _Unavailable()
                 if guard is not None and not guard():
                     raise PermissionError("Not authorized")
+                if self.failed or time.monotonic() >= deadline:
+                    raise _Deadline()
                 self.process.stdin.write(payload)
                 self.process.stdin.flush()
-            except PermissionError as error:
+            except (PermissionError, _Deadline) as error:
                 errors.append(error)
             except Exception:
                 errors.append(_Unavailable())
                 self._fail()
             finally:
                 done.set()
+            if self.failed:
+                return
 
-    def send(self, message, guard=None):
+    def send(self, message, guard=None, *, deadline=None):
+        deadline = time.monotonic() + self.timeout if deadline is None else deadline
+        if self.failed:
+            raise _Unavailable()
         payload = (json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=True,
                               separators=(",", ":")) + "\n").encode("utf-8")
         if len(payload) > _FRAME_BYTES:
             raise ValueError("ACP message exceeds the configured boundary")
         done, errors = threading.Event(), []
         try:
-            self.outgoing.put((payload, guard, done, errors), timeout=self.timeout)
+            self.outgoing.put((payload, guard, done, errors, deadline), timeout=max(0, deadline - time.monotonic()))
         except queue.Full:
             self._fail()
-            raise _Unavailable() from None
-        if not done.wait(self.timeout):
+            raise _Deadline() from None
+        if not done.wait(max(0, deadline - time.monotonic())) or time.monotonic() >= deadline:
             self._fail()
-            raise _Unavailable()
+            raise _Deadline()
         if errors:
             raise errors[0]
 
     def request(self, method, params, guard):
+        deadline = time.monotonic() + self.timeout
         with self.lock:
             if self.failed:
                 raise _Unavailable()
@@ -176,10 +197,10 @@ class _Peer:
             waiting = [threading.Event(), None]
             self.pending[identifier] = waiting
         try:
-            self.send({"id": identifier, "method": method, "params": params}, guard)
-            if not waiting[0].wait(self.timeout):
+            self.send({"id": identifier, "method": method, "params": params}, guard, deadline=deadline)
+            if not waiting[0].wait(max(0, deadline - time.monotonic())) or time.monotonic() >= deadline:
                 self._fail()
-                raise _Unavailable()
+                raise _Deadline()
             message = waiting[1]
             if message is None:
                 raise _Unavailable()
@@ -417,6 +438,8 @@ class ACPBackend:
         return peer
 
     def _failure(self, call, error):
+        if isinstance(error, _Deadline):
+            return _result(call, "unknown", "protocol_deadline_exceeded")
         if isinstance(error, PermissionError):
             return _result(call, "failed", "not_authorized")
         if isinstance(error, _Unsupported):

@@ -23,8 +23,10 @@ if __package__ in (None, ""):
 
 try:
     from .source_layout import validate_source_layout
+    from . import retained
 except ImportError:
     from source_layout import validate_source_layout
+    import retained
 
 
 class InvalidProof(ValueError):
@@ -58,7 +60,7 @@ def decoded(raw):
 
 
 def load(path):
-    return decoded(path.read_bytes())
+    return decoded(retained.read(path))
 
 
 def reference(scope, capability, operation, principal="B"):
@@ -82,23 +84,16 @@ def _sealed(root, manifest):
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
               and p != root / "manifest.json"}
     require(actual == set(members), "Proof membership differs from the sealed manifest")
-    total = 0
-    for name, expected in members.items():
-        raw = _path(root, name).read_bytes()
-        total += len(raw)
-        require(expected == {"bytes": len(raw), "sha256": sha256(raw).hexdigest()},
-                "Proof member bytes differ from the sealed manifest")
-    require(total <= 64 * 1024 * 1024, "Proof exceeds its retained-byte ceiling")
-    sources = load(_path(root, "source-manifest.json"))
     try:
-        validate_source_layout(root, manifest, sources)
+        retained.seal(members, lambda name: _path(root, name))
+    except ValueError as error:
+        raise InvalidProof(str(error)) from None
+    sources = load(_path(root, "source-manifest.json"))
+    require(digest(sources) == manifest["source_sha256"] and sources, "Frozen source binding differs")
+    try:
+        validate_source_layout(root, manifest, sources, byte_limit=retained.LIMIT)
     except ValueError as error:
         require(False, str(error))
-    require(digest(sources) == manifest["source_sha256"] and sources, "Frozen source binding differs")
-    for name, expected in sources.items():
-        raw = _path(root, "source/" + name).read_bytes()
-        require(expected == {"bytes": len(raw), "sha256": sha256(raw).hexdigest()},
-                "Captured source differs from the frozen source manifest")
 
 
 def _rows(root, name, query):
@@ -299,8 +294,8 @@ def _openai_usage(provider, counts):
 def _cognition(root, manifest, binding, single):
     folder = root / "cognition"
     grant, reservation, outcome = [load(_path(folder, name)) for name in ("grant.json", "reservation.json", "outcome.json")]
-    body = _path(folder, "request-body.raw").read_bytes()
-    provider_raw = _path(folder, "provider-response.json").read_bytes()
+    body = retained.read(_path(folder, "request-body.raw"))
+    provider_raw = retained.read(_path(folder, "provider-response.json"))
     provider = decoded(provider_raw)
     profile, reviewed_body = _provider_contract(grant)
     expected_members = {"grant.json", "reservation.json", "outcome.json", "request-body.raw", "provider-response.json"}
@@ -363,7 +358,7 @@ def _cognition(root, manifest, binding, single):
     if grant["provider"] == "OpenAI":
         _openai_usage(provider, usage)
     if manifest["provider_mode"] == "live":
-        raw = _path(folder, "response-body.raw").read_bytes()
+        raw = retained.read(_path(folder, "response-body.raw"))
         require(len(raw) <= grant["response_byte_limit"] and decoded(raw) == provider,
                 "Raw provider response differs from retained candidate source")
         entered = load(_path(folder, "send-enter.json"))
@@ -380,7 +375,7 @@ def _cognition(root, manifest, binding, single):
 
 
 def _events(root, manifest, boots, history, intents, provider, receipts, binding):
-    events = [decoded(line) for line in _path(root, "events.jsonl").read_bytes().splitlines()]
+    events = [decoded(line) for line in retained.read(_path(root, "events.jsonl")).splitlines()]
     require(events and [r["sequence"] for r in events] == list(range(1, len(events) + 1)), "Raw event sequence has gaps")
     calls = [r for r in events if r["request"]["method"] == "execute"]
     b_calls = [r for r in calls if r["principal"] == "B"]
@@ -470,7 +465,7 @@ def _events(root, manifest, boots, history, intents, provider, receipts, binding
 
 
 def _guest_frames(root, manifest, boots, events, provider):
-    rows = [decoded(line) for line in _path(root, "guest-frames.jsonl").read_bytes().splitlines()]
+    rows = [decoded(line) for line in retained.read(_path(root, "guest-frames.jsonl")).splitlines()]
     correlations, delivered, withheld = set(), [], 0
     for visit in (1, 2, 3):
         frames = [r for r in rows if r["visit"] == visit]
@@ -577,7 +572,7 @@ def _windows(root, manifest, boots):
 
 
 def _native(root, manifest, boots, windows, receipts, expected_binding_sha256):
-    workers = [decoded(line) for line in _path(root, "workers.jsonl").read_bytes().splitlines()]
+    workers = [decoded(line) for line in retained.read(_path(root, "workers.jsonl")).splitlines()]
     for worker in workers:
         require(worker["returncode"] == 0 and not worker.get("timed_out") and not worker["stderr"],
                 "A failed/timed-out worker cannot establish permission denial")
@@ -600,7 +595,7 @@ def _native(root, manifest, boots, windows, receipts, expected_binding_sha256):
             "Actual A/Core controls or scoped A workers are missing")
     if manifest["mode"] != "habitat":
         return
-    approval_raw = _path(root, "approved-binding.json").read_bytes()
+    approval_raw = retained.read(_path(root, "approved-binding.json"))
     approval = decoded(approval_raw)
     require(expected_binding_sha256 is not None
             and expected_binding_sha256 == manifest["approved_binding_sha256"] == sha256(approval_raw).hexdigest()
@@ -637,7 +632,7 @@ def _native(root, manifest, boots, windows, receipts, expected_binding_sha256):
     after_members = {name.removeprefix("enrolled-raw-after/"): row for name, row in manifest["members"].items()
                      if name.startswith("enrolled-raw-after/")}
     require(before_members and before_members == after_members, "Raw enrolled history changed or is missing")
-    head_raw = _path(root, "enrolled-raw-before/head.json").read_bytes()
+    head_raw = retained.read(_path(root, "enrolled-raw-before/head.json"))
     head = decoded(head_raw)
     require(head["generation"] == 7 and head["sha256"] == approval["rule_ref"]["head_sha256"]
             and sha256(head_raw).hexdigest() == approval["head_file_sha256"], "Raw enrolled generation-7 head differs")
@@ -649,7 +644,7 @@ def _native(root, manifest, boots, windows, receipts, expected_binding_sha256):
             and consumed["unit"] == boots[0]["start"]["unit"], "Original bootstrap was not durably consumed once")
     for index, boot in enumerate(boots, 1):
         start, release = boot["start"], boot["release"]
-        raw_events = [decoded(line) for line in _path(root, f"boot-{index}/events.jsonl").read_bytes().splitlines()]
+        raw_events = [decoded(line) for line in retained.read(_path(root, f"boot-{index}/events.jsonl")).splitlines()]
         registered, = [r for r in raw_events if r["event"] == "registered_b"]
         authenticated, = [r for r in raw_events if r["event"] == "authenticated_guest"]
         released, = [r for r in raw_events if r["event"] == "released_original_b"]
@@ -769,7 +764,7 @@ def audit(directory, *, require_live=False, expected_binding_sha256=None):
     gates = {name: False for name in ("sealed_source", "functional", "native", "habitat", "provider")}
     try:
         root = Path(directory).resolve(strict=True)
-        manifest = load(root / "manifest.json")
+        manifest = load(_path(root, "manifest.json"))
         require(manifest["format"] == "reef-task-proof-v1" and manifest["mode"] in ("substituted", "native", "habitat")
                 and manifest["provider_mode"] in ("substituted", "live"), "Unsupported proof scope")
         identifiers = [manifest["task_id"], manifest["run_id"], *manifest["operations"].values()]

@@ -43,7 +43,7 @@ limit that affects control, guest, habitat, or model behavior.
 ### Core client wait, 3 s — C
 
 - Location: `reef/core/_impl/service.py` `CoreServiceClient`
-- Current implementation: one socket wait for a control reply
+- Current implementation: one monotonic budget for connect, send and all reply reads
 - Current limit: 3 s default, configurable up to 30 s
 - Purpose: keep desktop and CLI responsive
 - Upper caller: desktop, CLI, tests
@@ -51,10 +51,22 @@ limit that affects control, guest, habitat, or model behavior.
 - Expiry: client returns `service_reply_unknown` if the request was sent
 - Uncertain side effect: a mutation may already have committed
 - Recovery: lookup the original `operation_id`
-- Suggested change: keep; wait end is not cancel
-- Actual change: none
-- Verification: existing transport tests
+- A caller that leaves cannot revoke a durable admission
+- Both local service and account broker clients share the wait across phases
+- Verification covers slow reply fragments, disconnect and original-ID lookup
 - Remaining risk: a slow reply still looks unknown to that client
+
+### Lifecycle admission and settlement
+
+The service's three-second contention budget reserves 100 ms for a reply.
+Admission, peer identity and authorization share the remaining wait.
+For Stage B and birth decisions the service publishes the operation ID
+before consultation. A slow decision may outlive both admission and the
+observer. The owner revalidates before commit. A completed birth judgment
+can resume the local commit by the same ID. A lost consultation with
+`decision_unresolved` remains unresolved and cannot trigger a second
+consultation. Check the original operation after disconnect or restart.
+Keep the broker's durable reservation when an acknowledgement is lost.
 
 ### Server reply reserve, 0.1 s — C
 
@@ -160,7 +172,8 @@ limit that affects control, guest, habitat, or model behavior.
 ### Guest channel, 75 s — B
 
 - Location: `reef/core/_impl/guest.py`
-- Current implementation: one serial exchange, including the channel lock
+- One monotonic exchange budget covers thread and file locks, verification,
+  socket I/O and reply checks. A late verifier cannot send a guest command.
 - Purpose: bound a stuck guest reply
 - Upper caller: `GuestWorkspaceAdapter`
 - Lower dependency: QEMU serial socket and guest dispatcher
@@ -168,7 +181,8 @@ limit that affects control, guest, habitat, or model behavior.
 - Uncertain side effect: write or run may have committed
 - Recovery: lookup the original ID
 - Suggested change: include lock wait in the same deadline; classify the cause
-- Actual change: lock wait shares the deadline; dispatcher returns unknown
+- A verified pending command carries its original ID and log paths. A lost
+  acknowledgement carries no such guarantee.
 - Verification: lost-ack and lock-wait regressions
 - Remaining risk: the historical first unknown write still has no pinned cause
 
@@ -231,9 +245,57 @@ limit that affects control, guest, habitat, or model behavior.
 
 - Stage 2 plan sets 90 s. This change does not alter that experiment rule.
 
-### Model response 1 MiB default — C
+### Model response, 1 MiB for new Core policies — C
 
-- Oversized streams stay `model_response_too_large`. Tools are not released.
+The operator owns the HTTP body, optional SSE event and normalized result
+budgets. Existing turn snapshots and standalone adapter limits remain in
+force. The event budget covers the UTF-8 bytes of the joined SSE data
+values, including internal newlines. A partial data line counts as it
+arrives. Body or event overflow stops parsing with `model_response_too_large`
+or `model_event_too_large`. A verified result beyond its local budget
+records `model_result_too_large` with confirmed usage when available.
+If a full result transaction fails, Core verifies the original intent
+and attempts a smaller terminal usage receipt under the same dispatch ID.
+It releases no tools from an unsaved response. If even that receipt cannot
+be persisted, retain the original dispatch as unresolved.
+
+For a declared HTTP length or chunked transfer, read through the message
+boundary before accepting the terminal event. A contradictory event or
+truncated suffix invalidates the result. A close-delimited SSE peer can
+leave the connection open. In that case the adapter stops at a complete
+terminal event once all bytes in the current read have been checked.
+It cannot attest to bytes a peer sends later on that connection.
+
+Direct HTTP checks current authority at send, every 100 ms while draining
+available body chunks, and again before releasing a completed body. It
+does not start a second request after a failed check. Distinguish a revoked
+permission, an unavailable authority and an unavailable interruption check.
+A blocked read remains subject to the response clock and interruption.
+A TLS failure during the handshake records `model_tls_failed` and
+`not_sent`. The same code after HTTP handoff leaves delivery uncertain.
+
+If a memory disclosure is withdrawn at release, the adapter may still
+validate a complete body locally. It discards the output, records only
+verified usage and holds the original turn for fresh memory admission.
+An invalid or partial body cannot settle the dispatch. This path cannot
+install a stale summary or release calls from withheld output.
+
+### Local inference and compatibility clients
+
+- Laya retains its one forward slot until the actual worker finishes.
+  Read `busy`, `active_seconds` and `inference_state` on `/health`.
+  `running_after_deadline` identifies a late forward. Wait for `idle`
+  before new work. The reported option limit is 48 tokens per option.
+- ACP uses a single monotonic deadline per RPC through serialization of
+  access, permission checks, writing and reply. A timeout after dispatch
+  returns `protocol_deadline_exceeded` with an unknown outcome. Preserve
+  the session and original turn.
+- Policy-aware client adapters bound preflight and give the first output
+  its own wait once at handoff. Both respect the same total deadline.
+  An owned CLI group gets up to 0.5 s for EOF, 1 s for termination and
+  1 s to reap after force. Immediate cleanup can skip earlier phases.
+  Unconfirmed cleanup retains the recovery hold. Never signal a recovered
+  PID on the strength of an old receipt.
 
 ### RequestClock 50 ms interrupt poll — C
 

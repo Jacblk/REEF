@@ -15,13 +15,8 @@ def _reply(status, result=None, reason=None):
     return {"status": status, "result": result, "reason": reason}
 
 
-def _read(core, key, route):
-    status = core.compaction_status()
-    context = status.get("connections", {}).get(key)
-    if context is not None:
-        context = {k: v for k, v in context.items() if k not in {"metadata", "endpoint", "provider", "model"}}
-    visible = {"connection_id": key, "model": route["model"], "request": core.request_policy(key),
-               "context": context, "window_override": core.profile.get("context_windows", {}).get(key)}
+def _read(core, key, actor):
+    visible = core.effective_policy(key, actor_human_id=actor)
     return {**visible, "revision": digest(visible)}
 
 
@@ -77,15 +72,15 @@ def handle(service, actor, action, args):
         if action == "connection_models":
             return _catalog(core, key, args.get("offset", 0), actor)
         if action == "connection_policy":
-            return _reply("known", _read(core, key, route))
+            return _reply("known", _read(core, key, actor))
         # A catalog lookup can block. Never hold the execution or snapshot lock over it.
         if not service._policy_change.acquire(blocking=False):
             return _reply("rejected", reason="connection_policy_busy")
         try:
-            if _read(core, key, route)["revision"] != args["expected_revision"]:
+            if _read(core, key, actor)["revision"] != args["expected_revision"]:
                 return _reply("rejected", reason="stale_connection_policy")
             _change(core, key, route, args["kind"], args["changes"])
-            return _reply("known", _read(core, key, route))
+            return _reply("known", _read(core, key, actor))
         finally:
             service._policy_change.release()
     except ModelStepError as error:

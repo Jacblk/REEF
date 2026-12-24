@@ -1,6 +1,7 @@
 """Retry live model inference only with positive evidence of no handoff."""
 
 from dataclasses import dataclass
+from collections.abc import Callable
 import math
 import time
 
@@ -12,6 +13,7 @@ from reef.brains.contracts import (MODEL_REQUEST_MAX_BYTES, ClientPreflightInter
 class Attempt:
     policy: ModelRequestPolicy
     deadline: float | None
+    handoff: Callable[[], None] | None = None
 
 
 class SerializedOverflow(ModelStepError):
@@ -80,25 +82,38 @@ def wait(delay, stopped):
     return False
 
 
-def infer(adapter, policy, *, remaining, record, **request):
+def infer(adapter, policy, *, remaining, record, handoff=None, **request):
     if policy is None:
+        if handoff is not None:
+            raise ModelStepError("model_handoff_unsupported", delivery="not_sent")
         return adapter.step(**request)
     budgets = [item for item in (remaining, policy.total_seconds) if item is not None]
     deadline = time.monotonic() + min(budgets) if budgets else None
-    attempt = Attempt(policy, deadline)
+    attempt = Attempt(policy, deadline, handoff)
     retries = 0
     delay = policy.backoff_seconds
 
-    def stopped():
-        return request["interrupted"]() or deadline is not None and time.monotonic() >= deadline
+    def stop_reason():
+        try:
+            if request["interrupted"]():
+                return "model_interrupted"
+        except Exception:
+            raise ModelStepError("model_interruption_check_unavailable", delivery="local") from None
+        if deadline is not None and time.monotonic() >= deadline:
+            return "model_total_timeout"
 
     def allowed():
-        return not stopped() and request["guard"]("model_request", {"model": request["model"]}) is True
+        if stop_reason():
+            return False
+        try:
+            return request["guard"]("model_request", {"model": request["model"]}) is True
+        except Exception:
+            raise ModelStepError("model_authority_unavailable", delivery="local") from None
 
     while True:
         try:
-            if stopped():
-                reason = "model_interrupted" if request["interrupted"]() else "model_total_timeout"
+            reason = stop_reason()
+            if reason:
                 raise ModelStepError(reason, delivery="local")
             return adapter.step(**request, attempt=attempt)
         except (Transient, ClientPreflightInterrupted) as error:
@@ -107,7 +122,7 @@ def infer(adapter, policy, *, remaining, record, **request):
             if error.uncertain or isinstance(error, Transient) and error.sent:
                 raise
             if (retries >= policy.max_retries or deadline is not None and time.monotonic() + delay >= deadline
-                    or not allowed() or not wait(delay, stopped) or not allowed()):
+                    or not allowed() or not wait(delay, stop_reason) or not allowed()):
                 if isinstance(error, ClientPreflightInterrupted):
                     raise
                 raise ClientPreflightInterrupted(error.reason) from None

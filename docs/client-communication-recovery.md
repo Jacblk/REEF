@@ -115,8 +115,10 @@ receipt, stays on a query schedule. The first delay is 1.5 seconds. Further
 lost queries wait longer, up to 60 seconds, with a small random increase.
 After six lost queries the desktop stops asking and shows a decision: check
 again, or stop tracking. Stopping tracking removes only the desktop record.
-It does not cancel Core. Accepted and running receipts keep the 1.5 second
-interval. The desktop does not send the original mutation again.
+It does not cancel Core. On entering `accepted` or `running`, the next
+lookup is due after 1.5 seconds. Repeated observations of the same active
+state use exponential backoff with jitter. They do not count as lost
+queries. The desktop never resends the original mutation.
 
 Chat still pauses only the conversation whose send is unconfirmed. Other
 conversations stay usable. Member actions keep their existing check buttons
@@ -133,8 +135,9 @@ check again or to stop tracking.
 
 The operation file remains. The next launch loads it and, once the snapshot
 names the same person, resumes the query schedule. A submit that was still
-in flight is treated as unconfirmed and checked. Records older than 30 days
-are dropped. Core's receipt database is unchanged.
+in flight is treated as unconfirmed and checked. Only settled records age
+out after 30 days. Running, unconfirmed and decision-pending IDs remain
+until settlement or explicit removal. Core's receipt database is unchanged.
 
 A member activity can also appear in the snapshot through
 `active_operation_id`, `activity_state`, and `activity_recovery`. The

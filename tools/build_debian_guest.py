@@ -56,12 +56,16 @@ WantedBy=multi-user.target
 }
 
 
+def guest_sources():
+    """One guest Python inventory for installation and offline qualification."""
+    return {"/opt/reef/guest_runtime.py": (SOURCE / "core/_impl/guest_runtime.py").read_bytes(),
+            **{"/opt/reef-source/reef/" + name: (SOURCE / name).read_bytes() for name in CAPABILITY_FILES}}
+
+
 def write_overlay(path):
     """Ship only guest Python sources and fixed configuration, never a host tree."""
     files = {name: content.encode() for name, content in GUEST_FILES.items()}
-    files["opt/reef/guest_runtime.py"] = (SOURCE / "core/_impl/guest_runtime.py").read_bytes()
-    for name in CAPABILITY_FILES:
-        files["opt/reef-source/reef/" + name] = (SOURCE / name).read_bytes()
+    files.update({name.lstrip("/"): data for name, data in guest_sources().items()})
     with tarfile.open(path, "x") as archive:
         for name, data in files.items():
             entry = tarfile.TarInfo(name)

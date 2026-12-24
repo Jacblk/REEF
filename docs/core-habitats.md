@@ -53,6 +53,32 @@ scope as a firmware configuration file. The serial v2 handshake checks those
 fields, the boot identity and the expected root tool service. Guest statements
 are observations from a member-controlled system, never proof of host identity.
 
+### Workspace writes and directory pages
+
+A write accepts at most 8,192 characters. The harness also checks 16,000
+UTF-8 bytes for compact JSON arguments and the capability session checks
+16,384 bytes for the complete command. Count the path, escaping, wrapper
+and operation ID. A byte limit can bind earlier for multibyte text or
+control characters. `command_too_large` refuses dispatch locally.
+
+The workspace stages an exclusive file in the authorized directory,
+checks the target identity, writes and verifies the complete contents,
+syncs the file, replaces the target and syncs the parent on POSIX.
+Operations sharing the journal serialize publication. Linked targets
+and unsupported extended metadata are refused. Ordinary permission bits
+are preserved on POSIX without transferring privilege bits. A crash can
+leave a private staging file, or a complete replacement with a pending
+receipt. Inspect the original ID and target before any recovery decision.
+Keep external writers quiescent. The journal cannot lock out arbitrary
+guest-root edits or establish atomicity across a filesystem and SQLite.
+
+With `directory_pages=1`, pass `next_cursor` as `cursor` to
+`workspace.list` with the same directory and binding until `truncated`
+is false. A page holds up to 128 names and can be shorter when escaped
+names fill the byte budget. On `directory_changed`, stabilize the
+directory and restart the listing. Old guests retain their original
+single-page contract until upgraded.
+
 ### Member command lifetime and output (B129)
 
 `workspace.run` executes an argument vector as guest root from
@@ -90,6 +116,18 @@ or binary logs it keeps both raw files there and returns their paths,
 byte counts and previews. Core receives only a bounded observation. The
 host proxy caches its digest to check terminal evidence. The turn journal
 retains its own original observations for recovery.
+A verified running job is reported as `guest_command_pending` with a
+`run_id`, log paths and `do_not_retry`. The final effect is still unknown.
+A missing acknowledgement is a separate unconfirmed outcome. Use the
+original ID in both cases. Legacy inline previews also count JSON escaping
+when truncating output.
+
+`workspace.status` observes the original ID through guest lookup, including
+on legacy channels. It needs both the status and original lookup grants
+and can run while another Core facade owns execution. Missing terminal
+proof leaves the outcome unknown. A confirmed write receipt yields
+`not_a_run_operation` without returning its contents.
+
 The 24 KiB encoded receipt and 32 KiB serial frame bound a single message.
 Neither sets the total size of a log. Actual guest storage still applies.
 A full disk, command redirection or member edits can affect the files.
@@ -97,6 +135,8 @@ Core cannot guarantee recovery from missing guest evidence.
 
 Use `workspace.read` with a relative `path`. Pass `next_offset_bytes` as
 `offset_bytes` until `eof` is true. A negative offset starts near the tail.
+A positive offset on a UTF-8 continuation byte returns
+`offset_not_utf8_boundary`. Use the preceding page's byte offset or base64.
 Set `max_bytes` to request a smaller page (at least four bytes) or set
 `encoding` to `base64` to read arbitrary bytes. Decode each base64 page
 separately. Offsets refer to the original bytes. Paging is a live view.

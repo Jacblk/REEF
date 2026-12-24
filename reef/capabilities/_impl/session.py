@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import re
 from uuid import UUID
 
-from reef.capabilities.contracts import (COMMAND_BYTES, CommandSpec, Field, Outcome, fields_schema,
+from reef.capabilities.contracts import (COMMAND_BYTES, CommandSpec, Field, FrameTooLarge, Outcome, fields_schema,
                                          json_copy, response, validate_fields)
 
 
@@ -155,6 +155,8 @@ class Session:
                 original = command["arguments"].get(spec.lookup_argument)
                 if spec.mutating or type(original) is not str or OPERATION.fullmatch(original) is None:
                     raise ValueError("An original operation ID is required")
+        except FrameTooLarge:
+            return response("rejected", "command_too_large")
         except (ValueError, TypeError, RecursionError, UnicodeError):
             return response("rejected", "invalid_command")
         if not self._allowed(capability, command["action"], command["arguments"], operation):

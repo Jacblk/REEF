@@ -17,7 +17,7 @@ import time
 import warnings
 from uuid import uuid4
 
-from reef._foundation import allocated_storage, canonical, digest, safe_directory
+from reef._foundation import allocated_storage, canonical, digest, safe_directory, status_lock
 from reef._state_storage import LOSS, failure_state
 from reef.brains import (BrainConnection, BrainManager, BrainsAdapter,
                         InputBudgetPolicy, ModelRequestPolicy, ProtocolRegistry, ReefAgentBackend,
@@ -26,11 +26,11 @@ from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError, valid
 from reef.capabilities import Context, Session
 from reef.capabilities.contracts import Outcome, json_copy
 from reef.habitats import HabitatsAdapter, QemuManager
-from reef.members import MemberRegistry, MembersAdapter, retention_allows_activity
+from reef.members import MemberRegistry, MembersAdapter
 from reef.memories import MemoryStore, RevisionKeys, MemoriesAdapter, SyntheticMemoryProfile, OrdinaryMemoryProfile
 from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, ConnectionConflict,
                            build_adapter_factory, catalog_supported, validate_api_route,
-                           configure_effort, effective_effort, effort_choices,
+                           configure_effort, default_output_tokens, effective_effort, effort_choices,
                            find_provider, find_service, loopback_endpoint,
                            preset_catalog, protocol_for, validate_catalog)
 from . import context_policies, state_loss
@@ -273,7 +273,8 @@ class Core:
                  model_access_factory=CoreModelAccess, habitat_factory=QemuManager,
                  channel_factory=GuestChannel,
                  api_model_access_factory=None, memory_disclosure=None, decision_model=None,
-                 decision_clock=None, api_key_providers=None, birth_reminder_sender=None):
+                 decision_clock=None, api_key_providers=None, birth_reminder_sender=None, dispatch_control=None):
+        self._dispatch_control = dispatch_control
         if decision_model is not None and not callable(getattr(decision_model, "evaluate", None)):
             raise ValueError("A trusted decision model adapter is required")
         if decision_clock is not None and not callable(decision_clock):
@@ -1411,7 +1412,7 @@ class Core:
             service_hash=service_hash, guard=lambda: _configuration_lock(self.root, shared=True))
         return account_reply(outcome.status, outcome.result, outcome.reason)
 
-    def habitat_capacity(self, member_id=None):
+    def habitat_capacity(self, member_id=None, *, exhaustive=False):
         """Operator totals with an optional assignment for one local identity."""
         self._current()
         observed = self.members.inspect_admission(self.context)
@@ -1419,7 +1420,9 @@ class Core:
             raise PermissionError("Registration inventory unavailable")
         enrollment = {key: observed.result[key] for key in (
             "max_members", "occupied_members", "preparing_members", "historical_members")}
-        habitats = self.habitats.capacity(self.context, member_id)
+        if type(exhaustive) is not bool:
+            raise ValueError("Invalid port capacity mode")
+        habitats = self.habitats.capacity(self.context, member_id, exhaustive=exhaustive)
         habitat_storage = habitats.get("storage") or {}
         storage = {
             "registry_allocated_bytes": observed.result["occupied_bytes"],
@@ -1431,6 +1434,14 @@ class Core:
                     "storage_threshold_ratio", "storage_threshold_exceeded"):
             if key in habitat_storage:
                 storage[key] = habitat_storage[key]
+        try:
+            floor, pending = self._disk_floor(self.habitats.root)
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            floor = pending = None
+        storage["default_birth_copy"] = {
+            "staging_bytes": 2 * self.profile["disk_mb"] * 1048576,
+            "control_floor_bytes": floor, "pending_control_bytes": pending,
+            "requires_live_reservation": True}
         return {**habitats, "enrollment": enrollment, "storage": storage}
 
     def habitat_telemetry(self, member_id):
@@ -2404,13 +2415,17 @@ class Core:
                     "unresolved_legacy_models": context_policies.unresolved(self.profile)}
 
     @staticmethod
-    def _request_policy(profile, connection_id):
+    def _request_source(profile, connection_id):
         policies = profile.get("request_policies", {})
-        entry = policies.get(connection_id)
-        if entry is None:
-            ref = (profile.get("connections", {}).get(connection_id) or {}).get("credential_ref")
-            if ref is not None:
-                entry = policies.get(ref)
+        if connection_id in policies:
+            return connection_id
+        parent = profile.get("connections", {}).get(connection_id, {}).get("credential_ref")
+        return parent if parent in policies else None
+
+    @classmethod
+    def _request_policy(cls, profile, connection_id):
+        source = cls._request_source(profile, connection_id)
+        entry = profile.get("request_policies", {}).get(source)
         if entry is None:
             initial = profile["budgets"]["timeout_seconds"]
             return ModelRequestPolicy(first_response_seconds=initial, idle_seconds=initial)
@@ -2420,6 +2435,52 @@ class Core:
             return ModelRequestPolicy(**entry)
         except TypeError:
             raise ValueError("Invalid model request settings") from None
+
+    @staticmethod
+    def _turn_execution(profile, selected):
+        # Keep legacy connection fingerprints intact. Resolve policy only for
+        # new turns, independently of the member's model or access method.
+        execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
+            "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None,
+            "max_tool_calls": None}}
+        if profile.get("synthetic_memory") is not None:
+            # This isolated profile has an explicit finite local input ceiling even
+            # without provider metadata. It does not certify a provider window.
+            budget = InputBudgetPolicy(32768, 4096)
+            if selected:
+                policy = selected[0]
+                reserve = selected[1].get("max_output_tokens", min(4096, policy.context_window_tokens // 4))
+                budget = InputBudgetPolicy(policy.context_window_tokens, reserve,
+                    max_input_tokens=policy.max_input_tokens)
+            execution["input_budget"] = budget
+        return execution
+
+    def effective_policy(self, connection_id, *, actor_human_id=None):
+        """Expose the limits for a new turn without probing an endpoint or opening credentials."""
+        route = self.connection(connection_id, actor_human_id=actor_human_id)
+        current = self._current()
+        request = self._request_policy(current, connection_id)
+        selected = context_policies.selected(current, connection_id)
+        execution = self._turn_execution(current, selected)
+        budget = execution.get("input_budget")
+        context = None
+        if selected:
+            policy = selected[0]
+            context = {**asdict(policy), "usable_tokens": policy.usable_tokens,
+                       "trigger_tokens": policy.trigger_tokens}
+        protocol = protocol_for(route, self._api_key_providers)
+        output = budget.response_allowance_tokens if budget else default_output_tokens(protocol)
+        limits = {**execution["execution_limits"], "max_context_bytes": request.max_request_bytes,
+                  "max_event_bytes": min(request.max_response_bytes, request.max_event_bytes or request.max_response_bytes),
+                  "max_result_bytes": request.result_limit, "max_output_tokens": output}
+        return {"connection_id": connection_id, "model": route["model"], "request": asdict(request),
+                "reasoning_effort": effective_effort(route, protocol),
+                "context": context, "window_override": current.get("context_windows", {}).get(connection_id),
+                "effective": limits,
+                "sources": {"request": self._request_source(current, connection_id),
+                            "context": context_policies.origin(current, connection_id),
+                            "output": "input_budget" if budget else ("adapter" if output else "provider")},
+                "legacy_turn_limits": {k: v for k, v in current["budgets"].items() if k != "timeout_seconds"}}
 
     def request_policy(self, connection_id):
         """Read effective inference limits without resolving credentials."""
@@ -3619,12 +3680,9 @@ class Core:
         return created
 
     def _member_available(self, member_id):
-        self._current()
-        observed = self.members.execute(self.context, "read", {"member_id": member_id}, None)
-        if observed.status != "known":
-            return False
-        member = observed.result["member"]
-        return member["identity_state"] == "registered" and retention_allows_activity(member, time.time_ns())
+        # The registry's read grant calls _operator_authority, including
+        # _current(). Never reuse this observation across two grants.
+        return self.members.activity_eligible(self.context, member_id, clock=time.time_ns)
 
     @owned_command
     def execute(self, capability, action, arguments, operation_id=None):
@@ -3704,7 +3762,12 @@ class Core:
                                           generation=memory_generation)
 
         def authorize(ctx, capability, action, arguments, operation_id):
-            return (ctx == bound and self._member_available(member_id)
+            if ctx != bound:
+                return False
+            if capability == "memories":
+                # Memory authority includes the same live member check.
+                return action != "purge_member" and memory_authority(ctx, capability, action, arguments, operation_id)
+            return (self._member_available(member_id)
                 and (capability == "tools" and action in {"discover", "connect", "lookup"}
                      or capability == "habitat" and action in {"read", "start", "stop", "resume", "snapshot", "restore", "lookup"}
                      or capability == "workspace" and channel is not None and not self._decisions.blocks_admission(member_id)
@@ -3719,9 +3782,7 @@ class Core:
                         and action in {"list", "directory", "history", "read", "send", "lookup", "group_create",
                                        "stage", "publish", "receipt",
                                        "open_private", "human_visibility",
-                                       "group_read", "group_manage", "invitations", "invitation_respond"}
-                     or capability == "memories" and self.memories is not None
-                        and memory_authority(ctx, capability, action, arguments, operation_id)))
+                                       "group_read", "group_manage", "invitations", "invitation_respond"}))
 
         def available():
             self._current()
@@ -3732,7 +3793,7 @@ class Core:
                         AutonomyAdapter(bound, self), MemberContainmentAdapter(bound, self),
                         MemberBirthAdapter(bound, self)]
             if channel is not None:
-                adapters.append(GuestWorkspaceAdapter(bound, channel,
+                adapters.append(GuestWorkspaceAdapter(bound, channel, dispatch_control=self._dispatch_control,
                     dispatch=lambda command: self.habitats.guest_dispatch(self.context, allocation, command)))
             if self.conversations_enabled:
                 from .chat import ConversationAdapter
@@ -3925,7 +3986,7 @@ class Core:
         current = self._current()
         account_binding = self.member_account(member_id)
         key = digest([connection_id, account_binding["account_id"], account_binding["version"],
-                      account_binding["state"], current.get("context_policies", {}).get(connection_id),
+                      account_binding["state"], current.get("context_policies", {}).get(context_policies.origin(current, connection_id)),
                       asdict(self._request_policy(current, connection_id))])
         with self._brain_sessions_lock:
             active = self._brain_sessions.get(member_id)
@@ -3988,20 +4049,7 @@ class Core:
         current = self._current()
         selected = context_policies.selected(current, connection_id)
         policy = selected[0] if selected else None
-        # Keep legacy connection fingerprints intact. Resolve policy only for
-        # new turns, independently of the member's model or access method.
-        execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
-            "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None,
-            "max_tool_calls": None}}
-        if self.profile.get("synthetic_memory") is not None:
-            # This isolated profile has an explicit finite local input ceiling even
-            # without provider metadata. It does not certify a provider window.
-            budget = InputBudgetPolicy(32768, 4096)
-            if selected:
-                reserve = selected[1].get("max_output_tokens", min(4096, policy.context_window_tokens // 4))
-                budget = InputBudgetPolicy(policy.context_window_tokens, reserve,
-                    max_input_tokens=policy.max_input_tokens)
-            execution["input_budget"] = budget
+        execution = self._turn_execution(current, selected)
         from .activity import ObservedModel
         member_model = ObservedModel(access.for_member(member_id, model_authority), self,
             account_binding.get("account_ref") if account_binding else None,
@@ -4010,7 +4058,7 @@ class Core:
             model=member_model, sessions=sessions, guest_workspace=True,
             compaction_policy=policy, memory_context=self._memory_context,
             request_policy=self._request_policy(current, connection_id),
-            dispatch_admission=self._activity_dispatch,
+            dispatch_admission=self._activity_dispatch, dispatch_control=self._dispatch_control,
             dispatch_result=self._activity_dispatch_result, **execution)
         # open() checks the assigned guest identity only. No model or guest
         # command can run until a separate submit has been admitted.
@@ -4066,7 +4114,7 @@ class Core:
     def _model_admission(self):
         # Two local workers can otherwise race for the nonblocking profile
         # lock between reservation and dispatch. Never hold this over inference.
-        with self._model_admission_lock, _configuration_lock(self.root):
+        with status_lock(self._model_admission_lock), _configuration_lock(self.root):
             yield
 
     @owned_mutation
@@ -4561,7 +4609,7 @@ class Core:
                                           if cid not in removed_conns}
                 # Publish the complete removal atomically. Orphan policies and
                 # creation intents would make the profile impossible to reopen.
-                for section in ("request_policies", "context_policies", "context_windows"):
+                for section in ("request_policies", "context_policies", "context_windows", "context_disabled"):
                     for cid in removed_conns:
                         updated.get(section, {}).pop(cid, None)
                 for op, intent in list(updated.get("creation_intents", {}).items()):

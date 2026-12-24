@@ -4,12 +4,12 @@ import json
 import re
 from uuid import uuid4
 
-from reef.brains.contracts import ModelRequestBlocked, ModelStepError, valid_model_name
+from reef.brains.contracts import ModelRequestBlocked, ModelStepError, copy_model_result, valid_model_name
 from reef.capabilities.contracts import json_copy
 from . import inference
 from .auth import AuthRequired
 from .request_clock import RequestClock
-from .model import _invalid_number, _json_object, _payload_guard
+from .model import _check_authority, _check_cancellation, _direct_guard, _invalid_number, _json_object
 from .protocol_convert import chat_to_responses, responses_to_chat
 
 
@@ -51,7 +51,7 @@ def _request(model, input_items, tools, limit):
     return data, ([{"role": "system", "content": prompt}] if prompt else []) + messages, definitions
 
 
-def _observation(reply, model, definitions, limit):
+def _observation(reply, model, definitions, wire_limit, result_limit):
     if type(reply) is not dict or reply.get("model") != model:
         raise ValueError()
     if reply.get("refusal"):
@@ -76,12 +76,13 @@ def _observation(reply, model, definitions, limit):
                                parse_constant=_invalid_number)
         if type(arguments) is not dict:
             raise ValueError()
-        json_copy(arguments, limit)
+        json_copy(arguments, wire_limit)
         seen.add(call["id"])
     output = chat_to_responses([message])
     if not output:
         raise ValueError()
-    return json_copy({"output": output, "usage": {k: usage[k] for k in ("input_tokens", "output_tokens")}}, limit)
+    return copy_model_result({"output": output, "usage": {
+        k: usage[k] for k in ("input_tokens", "output_tokens")}}, result_limit)
 
 
 class _ClientModel:
@@ -109,30 +110,29 @@ class _ClientModel:
                 raise ValueError()
         except (KeyError, ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid") from None
-        bound = _payload_guard(guard, model=model, endpoint=self.endpoint, input_items=messages,
+        _check_cancellation(interrupted)
+        bound = _direct_guard(guard, model=model, endpoint=self.endpoint, input_items=messages,
                                tools=definitions, request_bytes=request_bytes, max_bytes=limit)
+        preflight = RequestClock(timeout_seconds, attempt, interrupted)
 
         def check():
-            if interrupted():
-                raise ModelStepError("model_interrupted")
-            try:
-                if bound("model_request", {"model": model}) is True:
-                    return
-            except Exception:
-                pass
-            raise ModelStepError("model_permission_revoked")
+            _check_cancellation(interrupted)
+            _check_authority(bound, model)
+            # The built-in clients call this after verifying the account and
+            # immediately before handing off member input. No later check can
+            # renew the first-output wait or move the absolute attempt deadline.
+            if attempt is not None and check.response_clock is preflight:
+                preflight.remaining()
+                check.response_clock = RequestClock(timeout_seconds, attempt, interrupted)
 
-        check()
-        # Keep the exchange's absolute preflight deadline. The built-in
-        # clients adopt the same clock after handoff and report only real
-        # output. Their descriptor waits enforce it without a socket watchdog.
-        check.response_clock = RequestClock(timeout_seconds, attempt, interrupted)
-        deadline = check.response_clock.deadline
+        check.response_clock = preflight
+        deadline = preflight.deadline
         try:
             reply = self._call(model, request, deadline, max_response_bytes, interrupted, check)
-            if interrupted():
-                raise ModelStepError("model_interrupted", uncertain=True)
-            return _observation(reply, model, definitions, max_response_bytes)
+            _check_cancellation(interrupted, "response_received")
+            _check_authority(bound, model, "response_received")
+            result_limit = attempt.policy.result_limit if attempt is not None else max_response_bytes
+            return _observation(reply, model, definitions, max_response_bytes, result_limit)
         except (AuthRequired, ModelStepError):
             raise
         except Exception:

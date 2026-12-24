@@ -4,6 +4,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -90,6 +91,157 @@ class InferenceTests(unittest.TestCase):
             request_policy=self.policy, dispatch_admission=lambda *args: not self.denied,
             dispatch_result=lambda call, kind, operation, state: self.results.append((kind, state)))
         return self.backend.submit(self.call, "Answer.", self.events.append, self.guard)
+
+    def test_unavailable_authority_after_send_is_distinct_from_revocation(self):
+        def guard(action, arguments):
+            if self.requests and action == "model_request":
+                raise OSError("private failure detail")
+            return True
+
+        self.guard = guard
+        result = self.submit(ANSWER)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_authority_unavailable"))
+        step, = self.backend.inspect(self.call)["steps"]
+        self.assertEqual(step["delivery"], "response_received")
+        self.assertNotIn("private failure", repr(step))
+        self.assertEqual(len(self.requests), 1)
+
+    def test_cancellation_seen_by_both_observers_is_not_revocation(self):
+        def guard(action, arguments):
+            if self.requests:
+                self.cancelled.set()
+                return False
+            return True
+
+        with self.assertRaises(ModelStepError) as caught:
+            self.model.step(model="local", input_items=[{"role": "user", "content": "hi"}],
+                            tools=[], guard=guard, interrupted=self.cancelled.is_set)
+        self.assertEqual(caught.exception.reason, "model_interrupted")
+        self.assertEqual(caught.exception.delivery, "response_received")
+        self.assertTrue(caught.exception.uncertain)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_preflight_and_backoff_observer_failures_cannot_send_an_attempt(self):
+        from reef.brains._impl import inference
+
+        def unavailable(*args):
+            raise OSError("private observer detail")
+
+        for interrupted, guard, expected, calls in (
+                (unavailable, self.guard, "model_interruption_check_unavailable", 0),
+                (lambda: False, unavailable, "model_authority_unavailable", 1)):
+            with self.subTest(reason=expected):
+                adapter = MagicMock()
+                adapter.step.side_effect = inference.Transient("model_connection_unavailable", sent=False)
+                with self.assertRaises(ModelStepError) as caught:
+                    inference.infer(adapter, ModelRequestPolicy(max_retries=2), remaining=None,
+                                    record=lambda *args: self.fail("Unexpected retry"),
+                                    model="local", guard=guard, interrupted=interrupted)
+                self.assertEqual(caught.exception.reason, expected)
+                self.assertFalse(caught.exception.uncertain)
+                self.assertNotIn("private observer detail", repr(vars(caught.exception)))
+                self.assertEqual(adapter.step.call_count, calls)
+
+    def test_failed_disclosure_or_dispatch_observer_after_send_is_not_revocation(self):
+        from tests.brains.test_memory_context import MemoryContext
+        owner = self
+
+        class Disclosure(MemoryContext):
+            def prepare(self, call, session):
+                prepared = super().prepare(call, session)
+                prepared["manifest"]["recipient"] = {"model": call.connection.model, "endpoint": owner.endpoint}
+                return prepared
+
+            def check(self, *args):
+                if observer_failed("disclosure"):
+                    raise sqlite3.OperationalError("private memory detail")
+                return True
+
+        def observer_failed(name):
+            return unavailable == name and len(owner.requests) > before
+
+        def admission(*args):
+            if observer_failed("admission"):
+                raise sqlite3.OperationalError("private grant detail")
+            return True
+
+        for unavailable in ("admission", "disclosure"):
+            with self.subTest(check=unavailable):
+                before = len(self.requests)
+                backend = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session,
+                    request_policy=ModelRequestPolicy(max_retries=2), memory_context=Disclosure(),
+                    dispatch_admission=admission)
+                op = uuid4().hex
+                call = replace(self.call, operation_id=op, turn_id=op)
+                result = backend.submit(call, "Answer.", self.events.append, self.guard)
+                step = backend.inspect(call)["steps"][-1]
+                self.assertEqual((result.state, result.reason), ("unknown", "model_authority_unavailable"))
+                self.assertEqual(step["delivery"], "response_received")
+                self.assertNotIn("private", repr(step))
+                self.assertEqual(len(self.requests), before + 1)
+
+    def test_revocation_with_the_final_bytes_prevents_use_of_a_completed_answer(self):
+        revoked = threading.Event()
+        self.guard = lambda action, args: action != "model_request" or not revoked.is_set()
+        from http.client import HTTPResponse
+        original = HTTPResponse.read1
+
+        def revoke(peer, size):
+            data = original(peer, size)
+            if data:
+                revoked.set()
+            return data
+
+        with patch.object(HTTPResponse, "read1", revoke):
+            result = self.submit(ANSWER)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_permission_revoked"))
+        self.assertEqual(len(self.requests), 1)
+
+    def test_late_disclosure_change_retains_only_verified_usage_without_tool_release(self):
+        from tests.brains.test_memory_context import MemoryContext
+        owner = self
+
+        class Disclosure(MemoryContext):
+            def prepare(self, call, session):
+                prepared = super().prepare(call, session)
+                prepared["manifest"]["recipient"] = {"model": call.connection.model, "endpoint": owner.endpoint}
+                return prepared
+
+            def check(self, *args):
+                return not owner.requests
+
+        answer = event({"content": "withheld answer", "tool_calls": [
+            {"index": 0, "id": "call", "type": "function",
+             "function": {"name": "counter_increment", "arguments": "{}"}}]})
+        answer += b'data: {"id":"reply","choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+        usage = b'data: {"usage":{"completion_tokens":51,"prompt_tokens":7},"choices":[]}\n\n'
+        for tail, expected in ((DONE, "held"), (b"", "unknown")):
+            with self.subTest(state=expected):
+                self.requests.clear()
+                self.commands.append(answer + usage + tail)
+                backend = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session,
+                    request_policy=ModelRequestPolicy(), memory_context=Disclosure())
+                op = uuid4().hex
+                call = replace(self.call, operation_id=op, turn_id=op)
+                result = backend.submit(call, "Answer.", self.events.append, self.guard)
+                saved = backend.inspect(call)
+                self.assertEqual(result.state, expected, result)
+                self.assertEqual(saved["calls"], [])
+                self.assertNotIn("withheld answer", repr(saved))
+                self.assertEqual(saved["usage"], {"input_tokens": 7, "output_tokens": 51} if tail else
+                                 {"input_tokens": 0, "output_tokens": 0})
+                self.assertEqual(len(self.requests), 1)
+
+    def test_one_byte_reads_do_not_reauthorize_each_byte(self):
+        from http.client import HTTPResponse
+        original = HTTPResponse.read1
+        checks = []
+        self.guard = lambda action, args: checks.append(action) is None
+        with patch.object(HTTPResponse, "read1", lambda peer, size: original(peer, 1)):
+            result = self.submit(ANSWER, first_response_seconds=3, idle_seconds=3)
+        self.assertEqual(result.state, "completed", result)
+        self.assertLess(checks.count("model_request"), 20)
+        self.assertEqual(len(self.requests), 1)
 
     def test_timeout_after_send_closes_the_socket_without_replay(self):
         result = self.submit(self.stall, ANSWER)
@@ -245,6 +397,87 @@ class InferenceTests(unittest.TestCase):
         result = self.submit(event({"content": "x" * 1024}) + DONE, max_response_bytes=1024)
         self.assertEqual(result.state, "unknown")
         self.assertEqual(len(self.requests), 1)
+
+    def test_dense_framing_and_small_result_have_independent_limits(self):
+        body = (b":" + b"h" * 1022 + b"\n\n") * 1024 + ANSWER
+        self.assertEqual(ModelRequestPolicy().max_response_bytes, 1024**2)
+        result = self.submit(body, max_response_bytes=2 * 1024**2, first_response_seconds=5, idle_seconds=5)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(len(self.requests), 1)
+
+    def test_normalization_can_add_metadata_to_a_full_response(self):
+        body = event({"content": "x" * (1024 - len(event({"content": ""})) - len(DONE))}) + DONE
+        self.assertEqual(len(body), 1024)
+        self.assertEqual(self.submit(body, max_response_bytes=1024).state, "completed")
+
+    def test_event_limit_applies_before_the_newline_or_an_idle_timeout(self):
+        frame = event({"content": "x" * (1024 - len(event({"content": ""})[6:-2]))})
+        self.assertEqual(len(frame[6:-2]), 1024)
+        self.assertEqual(self.submit(frame + DONE, max_event_bytes=1024).state, "completed")
+        self.call = replace(self.call, operation_id=uuid4().hex, turn_id=uuid4().hex)
+        partial = frame[:-2] + b" "
+        result = self.submit(lambda peer: self.stall(peer, partial), max_event_bytes=1024)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_event_too_large"))
+        self.assertEqual(len(self.requests), 2)
+
+    def test_oversized_event_is_distinct_from_a_verified_result_that_cannot_be_retained(self):
+        frame = event({"content": "x" * 1300})
+        result = self.submit(frame + DONE, max_event_bytes=1024)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_event_too_large"))
+        self.call = replace(self.call, operation_id=uuid4().hex, turn_id=uuid4().hex)
+        usage = b'data: {"usage":{"completion_tokens":51,"prompt_tokens":7},"choices":[]}\n\n'
+        result = self.submit(frame + usage + DONE, max_result_bytes=1024)
+        self.assertEqual((result.state, result.reason), ("failed", "model_result_too_large"))
+        step = self.backend.inspect(self.call)["steps"][-1]
+        self.assertEqual(step["delivery"], "response_received")
+        self.assertEqual(step["usage"], {"input_tokens": 7, "output_tokens": 51})
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.results, [("model", "unknown"), ("model", "settled")])
+
+    def test_full_result_transaction_rolls_back_to_a_verified_receipt_without_tools(self):
+        adapter = CounterAdapter(self.member)
+        self.session = Session(self.member, [adapter], authorize=lambda *args: True)
+        connect = sqlite3.connect
+        limited = []
+
+        requests = self.requests
+
+        class LimitedWriter(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if requests and sql == "BEGIN IMMEDIATE":
+                    pages = super().execute("PRAGMA page_count").fetchone()[0]
+                    super().execute(f"PRAGMA max_page_count={pages + 2}")
+                    limited.append(pages)
+                return super().execute(sql, *args)
+
+        def bounded(path, **kwargs):
+            return connect(path, factory=LimitedWriter, **kwargs)
+
+        def completed(peer):
+            tool = json.loads(self.requests[-1])["tools"][0]["function"]["name"]
+            body = event({"content": "private suffix" * 8000, "tool_calls": [
+                {"index": 0, "id": "count", "type": "function",
+                 "function": {"name": tool, "arguments": '{"amount":7}'}}]})
+            finish = b'data: {"choices":[{"finish_reason":"tool_calls"}]}\n\n'
+            return body + finish + b'data: {"usage":{"completion_tokens":51,"prompt_tokens":7},"choices":[]}\n\n' + DONE
+
+        with patch.object(sqlite3, "connect", bounded):
+            result = self.submit(completed, first_response_seconds=3, idle_seconds=3)
+        self.assertTrue(limited)
+        self.assertEqual((result.state, result.reason), ("failed", "model_result_storage_unavailable"))
+        reopened = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session,
+                                    request_policy=self.policy)
+        record = reopened.inspect(self.call)
+        self.assertEqual(record["usage"], {"input_tokens": 7, "output_tokens": 51})
+        self.assertEqual(record["steps"][-1]["delivery"], "response_received")
+        self.assertEqual(record["steps"][-1]["stream_observation"]["phase"], "persist")
+        self.assertNotIn("private suffix", json.dumps(record))
+        self.assertEqual(record["calls"], [])
+        replay = reopened.submit(self.call, "Answer.", self.events.append, self.guard)
+        self.assertEqual((replay.state, replay.reason), (result.state, result.reason))
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(adapter.dispatches, [])
+        self.assertEqual(self.results, [("model", "settled")])
 
     def test_no_resend_after_any_incomplete_body_even_an_incomplete_sse_frame(self):
         result = self.submit(lambda peer: self.stall(peer, b"data: {"))

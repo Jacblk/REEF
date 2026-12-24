@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, replace
 
+from reef.memories.contracts import WRITE_OVERHEAD_BYTES, physical_reserve
+
 TERM_BYTES = 512
 LEASE_BYTES = 384
 DAY_NS = 86_400_000_000_000
@@ -142,13 +144,18 @@ def check(profile, member, total, size, free, added, control=False):
             or total.used + total.emergency + added > profile.max_bytes - (0 if control else pool_reserve)):
         return "memory_capacity_exhausted"
     # Leave room for B-tree splits and a rollback journal as large as the database.
-    growth = max(0, added) * 4 + 65536
+    growth = max(0, added) * 4 + WRITE_OVERHEAD_BYTES
     physical = profile.max_physical_bytes
-    if size + growth > physical - (0 if control else min(65536, physical // 8)):
+    if size + growth > physical - (0 if control else physical_reserve(physical)):
         return "memory_physical_capacity_exhausted"
     if free < profile.reserve_bytes + size + growth:
         return "memory_storage_headroom_unavailable"
     return None
+
+
+def migration_required(profile, size):
+    """Budget the verified destination and recovery while retaining the source."""
+    return profile.reserve_bytes + 2 * max(size, profile.max_physical_bytes)
 
 
 def snapshot(db, member, profile, free, now, *, withheld=0):
@@ -162,9 +169,15 @@ def snapshot(db, member, profile, free, now, *, withheld=0):
             "reserve_bytes": profile.reserve_bytes, "filesystem_free_bytes": free,
             **report(db, member, "member", local, ceiling, local_reserve, now),
             **report(db, "", "global", total, profile.max_bytes, pool_reserve, now)}
+    control = physical_reserve(physical)
+    view.update(physical_control_reserve_bytes=control, rollback_journal_bytes=size,
+                write_overhead_bytes=WRITE_OVERHEAD_BYTES,
+                physical_growth_available_bytes=max(0, (physical - control - size - WRITE_OVERHEAD_BYTES) // 4),
+                filesystem_growth_available_bytes=(None if free is None else max(
+                    0, (free - profile.reserve_bytes - size - WRITE_OVERHEAD_BYTES) // 4)),
+                migration_required_free_bytes=migration_required(profile, size))
     available = min(view["member_growth_available_bytes"], view["global_growth_available_bytes"],
-                    (physical - min(65536, physical // 8) - size - 65536) // 4,
-                    ((free or 0) - profile.reserve_bytes - size - 65536) // 4)
-    view["growth_available_bytes"] = max(0, available)
+                    view["physical_growth_available_bytes"], view["filesystem_growth_available_bytes"] or 0)
+    view["growth_available_bytes"] = available
     view["pressure"] = ("unknown" if free is None else "full" if available <= 0 else "low" if available <= ceiling // 10 else "normal")
     return view

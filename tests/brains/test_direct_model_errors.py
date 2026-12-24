@@ -92,6 +92,10 @@ class DirectModelErrorTests(unittest.TestCase):
         body = b'data: {"type":"response.failed","response":{"error":{"type":"insufficient_quota"}}}\n\n'
         self.check_response(200, body, "model_quota_exhausted")
         self.check_response(200, body.replace(b"response.failed", b"response.incomplete"), "model_response_failed")
+        incomplete = {"type": "response.incomplete", "response": {
+            "id": "resp", "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [], "error": {"type": "insufficient_quota"}}}
+        self.check_response(200, b"data: " + json.dumps(incomplete).encode() + b"\n\n", "model_response_failed")
 
     def test_explicit_billing_errors_do_not_expose_diagnostics(self):
         for status, field, code, reason in (

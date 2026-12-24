@@ -27,7 +27,8 @@ from uuid import uuid4
 
 from reef import build_identity
 from reef._foundation import (StatusReadDeadline, canonical, check_sqlite_sidecars, control_waits, digest,
-                            safe_directory, sqlite_busy_timeout, status_reads, unix_socket_address)
+                            safe_directory, sqlite_busy_timeout, status_deadline, status_lock, status_reads,
+                            unix_socket_address)
 from reef._state_storage import failure_state
 from reef.brains import AuthRequired, RefreshUnknown
 from reef.brains.contracts import provider_diagnostic
@@ -39,6 +40,7 @@ from .human_recovery import recover as recover_human
 from .api_providers import ApiKeyRegistrationError, ConnectionConflict
 from .conversations import ConversationStoreMalformed
 from .host_pressure import HostPressure
+from . import local_rpc
 from .mailbox_settings import MailboxSettings
 from .subscription_evidence import SubscriptionEvidence
 from .control_storage import headroom, receipt_data, receipt_outcome
@@ -250,7 +252,7 @@ class CoreService:
         self._subscriptions = SubscriptionEvidence(core, subscription_evidence_dir)
         self.root = core.root
         self._lock = threading.RLock()
-        self._inflight_condition = threading.Condition(self._lock)
+        self._inflight_condition = threading.Condition()
         self._inflight = 0
         self._workers = {}
         self._recovery_worker = None
@@ -498,7 +500,7 @@ class CoreService:
             workers = list(self._workers.values())
         for worker in workers:
             worker.join()
-        with self._lock:
+        with self._inflight_condition:
             while self._inflight > 0:
                 self._inflight_condition.wait()
         self._guest_observations.close()
@@ -513,15 +515,20 @@ class CoreService:
 
     @contextmanager
     def _track_lifecycle(self, *, mutating):
-        with self._lock:
-            if mutating and self._closing:
-                yield False
-                return
-            self._inflight += 1
+        with status_lock(self._lock):
+            admitted = not (mutating and self._closing)
+            if admitted:
+                with self._inflight_condition:
+                    self._inflight += 1
+        if not admitted:
+            yield False
+            return
         try:
             yield True
         finally:
-            with self._lock:
+            # Settlement must release its own slot even after the caller's
+            # deadline, without waiting for an unrelated control writer.
+            with self._inflight_condition:
                 self._inflight -= 1
                 if self._inflight == 0:
                     self._inflight_condition.notify_all()
@@ -754,7 +761,7 @@ class CoreService:
             "resume": {"target_operation_id"},
             "conversation_lookup": {"cursor"}, "group_read": {"cursor"},
             "conversation_stage": {"mentions", "membership_id", "previous_id"},
-            "habitat_capacity": {"member_id"},
+            "habitat_capacity": {"member_id", "exhaustive"},
             "account_register": {"provider"},
             "connection_models": {"offset"},
             "login_start": {"allow_plaintext"},
@@ -988,6 +995,8 @@ class CoreService:
         recovered = domain_receipts.lookup(self.core, actor, operation, actions, deadline=deadline, indexed=indexed)
         if not self.core.humans.is_active(actor):
             return _reply("rejected", reason="human_not_authorized")
+        if recovered and recovered.get("reason") == "operation_pending" and recovered["state"] == "unknown":
+            return _reply("unknown", recovered, "operation_pending")
         return _reply("known", recovered) if recovered else _reply("unknown", reason="operation_not_found")
 
     def _visible_receipt(self, db, operation, actor):
@@ -1027,7 +1036,7 @@ class CoreService:
 
     def _human_request(self, action, arguments, *, actor_human_id):
         mutating = action not in {"humans", "human_leave_request", "human_remove_preview", "human_departure_status"}
-        with self._human_lock, self._track_lifecycle(mutating=mutating) as active:
+        with (status_lock(self._human_lock) if mutating else nullcontext()), self._track_lifecycle(mutating=mutating) as active:
             if not active:
                 return _reply("rejected", reason="service_stopping")
             if action == "humans":
@@ -1073,35 +1082,39 @@ class CoreService:
         if not self._opened:
             raise RuntimeError("Service is not open")
         try:
-            if not self.core.humans.is_active(actor_human_id):
-                if action == "human_leave_confirm" and self.core.humans.get(actor_human_id) is not None:
-                    self._validate(action, arguments)
-                    return self._human_request(action, arguments, actor_human_id=actor_human_id)
-                return _reply("rejected", reason="human_not_authorized")
-            is_admin = self.core.humans.is_admin(actor_human_id)
-            self._validate(action, arguments)
+            deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
+            with status_reads(deadline):
+                active = self._retry_status_read(deadline, lambda: self.core.humans.is_active(actor_human_id))
+                if not active:
+                    if action == "human_leave_confirm" and self.core.humans.get(actor_human_id) is not None:
+                        self._validate(action, arguments)
+                        return self._human_request(action, arguments, actor_human_id=actor_human_id)
+                    return _reply("rejected", reason="human_not_authorized")
+                is_admin = self.core.humans.is_admin(actor_human_id)
+                self._validate(action, arguments)
+                if not is_admin and (action in _ADMIN_ONLY_ACTIONS or
+                                     action == "habitat_configure" and "nested_virtualization" in arguments):
+                    return _reply("rejected", reason="admin_required")
+                if "member_id" in arguments and (
+                        action in _CREATOR_ONLY_MEMBER_ACTIONS
+                        or action in _CREATOR_OR_ADMIN_MEMBER_ACTIONS and not is_admin):
+                    if not (action == "habitat_configure" and is_admin
+                            and set(arguments) - {"member_id", "operation_id"} == {"nested_virtualization"}):
+                        creator = self._retry_status_read(
+                            deadline, lambda: self.core.humans.member_creator(arguments["member_id"]))
+                        if creator != actor_human_id:
+                            return _reply("rejected", reason="member_creator_required")
             if action in _HUMAN_ACTIONS:
                 deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
                 mutating = action not in {"humans", "human_leave_request", "human_remove_preview",
                                           "human_departure_status"}
-                with (control_waits(deadline) if mutating or action == "humans" else nullcontext()):
+                with domain_receipts.request(actor_human_id, action, arguments, deadline=deadline,
+                                             authorize=lambda: self.core.humans.is_active(actor_human_id)):
                     reply = self._retry_control_write(
                         deadline, lambda: self._human_request(action, arguments, actor_human_id=actor_human_id)
                     ) if mutating or action == "humans" else self._human_request(
                         action, arguments, actor_human_id=actor_human_id)
                 return self._domain_reply(actor_human_id, action, arguments, reply)
-            if action in _ADMIN_ONLY_ACTIONS and not is_admin:
-                return _reply("rejected", reason="admin_required")
-            if action == "habitat_configure" and "nested_virtualization" in arguments and not is_admin:
-                return _reply("rejected", reason="admin_required")
-            if action in _CREATOR_ONLY_MEMBER_ACTIONS and "member_id" in arguments:
-                if not (action == "habitat_configure" and is_admin
-                        and set(arguments) - {"member_id", "operation_id"} == {"nested_virtualization"}):
-                    if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
-                        return _reply("rejected", reason="member_creator_required")
-            if action in _CREATOR_OR_ADMIN_MEMBER_ACTIONS and "member_id" in arguments and not is_admin:
-                if self.core.humans.member_creator(arguments["member_id"]) != actor_human_id:
-                    return _reply("rejected", reason="member_creator_required")
             if action in model_settings.ACTIONS:
                 with self._track_lifecycle(mutating=action == "connection_configure") as active:
                     if not active:
@@ -1109,26 +1122,20 @@ class CoreService:
                     return model_settings.handle(self, actor_human_id, action, arguments)
             if action in {"member_create", "member_remove", "member_rename"}:
                 deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
-                with self._human_lock, control_waits(deadline):
+                with control_waits(deadline), status_lock(self._human_lock):
                     if self._closing or not self.core.humans.is_active(actor_human_id):
                         return _reply("rejected", reason="service_access_unavailable")
                     return self._retry_control_write(
                         deadline, lambda: self._identity_command(action, arguments, actor_human_id))
             if action in _MUTATIONS:
-                return self._submit(action, arguments, owner_human_id=actor_human_id)
+                with control_waits(deadline):
+                    return self._submit(action, arguments, owner_human_id=actor_human_id)
             if action in _LIFECYCLE_ACTIONS:
                 deadline = control_deadline - _MIN_CLIENT_WAIT_SECONDS
-                with domain_receipts.request(actor_human_id, action, arguments):
-                    if action in {"lifecycle_status", "birth_status"}:
-                        with status_reads(deadline):
-                            reply = self._retry_status_read(
-                                deadline, lambda: self._lifecycle_request(
-                                    action, arguments, actor_human_id=actor_human_id))
-                    else:
-                        with control_waits(deadline):
-                            reply = self._retry_control_write(
-                                deadline, lambda: self._lifecycle_request(
-                                    action, arguments, actor_human_id=actor_human_id))
+                with domain_receipts.request(actor_human_id, action, arguments, deadline=deadline,
+                                             authorize=lambda: self.core.humans.is_active(actor_human_id)):
+                    reply = self._retry_control_write(
+                        deadline, lambda: self._lifecycle_request(action, arguments, actor_human_id=actor_human_id))
                 if action in status_pages.DETAILS:
                     return status_pages.detail(self._epoch, actor_human_id, action, arguments, reply, FRAME_BYTES)
                 if action == "state_loss_continue" and reply["status"] == "known":
@@ -2043,8 +2050,8 @@ class CoreService:
                 return load()
             except (StatusReadDeadline, sqlite3.Error) as error:
                 remaining = deadline - time.monotonic()
-                if (not isinstance(error, StatusReadDeadline) and failure_state(error) != "busy"
-                        or remaining <= 0):
+                if (domain_receipts.settling() or remaining <= 0
+                        or not isinstance(error, StatusReadDeadline) and failure_state(error) != "busy"):
                     raise
                 time.sleep(min(.05, remaining))
 
@@ -2511,17 +2518,10 @@ class CoreService:
         # A busy service database must not hold the control lock for the
         # SQLite default wait. Retry the original admission until the control
         # reply reserve; never invent a replacement operation.
-        deadline = time.monotonic() + (_CONTROL_WAIT_SECONDS - _MIN_CLIENT_WAIT_SECONDS)
-        while True:
-            try:
-                return self._admit_submit(action, arguments, expected_target=expected_target,
-                                          startup=startup, owner_human_id=owner_human_id,
-                                          recovery_attempt=recovery_attempt)
-            except sqlite3.Error as error:
-                remaining = deadline - time.monotonic()
-                if failure_state(error) != "busy" or remaining <= 0:
-                    raise
-                time.sleep(min(.05, remaining))
+        deadline = status_deadline(_CONTROL_WAIT_SECONDS - _MIN_CLIENT_WAIT_SECONDS)
+        return self._retry_control_write(deadline, lambda: self._admit_submit(
+            action, arguments, expected_target=expected_target, startup=startup,
+            owner_human_id=owner_human_id, recovery_attempt=recovery_attempt))
 
     def _admit_submit(self, action, arguments, *, expected_target=None, startup=False, owner_human_id=None,
                       recovery_attempt=None):
@@ -2530,7 +2530,7 @@ class CoreService:
         fingerprint = digest([action, arguments])
         account = None
         target = arguments.get("target_operation_id")
-        with self._lock:
+        with status_lock(self._lock):
             if action in {"run", "resume", "interrupt", "activity_stop"}:
                 recorded = self.core._resources.lookup(op)
                 retired = recorded.get("reason") == "operation_retired"
@@ -3733,10 +3733,12 @@ class CoreService:
                 if remaining <= 0:
                     return
                 peer.settimeout(remaining)
-                actor = self._resolve_peer_human(uid)
+                auth_deadline = deadline - _MIN_CLIENT_WAIT_SECONDS
+                with status_reads(auth_deadline):
+                    actor = self._retry_status_read(auth_deadline, lambda: self._resolve_peer_human(uid))
                 if actor is None:
                     return
-                request = _receive(peer)
+                request = _receive(peer, deadline)
                 if (type(request) is not dict or set(request) != {"version", "request_id", "action", "arguments"}
                         or type(request["version"]) is not int or request["version"] != 1
                         or type(request["request_id"]) is not str or not _ID.fullmatch(request["request_id"])
@@ -3964,26 +3966,8 @@ class _ControlPeers:
         self._pool.shutdown(wait=True)
 
 
-def _receive(peer):
-    data = bytearray()
-    while b"\n" not in data:
-        part = peer.recv(min(8192, FRAME_BYTES + 1 - len(data)))
-        if not part:
-            raise ValueError("Incomplete service frame")
-        data.extend(part)
-        if len(data) > FRAME_BYTES:
-            raise ValueError("Service frame exceeds limit")
-    if data[-1:] != b"\n" or b"\n" in data[:-1]:
-        raise ValueError("Multiple service frames are not accepted")
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("Duplicate field")
-            result[key] = value
-        return result
-    return json.loads(data, object_pairs_hook=unique,
-                      parse_constant=lambda value: (_ for _ in ()).throw(ValueError("Invalid number")))
+def _receive(peer, deadline=None):
+    return local_rpc.receive(peer, FRAME_BYTES, deadline)
 
 
 def _send(peer, value):
@@ -4012,10 +3996,12 @@ class CoreServiceClient:
     def request(self, action, /, **arguments):
         if action in {"conversation_send", "conversation_history", "conversation_lookup", "group_read"}:
             from . import conversation_client
-            return conversation_client.request(self._exchange, action, arguments, FRAME_BYTES // 2)
+            with control_waits(status_deadline(self.timeout_seconds)):
+                return conversation_client.request(self._exchange, action, arguments, FRAME_BYTES // 2)
         return self._exchange(action, **arguments)
 
     def _exchange(self, action, /, **arguments):
+        deadline = status_deadline(self.timeout_seconds)
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise OSError("The protected service transport requires Linux")
         if self.socket_path is None:
@@ -4043,15 +4029,16 @@ class CoreServiceClient:
         sent = False
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-                peer.settimeout(self.timeout_seconds)
                 with unix_socket_address(path) as address:
+                    local_rpc.limit_wait(peer, deadline)
                     peer.connect(address)
                 _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                 if uid != expected_uid:
                     raise PermissionError("Untrusted service owner")
+                local_rpc.limit_wait(peer, deadline)
                 sent = True
                 _send(peer, {"version": 1, "request_id": request_id, "action": action, "arguments": arguments})
-                result = _receive(peer)
+                result = _receive(peer, deadline)
             if (type(result) is not dict or result.get("request_id") != request_id
                     or result.get("status") not in {"known", "unknown", "rejected"}):
                 raise ValueError("Invalid service reply")

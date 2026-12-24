@@ -7,13 +7,15 @@ directory is not a process sandbox. No host shell is provided by default.
 
 import base64
 import codecs
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
 import sqlite3
 import stat
+from uuid import uuid4
 
 from reef.capabilities.contracts import CommandSpec, Field, Outcome, json_copy, validate_fields
 
@@ -32,6 +34,131 @@ def _private(path):
         info = path.stat()
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
             raise ValueError("Operation journal must be private to the embedding account")
+
+
+@contextmanager
+def _parent(root, parent):
+    """Pin each POSIX component and sync any new directory entry."""
+    if os.name != "posix":
+        parent.mkdir(parents=True, exist_ok=True)
+        _directory(parent)
+        yield None
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        fd = os.open(root, flags)
+        stack.callback(os.close, fd)
+        for component in parent.relative_to(root).parts:
+            try:
+                child = os.open(component, flags, dir_fd=fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(component, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                os.fsync(fd)
+                child = os.open(component, flags, dir_fd=fd)
+            stack.callback(os.close, child)
+            fd = child
+        yield fd
+
+
+def _version(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size, info.st_mtime_ns,
+            info.st_ctime_ns, info.st_uid, info.st_gid)
+
+
+def _publish(root, path, raw):
+    """Publish once, under the original journal's write transaction.
+
+    The trusted embedding owns both directories. Check for outside edits
+    during staging. Arbitrary non-cooperating processes have no CAS contract.
+    """
+    with _parent(root, path.parent) as parent:
+        def relative(name):
+            return name if parent is not None else path.parent / name
+
+        def current(name):
+            try:
+                info = os.stat(relative(name), dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Invalid workspace replacement")
+            return info
+
+        original = current(path.name)
+        if original is not None:
+            # Rename alone checks directory access, not file write access.
+            flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(relative(path.name), flags, dir_fd=parent)
+            try:
+                if _version(os.fstat(fd)) != _version(original):
+                    raise ValueError("Workspace target changed")
+                if hasattr(os, "listxattr") and os.listxattr(fd):
+                    # ACLs, labels and file capabilities are outside this
+                    # adapter's authority to drop or transfer to new content.
+                    raise ValueError("Workspace metadata cannot be replaced")
+            finally:
+                os.close(fd)
+        temporary = ".reef-write-" + uuid4().hex
+        fd = os.open(relative(temporary), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+        created = os.fstat(fd)
+        published = False
+        try:
+            with os.fdopen(fd, "w+b") as stream:
+                if stream.write(raw) != len(raw):
+                    raise OSError("Short workspace write")
+                stream.flush()
+                if original is not None and parent is not None:
+                    if (created.st_uid, created.st_gid) != (original.st_uid, original.st_gid):
+                        os.fchown(fd, original.st_uid, original.st_gid)
+                    # Never transfer privilege bits to new file content.
+                    os.fchmod(fd, original.st_mode & 0o777)
+                staged = os.fstat(fd)
+                os.fsync(fd)
+                stream.seek(0)
+                if stream.read(len(raw) + 1) != raw:
+                    raise ValueError("Workspace staged content changed")
+            _directory(path.parent)
+            if parent is not None and not os.path.samestat(os.fstat(parent), path.parent.stat()):
+                raise ValueError("Workspace parent changed")
+            checked = current(path.name)
+            candidate = current(temporary)
+            if (candidate is None or _version(staged) != _version(candidate)
+                    or candidate.st_size != len(raw)
+                    or (checked is None) != (original is None)
+                    or original is not None and _version(checked) != _version(original)):
+                raise ValueError("Workspace file changed during staging")
+            os.replace(relative(temporary), relative(path.name), src_dir_fd=parent, dst_dir_fd=parent)
+            published = True
+            if parent is not None:
+                os.fsync(parent)
+        finally:
+            if not published:
+                try:
+                    left = os.stat(relative(temporary), dir_fd=parent, follow_symlinks=False)
+                    if os.path.samestat(created, left):
+                        os.unlink(relative(temporary), dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+
+
+def _fit_text(text, limit):
+    """Longest prefix fitting a UTF-8 JSON string, including quotes."""
+    def fits(end):
+        return len(json.dumps(text[:end], ensure_ascii=False).encode("utf-8")) <= limit
+
+    if fits(len(text)):
+        return text
+    low, high = 0, len(text)
+    while low + 1 < high:
+        middle = (low + high) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle
+    return text[:low]
 
 
 def _page(path, arguments):
@@ -53,11 +180,11 @@ def _page(path, arguments):
             while raw and 128 <= raw[0] < 192 and position > 0:
                 raw = raw[1:]
                 position += 1
+        elif start > 0 and raw and 128 <= raw[0] < 192:
+            return {"error": "offset_not_utf8_boundary"}
         text, _ = codecs.utf_8_decode(raw, "strict", position + len(raw) >= end)
         # Reserve space for the path, offsets and envelope, including escaping.
-        while len(json.dumps(text, ensure_ascii=False).encode("utf-8")) > 22528:
-            text = text[:len(text) // 2]
-        content = text
+        content = _fit_text(text, 22528)
         count = len(content.encode("utf-8"))
     return {"path": arguments["path"], "content": content, "encoding": encoding,
             "offset_bytes": position, "next_offset_bytes": position + count,
@@ -94,6 +221,20 @@ class WorkspaceAdapter:
 
     name, version = "workspace", 1
     lookup_effects = ("original_workspace_operation_observation",)
+    list_description = ("List up to 128 names in order. Pass next_cursor as cursor with the same path "
+                        "until truncated is false. Restart on directory_changed.")
+    write_description = ("Create or replace a UTF-8 file. At most 8192 content characters, "
+                         "16000 UTF-8 bytes for compact JSON tool arguments and 16384 for the entire "
+                         "command including path, escaping and operation ID.")
+
+    @staticmethod
+    def list_fields():
+        return {"path": Field(str, required=False, max_length=256),
+                "cursor": Field(str, required=False, max_length=2048)}
+
+    @staticmethod
+    def write_fields():
+        return {"path": Field(str, max_length=256), "content": Field(str, max_length=8192)}
 
     @staticmethod
     def legacy_run_fields():
@@ -122,13 +263,11 @@ class WorkspaceAdapter:
         self.member_runner = member_runner
         self.runner = member_runner if member_runner is not None else runner
         self.commands = {
-            "list": CommandSpec("List files directly inside a delegated workspace directory.",
-                {"path": Field(str, required=False, max_length=256)},
+            "list": CommandSpec(self.list_description, self.list_fields(),
                 effects=("delegated_filesystem_read",)),
             "read": CommandSpec("Read a UTF-8 file in the delegated workspace.",
                 {"path": Field(str, max_length=256)}, effects=("delegated_filesystem_read",)),
-            "write": CommandSpec("Create or replace a UTF-8 file in the delegated workspace.",
-                {"path": Field(str, max_length=256), "content": Field(str, max_length=8192)},
+            "write": CommandSpec(self.write_description, self.write_fields(),
                 mutating=True, effects=("delegated_filesystem_write",)),
         }
         if member_runner is not None:
@@ -234,15 +373,50 @@ class WorkspaceAdapter:
             return Outcome("unknown", reason="original_outcome_unconfirmed")
         return Outcome("known", json.loads(result))
 
-    def _complete(self, operation_id, result):
+    def _complete(self, operation_id, result, *, publish=None):
         result = json_copy(result, 24576)
         with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
             saved = db.execute("UPDATE operations SET state='completed',result=? "
                                "WHERE operation_id=? AND state='pending'",
                                (json.dumps(result, separators=(",", ":")), operation_id))
             if saved.rowcount != 1:
                 raise ValueError("Original operation is no longer pending")
+            if publish is not None:
+                publish()
+            db.commit()
         return Outcome("known", result)
+
+    def _list(self, path, cursor):
+        def stamp():
+            value = (self.binding, str(path), _version(path.stat()))
+            return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+        before = stamp()
+        after = ""
+        if cursor:
+            version, sep, encoded = cursor.partition(".")
+            if not sep or version != before:
+                return {"error": "directory_changed"}
+            try:
+                after = base64.b64decode(encoded, validate=True).decode("utf-8")
+            except (ValueError, UnicodeError):
+                return {"error": "invalid_directory_cursor"}
+        # Keyset pagination needs only one page plus a lookahead in memory.
+        with os.scandir(path) as iterator:
+            names = heapq.nsmallest(129, (item.name for item in iterator if item.name > after))
+        if stamp() != before:
+            return {"error": "directory_changed"}
+        entries, size = [], 0
+        for name in names:
+            size += len(json.dumps(name, ensure_ascii=False).encode("utf-8")) + 1
+            if len(entries) == 128 or size > 8192:
+                if not entries:
+                    return {"error": "directory_entry_too_large"}
+                token = before + "." + base64.b64encode(entries[-1].encode()).decode("ascii")
+                return {"entries": entries, "truncated": True, "next_cursor": token}
+            entries.append(name)
+        return {"entries": entries, "truncated": False}
 
     def execute(self, action, arguments, operation_id):
         try:
@@ -259,16 +433,8 @@ class WorkspaceAdapter:
             return Outcome("rejected", reason="invalid_workspace_path")
         if action == "list":
             try:
-                entries, size, truncated = [], 0, False
-                with os.scandir(path) as iterator:
-                    for item in iterator:
-                        size += len(json.dumps(item.name, ensure_ascii=False).encode("utf-8")) + 1
-                        if len(entries) == 128 or size > 8192:
-                            truncated = True
-                            break
-                        entries.append(item.name)
-                return Outcome("known", {"entries": sorted(entries), "truncated": truncated})
-            except OSError:
+                return Outcome("known", self._list(path, arguments.get("cursor")))
+            except (OSError, UnicodeError):
                 return Outcome("known", {"error": "directory_unavailable"})
         if action == "read":
             try:
@@ -286,19 +452,8 @@ class WorkspaceAdapter:
             return existing
         if action == "write":
             raw = arguments["content"].encode("utf-8")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path = self._path(arguments["path"])
-            with path.open("wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            if os.name == "posix":
-                descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
-            return self._complete(operation_id, {"path": arguments["path"], "bytes_written": len(raw)})
+            return self._complete(operation_id, {"path": arguments["path"], "bytes_written": len(raw)},
+                                  publish=lambda: _publish(self.root, self._path(arguments["path"]), raw))
         if self.member_runner is not None:
             with self.member_runner(list(arguments["command"]), cwd=self.root,
                     timeout_seconds=arguments.get("timeout_seconds"), operation_id=operation_id) as result:
@@ -310,8 +465,11 @@ class WorkspaceAdapter:
         if (type(result) is not dict or type(result.get("exit_code")) is not int
                 or type(result.get("stdout")) is not str or type(result.get("stderr")) is not str):
             raise ValueError("Runner did not establish a terminal process result")
-        stdout = result["stdout"].encode("utf-8")[:8192].decode("utf-8", errors="ignore")
-        stderr = result["stderr"].encode("utf-8")[:8192].decode("utf-8", errors="ignore")
+        # Both prefixes must also fit the *escaped* terminal receipt.
+        def prefix(value):
+            return _fit_text(value[:8192].encode("utf-8")[:8192].decode("utf-8", errors="ignore"), 12000)
+
+        stdout, stderr = prefix(result["stdout"]), prefix(result["stderr"])
         return self._complete(operation_id, {"exit_code": result["exit_code"],
             "stdout": stdout, "stderr": stderr,
             "output_truncated": stdout != result["stdout"] or stderr != result["stderr"]})

@@ -1,6 +1,7 @@
 """Associations chosen by a member. Only eligible distinct events add weight."""
 
 from collections import defaultdict
+from itertools import groupby, islice
 import unicodedata
 
 from reef._foundation import digest
@@ -60,12 +61,17 @@ def find(store, db, member, topics, limit, *, perspectives=False):
         rows = db.execute(f"""SELECT t.record_id,t.revision,t.term FROM memory_terms t JOIN records r
             USING(member_id,record_id,revision) WHERE t.member_id=? AND t.term IN ({placeholders})
             AND r.withdrawn=0 ORDER BY t.rowid DESC""", (member, *keys))
-        while page := rows.fetchmany(64):
-            retained = store._records(db, member, page)
+        # A revision's terms are inserted together. Page by revision so a
+        # boundary never forces a second body read, and verify every matched
+        # term against the same immutable revision in this read transaction.
+        revisions = ((key, [row["term"] for row in group]) for key, group in
+                     groupby(rows, key=lambda row: (row["record_id"], row["revision"])))
+        while page := list(islice(revisions, 64)):
+            retained = store._records(db, member, ({"record_id": k, "revision": v} for (k, v), _ in page))
             _, observed = store._source_state(db, member, (entry["record"]["source"]["source_id"]
                 for entry in retained.values() if entry["record"] and entry["record"]["source"]))
-            for record_id, revision, term in page:
-                key = (record_id, revision)
+            for key, matched in page:
+                record_id, _revision = key
                 item = retained[key]["record"]
                 if not item:
                     continue
@@ -77,7 +83,7 @@ def find(store, db, member, topics, limit, *, perspectives=False):
                 source = item["source"]
                 if source and sources.eligibility(source, observed.get(source["source_id"])) is not None:
                     continue
-                if term not in terms(member, item.get("topics", [])):
+                if not set(matched).issubset(terms(member, item.get("topics", []))):
                     raise ValueError("Memory topic index does not match its revision")
                 if key not in adjustments:
                     standing = view.standing(reference(item)) if item["kind"] in VIEWS else item["kind"]
@@ -92,8 +98,9 @@ def find(store, db, member, topics, limit, *, perspectives=False):
                 association = view.assignment(item) or item
                 event = events.setdefault(key, {"record_id": record_id, **{name: association[name] for name in
                     ("event_id", "possible_repeat_of") if name in association}})
-                groups[term].append(event)
-                matches[key].append(term)
+                for term in matched:
+                    groups[term].append(event)
+                    matches[key].append(term)
     counts = {term: _events(group)[0] for term, group in groups.items()}
     # The second occurrence adds 1/2, the third adds 1/6, and so on.
     strength = {term: 1 - 1 / n for term, n in counts.items()}
