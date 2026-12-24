@@ -1,12 +1,16 @@
 """Public-contract controls for the bounded local member worker."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 import json
 import os
 import signal
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -24,6 +28,78 @@ class RuntimeTests(unittest.TestCase):
         self.seed = {"introduction": "A private initial note."}
         self.binding = {"member_id": self.member, "creator": "operator", "scope": "members"}
         self.runtime = LocalRuntime(self.root)
+
+    def spilled_journal(self):
+        self.runtime.prepare(self.member, self.seed, self.binding)
+        path = self.root / self.member / "private.sqlite"
+        subprocess.run([sys.executable, "-IB", "-c", """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("PRAGMA synchronous=FULL")
+db.execute("PRAGMA cache_size=3")
+db.execute("PRAGMA cache_spill=ON")
+db.execute("BEGIN IMMEDIATE")
+db.execute("UPDATE meta SET version=2")
+db.execute("INSERT INTO observations VALUES (?, zeroblob(500000))", (sys.argv[2],))
+os._exit(0)
+""", str(path), uuid4().hex], check=True)
+        journal = path.with_name(path.name + "-journal")
+        self.assertGreater(journal.stat().st_size, 512)
+        return path, journal
+
+    def test_only_a_writable_recovery_rolls_back_owned_hot_journal_without_starting_a_worker(self):
+        path, journal = self.spilled_journal()
+        original = path.read_bytes(), journal.read_bytes()
+        operation = uuid4().hex
+        self.assertEqual(self.runtime.observe(self.member, operation)["state"], "unknown")
+        with self.assertRaises(ValueError):
+            self.runtime.inspect_prepared(self.member, self.binding)
+        self.assertEqual((path.read_bytes(), journal.read_bytes()), original)
+        with patch("subprocess.Popen", side_effect=AssertionError("No launch")):
+            self.assertTrue(self.runtime.recover_prepared(self.member, self.binding))
+        self.assertFalse(journal.exists())
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA quick_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 0)
+        self.assertEqual(self.runtime.observe(self.member, operation)["state"], "not_started")
+
+    def test_recovery_never_uses_an_unsafe_or_orphaned_journal(self):
+        path, journal = self.spilled_journal()
+        raw = journal.read_bytes()
+        alias = self.root / "other"
+        os.link(journal, alias)
+        with self.assertRaises(ValueError):
+            self.runtime.recover_prepared(self.member, self.binding)
+        alias.unlink()
+        if os.name == "posix":
+            journal.chmod(0o644)
+            with self.assertRaises(ValueError):
+                self.runtime.recover_prepared(self.member, self.binding)
+            journal.chmod(0o600)
+        journal.write_bytes(b"not a valid rollback" + raw[20:])
+        with self.assertRaises(ValueError):
+            self.runtime.recover_prepared(self.member, self.binding)
+        journal.write_bytes(raw)
+        path.unlink()
+        with self.assertRaises(ValueError):
+            self.runtime.recover_prepared(self.member, self.binding)
+        self.assertFalse(path.exists())
+        self.assertEqual(journal.read_bytes(), raw)
+
+    def test_simultaneous_observers_can_reap_one_worker_without_relaunch(self):
+        self.runtime.prepare(self.member, self.seed, self.binding)
+        activation = uuid4().hex
+        with patch("subprocess.Popen") as launch:
+            child = launch.return_value
+            child.poll.return_value = None
+            self.runtime.start(self.member, activation, expires_ns=time.time_ns() + 10_000_000_000)
+            both = threading.Barrier(2)
+            child.poll.side_effect = lambda: both.wait(5)
+            with ThreadPoolExecutor(2) as pool:
+                observations = [pool.submit(self.runtime.observe, self.member, activation) for _ in range(2)]
+                self.assertEqual([f.result()["state"] for f in observations], ["unknown", "unknown"])
+            self.assertEqual(self.runtime.observe(self.member, activation)["state"], "unknown")
+            launch.assert_called_once()
 
     def test_preparation_is_idempotent_and_immutable(self):
         receipt = self.runtime.prepare(self.member, self.seed, self.binding)

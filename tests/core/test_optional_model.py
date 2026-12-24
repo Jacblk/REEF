@@ -260,11 +260,20 @@ class OptionalModelCommandTests(unittest.TestCase):
         self.assertFalse(execute("configure-compaction", "--connection", "a", "--disable")["enabled"])
         policy = execute("configure-request", "--connection", "b", "--first-response-seconds", "300",
                          "--idle-seconds", "45", "--total-seconds", "480", "--max-retries", "1",
-                         "--max-request-bytes", "67108864", "--max-response-bytes", "2097152")
+                         "--max-request-bytes", "67108864", "--max-response-bytes", "2097152",
+                         "--max-event-bytes", "65536", "--max-result-bytes", "4194304")
         self.assertEqual(execute("request-status", "--connection", "b"), policy)
         self.assertEqual(policy["first_response_seconds"], 300)
         self.assertEqual(policy["total_seconds"], 480)
-        self.assertIsNone(execute("configure-request", "--connection", "b", "--no-total-timeout")["total_seconds"])
+        self.assertEqual(policy["max_event_bytes"], 65536)
+        self.assertEqual(policy["max_result_bytes"], 4194304)
+        cleared = execute("configure-request", "--connection", "b", "--no-total-timeout",
+                          "--clear-max-event-bytes", "--clear-max-result-bytes")
+        for field in ("total_seconds", "max_event_bytes", "max_result_bytes"):
+            self.assertIsNone(cleared[field])
+        report = self.invoke(root, "request-status", "--connection", "b")["policy"]
+        self.assertEqual(report["effective"]["max_result_bytes"], 2097152 + 4096)
+        self.assertEqual(report["effective"]["max_event_bytes"], 2097152)
         self.assertEqual(execute("request-status", "--connection", "a")["max_retries"], 2)
 
     def test_commands_omit_model_then_select_deepseek(self):

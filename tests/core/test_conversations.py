@@ -8,9 +8,14 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
+from unittest.mock import patch
+
+from reef.core._impl import conversation_transfer
 
 from reef.core._impl.conversations import ConversationStore
+from reef._foundation import status_reads
 
 
 def ident(number):
@@ -36,6 +41,16 @@ class ConversationTests(unittest.TestCase):
         result = self.store.open_private(self.human, member or self.alice, ident(operation))
         self.assertEqual("known", result["status"], result)
         return result["result"]["conversation_id"]
+
+    def test_list_and_usage_observe_committed_state_without_a_writer(self):
+        chat = self.conversation()
+        with closing(sqlite3.connect(self.store.path)) as writer, status_reads(time.monotonic() + 1):
+            writer.execute("BEGIN IMMEDIATE")
+            for actor in (self.human, self.alice):
+                rows = self.store.list(actor)["result"]["conversations"]
+                self.assertEqual([chat], [row["conversation_id"] for row in rows])
+                self.assertEqual(0, self.store.snapshot_usage(actor)["result"]["used_bytes"])
+            self.assertEqual([], self.store.list(self.bob)["result"]["conversations"])
 
     def test_sharing_with_the_human_never_grants_an_outsider_access(self):
         outsider = ident(4)
@@ -287,6 +302,30 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(first["source_ref"]["content_sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
         self.now = saved["expires_ns"]
         self.assertEqual(self.store.read_part(self.alice, saved["message_id"], 1)["status"], "rejected")
+
+    def test_metadata_uses_a_snapshot_and_rechecks_visibility_after_body_verification(self):
+        sent = self.store.send(self.human, self.conversation(), "x" * 65536, ident(890))["result"]
+        message = sent["message_id"]
+        with closing(sqlite3.connect(self.store.path)) as holder, status_reads(time.monotonic() + 1):
+            holder.execute("BEGIN IMMEDIATE")
+            self.assertEqual(self.store.source(self.alice, message, include_body=False)["status"], "known")
+        with patch.object(conversation_transfer, "read_source", wraps=conversation_transfer.read_source) as verify:
+            with self.store.admission(self.alice):
+                for _ in range(4):
+                    result = self.store.source(self.alice, message, include_body=False)
+                    self.assertEqual(result["status"], "known")
+                    self.assertNotIn("body", result["result"])
+                self.assertEqual(verify.call_count, 1)
+                self.now = sent["expires_ns"]
+                self.assertEqual(self.store.source(self.alice, message, include_body=False)["status"], "rejected")
+                self.now -= 1
+                with self.store._database() as db:
+                    changed = db.execute("UPDATE message_text SET body='different' WHERE message_id=? AND part=1",
+                                         (message,))
+                    self.assertEqual(changed.rowcount, 1)
+                self.assertEqual(self.store.source(self.alice, message, include_body=False)["status"], "rejected")
+            self.assertEqual(self.store.source(self.alice, message, include_body=False)["status"], "rejected")
+            self.assertEqual(verify.call_count, 3)
 
     def test_published_long_text_can_be_verified_without_materializing_the_entire_body(self):
         chat = self.conversation()

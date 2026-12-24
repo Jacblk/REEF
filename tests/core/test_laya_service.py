@@ -176,6 +176,10 @@ class LayaServiceTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertTrue(health["ready"])
                 self.assertTrue(health["busy"])
+                self.assertEqual(health["inference_state"], "running_after_deadline")
+                self.assertEqual(health["option_token_limit"], 48)
+                self.assertGreaterEqual(health["active_seconds"], .1)
+                self.assertNotIn("binding", health)
                 self.assertFalse(health["warmed_up"])
             finally:
                 release.set()
@@ -186,6 +190,8 @@ class LayaServiceTests(unittest.TestCase):
             restored = send(server, path="/health")[1]
             self.assertTrue(restored["warmed_up"])
             self.assertFalse(restored["busy"])
+            self.assertEqual(restored["inference_state"], "idle")
+            self.assertIsNone(restored["active_seconds"])
 
     def test_unready_engine_does_not_accept_work(self):
         engine = Engine()

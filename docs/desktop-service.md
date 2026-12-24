@@ -52,7 +52,18 @@ and never opens a network listening port:
 - For a manually supplied local profile, Electron launches `python3 -B tools/reef_desktop_bridge.py --root "$REEF_CORE_ROOT"` directly. The [Linux installer](desktop-release.md) includes the script and the Python package. Leave the local checkout field blank to use them. A successful connection requires a Core snapshot from the selected profile.
 - **Remote sign-in** on macOS, Windows and Linux uses the installed `/usr/local/bin/reef-ssh` command. The native password path verifies a pinned host fingerprint. The owner can choose a system OpenSSH key with an already verified host. Passwords stay out of saved profiles. Managed users change their initial password before opening a workspace.
 - **Manual SSH key profiles** run `ssh -T -o BatchMode=yes ... python3 -B <checkout>/tools/reef_desktop_bridge.py --root <core_root>` over stdio. A manually configured local or SSH key profile can select `--socket` for an existing UID binding. Profile data and databases stay on the Linux host.
-- **Dual-lane safety dispatch:** Direct human containment (`lifecycle_control`), activity stop, interrupt, and receipt lookup run on a dedicated priority worker pool so a slow Stage B termination review cannot block urgent controls.
+- **Bridge admission.** The host assigns actions to control, observation
+  or ordinary work. A caller's priority hint cannot promote ordinary work.
+  Interrupt, stop, containment and login cancellation have their own workers.
+  Receipt lookups and pings use observation workers. Each frame is at most
+  2 MiB. Queued and running frames together are limited to 16 requests
+  and 4 MiB for control, 12 and 4 MiB for observation, 24 and 8 MiB for
+  ordinary work. Excess frames and requests still queued after two seconds
+  are refused before handoff. A lost service reply preserves the original ID.
+- **Managed session checks.** Four ordinary, two control and one observation
+  worker leave a broker slot for the idle monitor. Each session read waits
+  up to 1.5 seconds. An unavailable check cannot authorize work. A late read
+  retains its slot until it finishes and cannot dispatch the request.
 - **Account access over SSH** stays on the Core host. The desktop can open a provider's fixed device verification page. Codex signs in with the official client in each registration's home on the host. No login port forwarding is needed.
 - **Privacy & non-destructive close:** Closing the desktop window disconnects the bridge without stopping Core or cancelling workers. Private `reviewer_note` text is fetched on demand into local modal memory only and cleared immediately on close, blur, disconnect, or unmount.
 
@@ -176,8 +187,11 @@ At capacity, each reply being sent allows one more socket from the same
 UID to wait for a free worker. A stalled reader or active command adds no
 waiting places. A worker checks the peer again when it takes that socket.
 An expired wait closes the socket before dispatch. The same three-second
-control budget includes waiting for the worker and any receipt-store
-contention. A lost response still calls for the original-ID check below.
+control budget includes waiting for the worker, authorization and any
+receipt-store contention. Each client wait covers all parts of one
+multipart request. Each bridge snapshot shares its remaining wait across
+pages. Neither a partial upload nor a lost response authorizes a new
+mutation ID. Use the original-ID check below.
 
 Only explicit allowlisted commands are accepted. Messages have a bounded JSON
 frame, an envelope request ID and separate durable mutation IDs. The service
@@ -392,12 +406,15 @@ unchanged. A failed read, a changed file, an invalid or incomplete save or
 a full tracker prevents dispatch. Preserve the file and review the original
 IDs with the same person, profile and host before retrying.
 
-Each scope holds up to 200 records for 30 days. Expired records and settled
-results are reclaimed first. A fresh unresolved ID in another scope keeps its
-place. A lost submission starts the original-ID query schedule. Six failed
-queries require a manual decision. A timeout preserves any prior evidence of
-acceptance or activity. **Stop tracking** forgets a local record only. A
-running operation can still finish on Core.
+Each scope holds up to 200 records. Settled records expire 30 days after
+settlement (after recording for legacy settled entries) and can be reclaimed
+earlier for space. Unresolved IDs survive restart and age. A full scope of
+unresolved operations blocks new tracked submissions. A lost reply starts
+the original-ID query schedule. Each pass takes up to three due entries,
+oldest due time first. Busy and repeated active observations back off.
+Six failed queries require a manual decision. A timeout preserves prior
+evidence of acceptance or activity. **Stop tracking** forgets a local
+record only. A running operation can still finish on Core.
 
 An original-ID lookup or event poll waits for the service index outside the
 control lock. The service acquires one SQLite read snapshot for sign-in,

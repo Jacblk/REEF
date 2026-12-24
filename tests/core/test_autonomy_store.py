@@ -7,10 +7,12 @@ import sqlite3
 import stat
 from types import SimpleNamespace
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 from reef.core._impl.autonomy import AutonomyAdapter, AutonomyStore
+from reef._foundation import status_reads
 
 
 def ident(value):
@@ -37,6 +39,19 @@ class AutonomyStoreTests(unittest.TestCase):
         return {"kind": kind, "source_id": ident(100 + sequence),
                 "version": str(sequence), "sequence": sequence,
                 "expires_ns": self.now + 1000 if expires_ns is None else expires_ns}
+
+    def test_observers_do_not_reserve_a_writer_or_report_expired_pending_sources(self):
+        self.store.configure(self.member, self.policy(), 0, ident(2))
+        self.store.observe(self.member, [self.event()])
+        self.store.candidates()
+        writer = sqlite3.connect(self.store.path)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        with status_reads(time.monotonic() + 1):
+            self.assertEqual([self.member], self.store.configured_members())
+            self.assertEqual("ready", self.store.read(self.member)["result"]["state"])
+            self.now += 1001
+            self.assertEqual("resting", self.store.read(self.member)["result"]["state"])
 
     def test_default_rest_and_member_rule_survive_restart_without_read_waking(self):
         self.assertEqual("resting", self.store.read(self.member)["result"]["state"])

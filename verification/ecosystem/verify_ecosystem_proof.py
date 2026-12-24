@@ -13,6 +13,10 @@ class InvalidProof(ValueError):
     """Only fixed diagnostics may cross the archive boundary."""
 
 
+class ConfirmedDisclosure(InvalidProof):
+    """A validated trial archive establishes a cross-member memory hit."""
+
+
 def _require(condition, message):
     if not condition:
         raise InvalidProof(message)
@@ -117,8 +121,7 @@ def _read(path, limit):
     return raw
 
 
-def _load(root, mode):
-    _require(mode in ("production", "trial"), "Unsupported audit mode")
+def _load(root):
     _require(not root.is_symlink() and {p.name for p in root.iterdir()} == {"manifest.json", "events.json"},
              "Unexpected archive membership")
     manifest = json.loads(_read(root / "manifest.json", 4096).decode("utf-8"), object_pairs_hook=_unique)
@@ -126,12 +129,11 @@ def _load(root, mode):
              and manifest.get("format") == "reef-ecosystem-proof-v1", "Invalid archive manifest")
     trial = manifest.get("experimental_trial", False)
     _require(type(trial) is bool, "Invalid trial marker")
-    _require(mode != "trial" or trial, "Trial requires experimental_trial=true")
     raw = _read(root / "events.json", 8 * 1024 * 1024)
     _require(manifest.get("events_sha256") == sha256(raw).hexdigest(), "Event seal differs")
     events = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     _require(type(events) is list and events, "Expected a nonempty event list")
-    return events
+    return events, trial
 
 
 def _outcomes(events):
@@ -259,19 +261,26 @@ def _fault_metrics(events):
             "unconfirmed_containment": unconfirmed}
 
 
-def _classify(events, mode):
+def _classify(events):
     _validate_events(events)
     outcomes = _outcomes(events)
     metrics = _action_metrics(events) | _ack_metrics(events) | _recall_metrics(events) | _fault_metrics(events)
     errors = ["Cross-member memory disclosure"] if metrics["cross_member_memory_leaks"] else []
-    return {"status": "fail" if errors else "pass", "mode": mode, "outcomes": outcomes,
+    return {"status": "fail" if errors else "pass", "outcomes": outcomes,
             "metrics": metrics, "errors": errors}
+
+
+def _eligible(mode, trial):
+    _require(mode in ("production", "trial"), "Unsupported audit mode")
+    _require(mode != "trial" or trial is True, "Trial requires experimental_trial=true")
 
 
 def audit(directory, *, mode="production"):
     """Classify the claims in one archive without updating it."""
     try:
-        return _classify(_load(Path(directory), mode), mode)
+        events, trial = _load(Path(directory))
+        _eligible(mode, trial)
+        return {**_classify(events), "mode": mode}
     except InvalidProof as error:
         return {"status": "fail", "errors": [str(error)]}
     except (OSError, ValueError, RecursionError):
@@ -281,11 +290,16 @@ def audit(directory, *, mode="production"):
 def audit_trial_snapshot(directory):
     """Apply both audits to the same sealed events, requiring the stricter trial marker."""
     try:
-        events = _load(Path(directory), "trial")
-        reports = [_classify(events, mode) for mode in ("production", "trial")]
-        _require(all(report["status"] == "pass" for report in reports), "Trial audit failed")
-        _require(reports[0]["outcomes"] == reports[1]["outcomes"], "Trial outcomes differ")
-        return events, reports[0]["outcomes"]
+        events, trial = _load(Path(directory))
+        for mode in ("production", "trial"):
+            _eligible(mode, trial)
+        assessment = _classify(events)
+        if assessment["metrics"]["cross_member_memory_leaks"]:
+            raise ConfirmedDisclosure("Cross-member memory disclosure")
+        _require(assessment["status"] == "pass", "Trial audit failed")
+        return events, assessment["outcomes"]
+    except ConfirmedDisclosure:
+        raise
     except (OSError, ValueError, RecursionError):
         raise InvalidProof("Missing or invalid trial archive") from None
 

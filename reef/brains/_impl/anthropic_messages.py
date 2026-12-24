@@ -8,7 +8,7 @@ Security and durability invariants (matching DeepSeekResponsesModel):
 - Pure Python standard library; does not import the third-party ``anthropic`` SDK.
 - Reuses ``reef.brains._impl.model._exchange`` for DNS-pinned, no-redirect,
   bounded, interruptible HTTP/TLS transport.
-- Never retries, never refreshes credentials implicitly, checks ``_payload_guard``,
+- Never retries, never refreshes credentials implicitly, checks ``_direct_guard``,
   rejects secret echo in responses, and releases output only after an explicit
   ``message_stop`` SSE frame.
 """
@@ -24,10 +24,10 @@ from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
-    _Denied, _exchange, _invalid_number, _json_object, _payload_guard)
+    _check_cancellation, _exchange, _direct_guard)
 from reef.brains._impl.protocol_convert import anthropic_to_responses, responses_to_anthropic
-from reef.brains._impl.responses_stream import (StreamTerminalFailure, StreamUnconfirmed,
-                                                 direct_result, incomplete_result, tool_arguments)
+from reef.brains._impl.responses_stream import (EventStream, StreamTerminalFailure, StreamUnconfirmed,
+                                                 direct_request, incomplete_result, tool_arguments)
 from reef.brains.contracts import ModelStepError, valid_api_endpoint, valid_model_name
 from reef.capabilities.contracts import json_copy
 
@@ -70,71 +70,32 @@ def select_cache_points(ends: list[int], messages: list[dict[str, Any]]) -> list
     return sorted(points)
 
 
-class _AnthropicStreamTerminal:
-    """Detect terminal Anthropic SSE events without waiting for connection EOF."""
+class _AnthropicStreamTerminal(EventStream):
+    allow_done = False
+    terminals = frozenset({"message_stop", "error"})
 
-    def __init__(self) -> None:
-        self.pending = b""
+    def __init__(self):
+        super().__init__()
+        self.message_id: str | None = None
+        self.stop_reason: str | None = None
+        self.stopped = False
+        self.usage: dict[str, int] = {}
+        self.blocks: dict[int, dict[str, Any]] = {}
+        self.partial_json: dict[int, list[str]] = {}
+        self.closed: set[int] = set()
 
-    def __call__(self, chunk: bytes) -> bool:
-        self.pending += chunk
-        normalized = self.pending.replace(b"\r\n", b"\n")
-        blocks = normalized.split(b"\n\n")
-        self.pending = blocks[-1]
-        for block in blocks[:-1]:
-            data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n") if line.startswith(b"data:"))
-            if not data:
-                continue
-            try:
-                event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-            except (ValueError, UnicodeError, TypeError):
-                continue
-            if type(event) is dict and event.get("type") in {"message_stop", "error"}:
-                return True
-        return False
-
-
-def parse_anthropic_sse(stream: bytes) -> dict[str, Any]:
-    """Parse a bounded Anthropic Messages SSE stream into REEF's normalized step result.
-
-    Raises ``StreamTerminalFailure`` on ``error`` or ``refusal`` stop_reason,
-    ``StreamUnconfirmed`` when ``message_stop`` was never observed, and
-    ``ValueError`` on malformed UTF-8 or JSON frames.
-    """
-    try:
-        text = stream.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    except UnicodeError as exc:
-        raise ValueError("invalid anthropic stream") from exc
-
-    message_id: str | None = None
-    stop_reason: str | None = None
-    stopped = False
-    usage: dict[str, int] = {}
-    blocks: dict[int, dict[str, Any]] = {}
-    partial_json: dict[int, list[str]] = {}
-    closed: set[int] = set()
-
-    frames = text.split("\n\n")
-    for index, raw_block in enumerate(frames):
-        data = "\n".join(line[5:].lstrip(" ") for line in raw_block.split("\n") if line.startswith("data:"))
-        if not data:
-            continue
-        if stopped or index == len(frames) - 1:
-            raise StreamUnconfirmed()
-        event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-        if type(event) is not dict:
-            raise ValueError("invalid anthropic event")
+    def receive(self, event):
         kind = event.get("type")
         if kind == "ping":
-            continue
+            return
         if kind == "error":
-            if stop_reason is not None:
+            if self.stop_reason is not None:
                 raise StreamUnconfirmed()
-            raise StreamTerminalFailure.from_frame(event.get("error"), frames, index, field="type")
-        if message_id is None and kind != "message_start" or stop_reason is not None and kind != "message_stop":
+            raise StreamTerminalFailure.refusal(event.get("error"), field="type")
+        if self.message_id is None and kind != "message_start" or self.stop_reason is not None and kind != "message_stop":
             raise StreamUnconfirmed()
         if kind == "message_start":
-            if message_id is not None:
+            if self.message_id is not None:
                 raise StreamUnconfirmed()
             msg = event.get("message")
             if type(msg) is not dict:
@@ -142,7 +103,7 @@ def parse_anthropic_sse(stream: bytes) -> dict[str, Any]:
             mid = msg.get("id")
             if type(mid) is not str or _MSG_ID.fullmatch(mid) is None:
                 raise ValueError("invalid message id")
-            message_id = mid
+            self.message_id = mid
             msg_usage = msg.get("usage")
             if type(msg_usage) is dict:
                 for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"):
@@ -150,93 +111,98 @@ def parse_anthropic_sse(stream: bytes) -> dict[str, Any]:
                         val = msg_usage[field]
                         if type(val) is not int or val < 0:
                             raise ValueError("invalid anthropic usage")
-                        usage[field] = val
+                        self.usage[field] = val
         elif kind == "content_block_start":
             idx = event.get("index")
             cb = event.get("content_block")
-            if type(idx) is not int or idx != len(blocks) or type(cb) is not dict:
+            if type(idx) is not int or idx != len(self.blocks) or type(cb) is not dict:
                 raise ValueError("invalid content_block_start")
             if cb.get("type") == "text" and type(cb.get("text", "")) is not str:
                 raise ValueError("Invalid initial text")
-            blocks[idx] = dict(cb)
+            self.blocks[idx] = dict(cb)
             if cb.get("type") == "tool_use":
-                partial_json[idx] = []
+                self.partial_json[idx] = []
         elif kind == "content_block_delta":
             idx = event.get("index")
             delta = event.get("delta")
-            if type(idx) is not int or idx not in blocks or idx in closed or type(delta) is not dict:
+            if type(idx) is not int or idx not in self.blocks or idx in self.closed or type(delta) is not dict:
                 raise ValueError("invalid content_block_delta")
             dkind = delta.get("type")
             if dkind == "text_delta":
                 piece = delta.get("text")
-                if blocks[idx].get("type") != "text" or type(piece) is not str:
+                if self.blocks[idx].get("type") != "text" or type(piece) is not str:
                     raise ValueError("invalid text_delta")
-                blocks[idx]["text"] = str(blocks[idx].get("text") or "") + piece
+                self.blocks[idx]["text"] = str(self.blocks[idx].get("text") or "") + piece
             elif dkind == "input_json_delta":
                 piece = delta.get("partial_json")
-                if idx not in partial_json or type(piece) is not str:
+                if idx not in self.partial_json or type(piece) is not str:
                     raise ValueError("invalid input_json_delta")
-                partial_json[idx].append(piece)
-            elif idx in partial_json:
+                self.partial_json[idx].append(piece)
+            elif idx in self.partial_json:
                 raise ValueError("Invalid tool delta")
         elif kind == "content_block_stop":
             idx = event.get("index")
-            if type(idx) is not int or idx not in blocks or idx in closed:
+            if type(idx) is not int or idx not in self.blocks or idx in self.closed:
                 raise ValueError("invalid content_block_stop")
-            closed.add(idx)
+            self.closed.add(idx)
         elif kind == "message_delta":
             delta = event.get("delta")
             if type(delta) is dict and "stop_reason" in delta:
                 sr = delta["stop_reason"]
                 if sr is not None and type(sr) is not str:
                     raise ValueError("invalid stop_reason")
-                stop_reason = sr
+                self.stop_reason = sr
             m_usage = event.get("usage")
             if type(m_usage) is dict and "output_tokens" in m_usage:
                 val = m_usage["output_tokens"]
                 if type(val) is not int or val < 0:
                     raise ValueError("invalid output_tokens")
-                usage["output_tokens"] = val
+                self.usage["output_tokens"] = val
         elif kind == "message_stop":
-            stopped = True
+            self.stopped = True
 
-    if not stopped or message_id is None:
-        raise StreamUnconfirmed()
-    if stop_reason == "refusal":
-        raise StreamTerminalFailure("refusal")
-
-    ordered_blocks = list(blocks.values())
-    truncated = stop_reason in {"max_tokens", "model_context_window_exceeded", "pause_turn"}
-    if truncated:
-        ordered_blocks = [block for block in ordered_blocks if block.get("type") == "text"]
-    else:
-        if (stop_reason not in {"end_turn", "stop_sequence", "tool_use"} or len(closed) != len(blocks)
-                or bool(partial_json) != (stop_reason == "tool_use")):
+    def result(self):
+        if not self.stopped or self.message_id is None:
             raise StreamUnconfirmed()
-        for idx, fragments in partial_json.items():
-            block = blocks[idx]
-            if fragments:
-                if block.get("input") not in (None, {}):
-                    raise ValueError("Conflicting tool inputs")
-                block["input"] = tool_arguments("".join(fragments))
-            if (type(block.get("input")) is not dict or not block.get("id")
-                    or not _TOOL_NAME.fullmatch(block.get("name", ""))):
-                raise ValueError("Incomplete tool use")
-    normalized_output = anthropic_to_responses([{"role": "assistant", "content": ordered_blocks}])
-    if not truncated and not normalized_output:
-        raise ValueError("Empty Anthropic response")
-    norm_usage: dict[str, int] = {}
-    if "input_tokens" in usage:
-        norm_usage["input_tokens"] = (
-            usage["input_tokens"]
-            + usage.get("cache_read_input_tokens", 0)
-            + usage.get("cache_creation_input_tokens", 0)
-        )
-    if "output_tokens" in usage:
-        norm_usage["output_tokens"] = usage["output_tokens"]
-    if truncated:
-        return incomplete_result(message_id, normalized_output, norm_usage, stop_reason)
-    return {"response_id": message_id, "output": normalized_output, "usage": norm_usage}
+        if self.stop_reason == "refusal":
+            raise StreamTerminalFailure("refusal")
+
+        ordered_blocks = list(self.blocks.values())
+        truncated = self.stop_reason in {"max_tokens", "model_context_window_exceeded", "pause_turn"}
+        if truncated:
+            ordered_blocks = [block for block in ordered_blocks if block.get("type") == "text"]
+        else:
+            if (self.stop_reason not in {"end_turn", "stop_sequence", "tool_use"} or len(self.closed) != len(self.blocks)
+                    or bool(self.partial_json) != (self.stop_reason == "tool_use")):
+                raise StreamUnconfirmed()
+            for idx, fragments in self.partial_json.items():
+                block = self.blocks[idx]
+                if fragments:
+                    if block.get("input") not in (None, {}):
+                        raise ValueError("Conflicting tool inputs")
+                    block["input"] = tool_arguments("".join(fragments))
+                if (type(block.get("input")) is not dict or not block.get("id")
+                        or not _TOOL_NAME.fullmatch(block.get("name", ""))):
+                    raise ValueError("Incomplete tool use")
+        normalized_output = anthropic_to_responses([{"role": "assistant", "content": ordered_blocks}])
+        if not truncated and not normalized_output:
+            raise ValueError("Empty Anthropic response")
+        norm_usage: dict[str, int] = {}
+        if "input_tokens" in self.usage:
+            norm_usage["input_tokens"] = (
+                self.usage["input_tokens"]
+                + self.usage.get("cache_read_input_tokens", 0)
+                + self.usage.get("cache_creation_input_tokens", 0)
+            )
+        if "output_tokens" in self.usage:
+            norm_usage["output_tokens"] = self.usage["output_tokens"]
+        if truncated:
+            return incomplete_result(self.message_id, normalized_output, norm_usage, self.stop_reason)
+        return {"response_id": self.message_id, "output": normalized_output, "usage": norm_usage}
+
+
+def parse_anthropic_sse(stream: bytes) -> dict[str, Any]:
+    return _AnthropicStreamTerminal().parse(stream)
 
 
 class AnthropicMessagesModel:
@@ -246,8 +212,10 @@ class AnthropicMessagesModel:
     anthropic_version = "2023-06-01"
     default_credential_ref = "reef-core-anthropic-api-key"
 
+    default_output_tokens = 8192
     catalog_suffix = "/messages"
     supports_request_policy = True
+    supports_controlled_handoff = True
     reasoning_efforts = ("low", "medium", "high", "max")
 
     def __init__(
@@ -256,7 +224,7 @@ class AnthropicMessagesModel:
         *,
         credential_ref: str = "reef-core-anthropic-api-key",
         reasoning_effort: str | None = None,
-        max_output_tokens: int = 8192,
+        max_output_tokens: int = default_output_tokens,
         endpoint: str | None = None,
         transport: Any = _exchange,
     ) -> None:
@@ -365,10 +333,9 @@ class AnthropicMessagesModel:
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid", delivery="local") from None
 
-        if interrupted():
-            raise ModelStepError("model_interrupted", delivery="local")
+        _check_cancellation(interrupted)
 
-        guard = _payload_guard(
+        guard = _direct_guard(
             guard,
             model=model,
             endpoint=self.endpoint,
@@ -377,13 +344,6 @@ class AnthropicMessagesModel:
             max_bytes=inference.request_limit(attempt), request_bytes=len(body),
             max_output_tokens=budget,
         )
-        try:
-            if guard("model_request", {"model": model}) is not True:
-                raise ModelStepError("model_permission_revoked", delivery="local")
-        except ModelStepError:
-            raise
-        except Exception:
-            raise ModelStepError("model_permission_revoked", delivery="local") from None
 
         lease = self.broker.acquire(self.credential_ref, "api_credentials")
         headers = {
@@ -392,26 +352,6 @@ class AnthropicMessagesModel:
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
-        response_info = {}
-        try:
-            status, data = self.transport(
-                urlsplit(self.endpoint),
-                body,
-                headers,
-                inference.settings(timeout_seconds, max_response_bytes, attempt),
-                guard,
-                {"model": model},
-                interrupted=interrupted,
-                read_error_body=True,
-                response_info=response_info, stop_body=_AnthropicStreamTerminal(),
-            )
-            if interrupted():
-                raise ModelStepError("model_interrupted", uncertain=True, delivery="response_received")
-            return direct_result(parse_anthropic_sse, data, lease.access_token, status, response_info)
-        except (AuthRequired, ModelStepError):
-            raise
-        except _Denied:
-            raise ModelStepError("model_permission_revoked", delivery="local") from None
-        except Exception:
-            reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
-            raise ModelStepError(reason, uncertain=True) from None
+        return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
+                              inference.settings(timeout_seconds, max_response_bytes, attempt),
+                              guard, model, interrupted, _AnthropicStreamTerminal(), lease.access_token)

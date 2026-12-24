@@ -1,10 +1,14 @@
 """Original-turn policy and final dispatch admission through the harness seam."""
 
 from dataclasses import replace
+from contextlib import closing
+import json
+import sqlite3
 import unittest
 from unittest.mock import patch
 
 from reef.brains.contracts import ModelStepError
+from reef.capabilities.contracts import Outcome
 from tests.brains import test_harness as fixtures
 
 ScriptedModel, choose, final = fixtures.ScriptedModel, fixtures.choose, fixtures.final
@@ -92,6 +96,74 @@ class ActivityPolicyTests(unittest.TestCase):
         self.assertEqual((result.state, result.reason), ("failed", "elapsed_budget_exceeded"))
         self.assertEqual(model.requests, [])
         self.assertEqual(backend.inspect(call)["settings"]["max_elapsed_seconds"], 4)
+
+    def tool_checkpoint(self):
+        adapter = self.counter()
+        original = adapter.execute
+        blob = "receipt-marker-" * 1024
+
+        def execute(action, arguments, operation):
+            original(action, arguments, operation)
+            adapter.operations[operation] = {"blob": blob}
+            return Outcome("known", adapter.operations[operation])
+
+        adapter.execute = execute
+        model = ScriptedModel(choose("counter.add", {"amount": 3}), final("Done"))
+
+        def crash(event):
+            if event == "tool_saved":
+                raise SystemExit
+
+        with self.assertRaises(SystemExit):
+            self.backend(model, checkpoint=crash).submit(self.call, "Record.", self.events.append, self.guard)
+        return model, adapter, blob
+
+    def test_tool_receipt_has_one_durable_body_and_resumes_the_exact_observation(self):
+        model, adapter, blob = self.tool_checkpoint()
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db:
+            live = db.execute("SELECT document FROM turns").fetchone()[0]
+            self.assertNotIn("receipt-marker", live)
+            rows = db.execute("SELECT payload FROM turn_audit WHERE payload LIKE '%receipt-marker%'").fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][0].count(blob), 1)
+        fresh = self.backend(model)
+        self.assertEqual(fresh.inspect(self.call)["calls"][0]["result"]["result"]["blob"], blob)
+        result = fresh.resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(len(adapter.dispatches), 1)
+        output = next(item["output"] for item in model.requests[-1]["input_items"]
+                      if item.get("type") == "function_call_output")
+        self.assertEqual(json.loads(output)["result"]["blob"], blob)
+
+    def test_missing_receipt_refuses_reconstruction_without_repeating_the_tool(self):
+        model, adapter, blob = self.tool_checkpoint()
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db:
+            db.execute("DELETE FROM turn_audit WHERE payload LIKE '%receipt-marker%'")
+            db.commit()
+        fresh = self.backend(model)
+        with self.assertRaises(ValueError):
+            fresh.inspect(self.call)
+        with self.assertRaises(ValueError):
+            fresh.resume(replace(self.call, operation_id="b" * 32), self.events.append, self.guard)
+        self.assertEqual(len(adapter.dispatches), 1)
+        self.assertEqual(len(model.requests), 1)
+
+    def test_optional_meter_uses_turn_creation_time_and_cannot_lose_a_tool_receipt(self):
+        adapter = self.counter()
+        now = [1000]
+
+        def request(inputs):
+            now[0] += 60
+            return choose("counter.add", {"amount": 1}, "count-" + str(now[0]))(inputs)
+
+        model = ScriptedModel(request, request, final("Two"))
+        backend = self.backend(model, turn_meter=True, clock=lambda: now[0])
+        with patch("reef.brains._impl.harness.estimate_cost_usd", side_effect=[None, ValueError("private")]):
+            result = backend.submit(self.call, "Count.", self.events.append, self.guard)
+        self.assertEqual(result.state, "completed")
+        self.assertIn("1.0 min elapsed", json.dumps(model.requests[1]["input_items"]))
+        self.assertNotIn("private", json.dumps(model.requests[2]["input_items"]))
+        self.assertEqual(adapter.total, 2)
 
     def test_new_turn_has_no_automatic_journal_ceiling_or_next_request_allocation(self):
         model = ScriptedModel(final("Small reply"))

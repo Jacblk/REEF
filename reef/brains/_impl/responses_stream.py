@@ -8,9 +8,13 @@ import json
 import re
 
 from reef.brains.contracts import ModelStepError, provider_diagnostic, stream_diagnostic
-from reef.brains._impl.auth import AuthRequired
-from reef.brains._impl.model import (_check_direct_status, _invalid_number, _json_object,
-                                     _refusal_error, _refusal_reason)
+from reef.brains._impl.auth import AuthRequired, RefreshUnknown
+from reef.brains._impl.model import (_Denied, _check_authority, _check_cancellation, _check_direct_status,
+                                    _exchange, _invalid_number, _json_object, _refusal_error, _refusal_reason)
+
+
+class EventTooLarge(ValueError):
+    pass
 
 
 class StreamTerminalFailure(Exception):
@@ -22,12 +26,7 @@ class StreamTerminalFailure(Exception):
         super().__init__(code if type(code) is str else "response_terminal")
 
     @classmethod
-    def from_frame(cls, error, frames, index, *, field="code"):
-        """Only a fully delimited final error can confirm a provider refusal."""
-        if index == len(frames) - 1 or any(
-                line.startswith("data:") and line[5:].strip() not in ("", "[DONE]")
-                for frame in frames[index + 1:] for line in frame.split("\n")):
-            raise StreamUnconfirmed()
+    def refusal(cls, error, *, field="code"):
         code = error.get(field) if type(error) is dict else None
         return cls(code if type(code) is str else None, reason=_refusal_reason(error))
 
@@ -50,8 +49,71 @@ def _contains_secret(value, secret):
     return False
 
 
+def _omit_secret_id(info, secret):
+    if secret and isinstance(info, dict):
+        value = info.get("request_id")
+        if isinstance(value, str) and secret in value:
+            del info["request_id"]
+
+
+def direct_request(transport, endpoint, body, headers, settings, guard, model, interrupted, decoder, secret):
+    """Share the handoff boundary and safe failure evidence across direct protocols."""
+    info = {}
+    status = data = None
+    if "attempt" in settings:
+        decoder.max_event_bytes = settings["attempt"].policy.max_event_bytes
+        if (settings["attempt"].handoff is not None and transport is not _exchange
+                and getattr(transport, "supports_controlled_handoff", False) is not True):
+            raise ModelStepError("model_handoff_unsupported", delivery="not_sent")
+    try:
+        status, data = transport(endpoint, body, headers, settings, guard, {"model": model},
+                                 interrupted=interrupted, read_error_body=bool(secret),
+                                 response_info=info, stop_body=decoder)
+        _check_cancellation(interrupted, "response_received")
+        if transport is not _exchange:
+            _check_authority(guard, model, "response_received")
+        if len(data) > settings["max_response_bytes"]:
+            raise _stream_error("model_response_too_large", status, info, data)
+        return direct_result(decoder.parse, data, secret, status, info)
+    except (AuthRequired, RefreshUnknown, ModelStepError) as error:
+        for field in ("stream_observation", "provider_observation"):
+            _omit_secret_id(getattr(error, field, None), secret)
+        if secret and secret in (getattr(error, "request_id", None) or ""):
+            del error.request_id
+        if (isinstance(error, ModelStepError) and error.reason == "model_permission_revoked"
+                and error.delivery == "response_received"):
+            # A revoked source cannot release content. A complete, validated
+            # stream can still settle this dispatch and its observed usage.
+            if status is None:
+                status, data = info.get("status"), decoder.bound_body
+            if status == 200 and type(data) is bytes and len(data) <= settings["max_response_bytes"]:
+                try:
+                    result = direct_result(decoder.parse, data, secret, status, info)
+                except (AuthRequired, ModelStepError):
+                    pass
+                else:
+                    error.verified_usage = result.get("usage", {})
+        raise
+    except _Denied:
+        raise ModelStepError("model_permission_revoked", delivery="local") from None
+    except Exception as error:
+        _omit_secret_id(info, secret)
+        received = info.get("status") is not None
+        delivery = "response_received" if received else "possibly_sent"
+        _check_cancellation(interrupted, delivery)
+        failure = ModelStepError("model_stream_unconfirmed", uncertain=True, delivery=delivery)
+        diagnostic = stream_diagnostic({
+            **info, "code": failure.reason, "phase": "response_body" if received else "send",
+            "delivery": delivery, "http_status": info.get("status"), "error_type": type(error).__name__,
+            "errno": getattr(error, "errno", None), "usage_unknown": True, "tool_side_effects": False})
+        if diagnostic is not None:
+            failure.stream_observation = diagnostic
+        raise failure from None
+
+
 def direct_result(parse, data, secret, status, response_info):
     """Only authenticated endpoints can supply billing or authentication evidence."""
+    _omit_secret_id(response_info, secret)
     try:
         _check_direct_status(status, data if secret else None)
         return _direct_stream(parse, data, secret, status, response_info)
@@ -61,8 +123,6 @@ def direct_result(parse, data, secret, status, response_info):
                 "code": str(error), "phase": "response" if status == 200 else "http_admission",
                 "http_status": status, "request_id": response_info.get("request_id")})
             if diagnostic is not None:
-                if secret in diagnostic.get("request_id", ""):
-                    del diagnostic["request_id"]
                 if "request_id" in diagnostic:
                     error.request_id = diagnostic["request_id"]
                 error.provider_observation = diagnostic
@@ -78,6 +138,8 @@ def _direct_stream(parse, data, secret, status=None, response_info=None):
     except StreamUnconfirmed:
         reason = "model_response_credential_rejected" if echoed else "model_stream_unconfirmed"
         raise _stream_error(reason, status, response_info, data) from None
+    except EventTooLarge:
+        raise _stream_error("model_event_too_large", status, response_info, data) from None
     except (ValueError, TypeError, KeyError, RecursionError) as error:
         raise _stream_error("model_stream_invalid", status, response_info, data, error) from None
     if echoed or secret and _contains_secret(result, secret):
@@ -131,102 +193,174 @@ def tool_arguments(raw):
     return parsed
 
 
-def parse_responses_sse(stream):
-    """Return a completed response or explicitly truncated text, or raise a stream failure.
+class EventStream:
+    """One incremental SSE decoder for live reads and buffered transports.
 
-    ``StreamTerminalFailure.code`` is the raw provider code when the event has
-    a string code. Callers decide which codes they recognize. A malformed
-    event raises ``ValueError``, including a stream that is not valid UTF-8.
+    A CR ends a line immediately. A following LF belongs to the same line
+    even when delivered by another read. Process the entire supplied chunk
+    before reporting a terminal event, including a started optional suffix.
     """
-    try:
-        text = stream.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    except UnicodeError as exc:
-        raise ValueError("invalid responses stream") from exc
-    completed = None
-    incomplete = None
-    done = False
-    frames = text.split("\n\n")
-    for index, block in enumerate(frames):
-        data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
+
+    _newline = re.compile(br"\r\n?|\n")
+    terminals = frozenset()
+    allow_done = True
+
+    def __init__(self):
+        self._line = bytearray()
+        self._value_start = len(b"data:")
+        self.max_event_bytes = None
+        self._data = bytearray()
+        self._cr = False
+        self._terminal = False
+        self._failure = None
+        self.bound_body = None
+        self.done = False
+
+    def __call__(self, chunk):
+        start = 1 if self._cr and chunk.startswith(b"\n") else 0
+        self._cr = chunk.endswith(b"\r")
+        for separator in self._newline.finditer(chunk, start):
+            end = separator.start()
+            self._line.extend(chunk[start:end])
+            self._accept_line()
+            self._line.clear()
+            self._value_start = len(b"data:")
+            start = separator.end()
+        self._line.extend(chunk[start:])
+        if self.max_event_bytes and self._line.startswith(b"data:"):
+            self._check_size(len(self._line) - self._data_start())
+        return self._terminal and not self._line and not self._data
+
+    def _data_start(self):
+        # Keep the existing whitespace convention. A one-byte read must not
+        # rescan an arbitrary prefix of spaces before enforcing the limit.
+        while self._value_start < len(self._line) and self._line[self._value_start] == 32:
+            self._value_start += 1
+        return self._value_start
+
+    def _check_size(self, added):
+        if self.max_event_bytes and len(self._data) + added > self.max_event_bytes:
+            raise EventTooLarge("Event limit exceeded")
+
+    def _accept_line(self):
+        if self._line:
+            try:
+                self._line.decode("utf-8")
+            except UnicodeError:
+                self._failure = ValueError("Invalid UTF-8 event")
+            if self._line.startswith(b"data:"):
+                start = self._data_start()
+                self._check_size(len(self._line) - start)
+                self._data.extend(self._line[start:])
+                self._data.append(10)
+            return
+        if not self._data:
+            return
+        data, self._data = self._data, bytearray()
+        data.pop()
         if not data:
-            continue
-        if done or index == len(frames) - 1:
+            return
+        if self.done or self._terminal and data != b"[DONE]":
+            self._failure = StreamUnconfirmed()
+            return
+        if data == b"[DONE]":
+            self.done = self._terminal = True
+            if not self.allow_done:
+                self._failure = StreamUnconfirmed()
+            return
+        try:
+            event = json.loads(data.decode("utf-8"), object_pairs_hook=_json_object, parse_constant=_invalid_number)
+            if type(event) is not dict:
+                raise ValueError("Invalid stream event")
+            self._terminal = event.get("type") in self.terminals
+            if self._failure is None:
+                self.receive(event)
+        except StreamTerminalFailure as error:
+            self._terminal = True
+            self._failure = error.with_traceback(None)
+        except (ValueError, KeyError, TypeError, RecursionError, StreamUnconfirmed) as error:
+            self._failure = error.with_traceback(None)
+
+    def bind_body(self, body):
+        """Only the exchange that fed these exact bytes may reuse the parsed state."""
+        self.bound_body = body
+
+    def parse(self, body):
+        if self.bound_body is not body:
+            # A substituted transport can return buffered bytes directly.
+            stream = type(self)()
+            stream.max_event_bytes = self.max_event_bytes
+            stream(body)
+        else:
+            stream = self
+        if (stream._data or stream._line.startswith(b"data:")
+                or stream._line and b"data:".startswith(stream._line)):
             raise StreamUnconfirmed()
-        if data == "[DONE]":
-            done = True
-            continue
-        if completed is not None:
-            raise StreamUnconfirmed()
-        event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-        if type(event) is not dict:
-            raise ValueError("invalid responses event")
+        if stream._line:
+            stream._line.decode("utf-8")
+        if stream._failure is not None:
+            raise stream._failure
+        return stream.result()
+
+
+class _StreamTerminal(EventStream):
+    terminals = frozenset({"response.completed", "response.failed", "response.incomplete", "error"})
+
+    def __init__(self):
+        super().__init__()
+        self.completed = self.incomplete = None
+
+    def receive(self, event):
         kind = event.get("type")
+        response = event.get("response")
+        has_error = (event.get("error") is not None
+                     or type(response) is dict and response.get("error") is not None)
         if kind == "response.incomplete":
-            response = event.get("response")
             details = response.get("incomplete_details") if type(response) is dict else None
-            if (type(details) is not dict or response.get("status") != "incomplete"
+            if (has_error or type(details) is not dict or response.get("status") != "incomplete"
                     or details.get("reason") not in {"max_output_tokens", "max_tokens"}
                     or type(response.get("output")) is not list):
-                raise StreamTerminalFailure.from_frame(None, frames, index)
-            completed, incomplete = response, details["reason"]
+                raise StreamTerminalFailure.refusal(None)
+            self.completed, self.incomplete = response, details["reason"]
         if kind in {"response.failed", "error"}:
-            response = event.get("response")
-            if completed is not None or (type(response) is dict and response.get("status") not in (None, "failed")):
+            if self.completed is not None or (type(response) is dict and response.get("status") not in (None, "failed")):
                 raise StreamUnconfirmed()
             error = response.get("error") if type(response) is dict else event.get("error")
             if kind == "error" and error is None:
                 error = event
-            raise StreamTerminalFailure.from_frame(error, frames, index)
+            raise StreamTerminalFailure.refusal(error)
         if kind == "response.completed":
-            completed = event.get("response")
-            if (type(completed) is not dict or completed.get("status") != "completed"
-                    or type(completed.get("output")) is not list):
+            if (has_error or type(response) is not dict or response.get("status") != "completed"
+                    or response.get("incomplete_details") is not None
+                    or type(response.get("output")) is not list):
                 raise ValueError("invalid completed response")
-    if completed is None:
-        raise StreamUnconfirmed()
-    identifier = completed.get("id")
-    if type(identifier) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", identifier):
-        raise ValueError("invalid response id")
-    for item in completed["output"]:
-        if type(item) is not dict:
-            raise ValueError("invalid response output")
-        if incomplete is None:
-            if item.get("status", "completed") != "completed":
-                raise ValueError("incomplete response output")
-            if item.get("type") == "function_call":
-                tool_arguments(item.get("arguments"))
-    usage = completed.get("usage") or {}
-    if type(usage) is not dict:
-        raise ValueError("invalid response usage")
-    usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
-    if any(type(value) is not int or value < 0 for value in usage.values()):
-        raise ValueError("invalid response usage")
-    if incomplete:
-        return incomplete_result(identifier, completed["output"], usage, incomplete)
-    return {"response_id": identifier, "output": completed["output"], "usage": usage}
+            self.completed = response
+
+    def result(self):
+        if self.completed is None:
+            raise StreamUnconfirmed()
+        identifier = self.completed.get("id")
+        if type(identifier) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", identifier):
+            raise ValueError("invalid response id")
+        for item in self.completed["output"]:
+            if type(item) is not dict:
+                raise ValueError("invalid response output")
+            if self.incomplete is None:
+                if item.get("status", "completed") != "completed":
+                    raise ValueError("incomplete response output")
+                if item.get("type") == "function_call":
+                    tool_arguments(item.get("arguments"))
+        usage = self.completed.get("usage") or {}
+        if type(usage) is not dict:
+            raise ValueError("invalid response usage")
+        usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
+        if any(type(value) is not int or value < 0 for value in usage.values()):
+            raise ValueError("invalid response usage")
+        if self.incomplete:
+            return incomplete_result(identifier, self.completed["output"], usage, self.incomplete)
+        return {"response_id": identifier, "output": self.completed["output"], "usage": usage}
 
 
-class _StreamTerminal:
-    """Recognize complete SSE frames without depending on HTTP connection EOF."""
-
-    def __init__(self):
-        self.pending = b""
-
-    def __call__(self, chunk):
-        self.pending += chunk
-        # Normalize after accumulation, so split CRLF bytes remain intact.
-        normalized = self.pending.replace(b"\r\n", b"\n")
-        blocks = normalized.split(b"\n\n")
-        self.pending = blocks[-1]
-        for block in blocks[:-1]:
-            data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n") if line.startswith(b"data:"))
-            if not data or data == b"[DONE]":
-                continue
-            try:
-                event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-            except (ValueError, UnicodeError, TypeError):
-                continue
-            if type(event) is dict and event.get("type") in {
-                    "response.completed", "response.failed", "response.incomplete", "error"}:
-                return True
-        return False
+def parse_responses_sse(stream):
+    """Validate all buffered frames with the live Responses parser."""
+    return _StreamTerminal().parse(stream)

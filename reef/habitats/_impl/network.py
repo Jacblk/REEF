@@ -4,6 +4,7 @@ import errno
 import os
 from pathlib import Path
 import socket
+import time
 
 from reef._foundation import safe_directory, trusted_ancestors
 from reef.habitats.contracts import PORTS_PER_MEMBER
@@ -196,20 +197,34 @@ def host_directory():
     return root / str(os.stat("/proc/self/ns/net").st_ino)
 
 
-def capacity(assigned):
+def capacity(assigned, *, exhaustive=False):
+    """Estimate free blocks and verify the next one. A full bind inventory is opt-in."""
+    if type(exhaustive) is not bool:
+        raise ValueError("Invalid port capacity mode")
     ephemeral = _ephemeral_range()
     eligible = {first for first in _ALLOCATABLE if not _overlaps(first, *ephemeral)}
     # Blocks above 49151 can remain assigned. They are outside eligible and are not ephemeral.
     retained = {first for first in _BLOCKS if not _overlaps(first, *ephemeral)}
     claimed = set(assigned)
     busy = busy_blocks(bound_ports())
-    busy.update(first for first in eligible - claimed - busy if not block_bindable(first))
     available = eligible - claimed - busy
+    verified = tested = 0
+    for first in sorted(available, reverse=True):
+        tested += 1
+        if block_bindable(first):
+            verified += 1
+            if not exhaustive:
+                break
+        else:
+            available.remove(first)
+            busy.add(first)
     required = _BASE_DESCRIPTORS
     limit = descriptor_limit()
     reason = ("qemu_file_limit_too_low" if limit is not None and limit < required
               else None if available else "habitat_ports_exhausted")
     return {"ports_per_member": PORTS_PER_MEMBER, "eligible_blocks": len(eligible),
+            "availability_basis": "bind_probes" if verified == len(available) else "table_estimate",
+            "observed_at_ns": time.time_ns(), "probed_blocks": tested, "verified_available_blocks": verified,
             "ephemeral_range": list(ephemeral), "assigned_blocks": len(claimed),
             "assigned_in_ephemeral": len(claimed - retained),
             "busy_unassigned_blocks": len(eligible & busy - claimed),

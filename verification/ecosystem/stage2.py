@@ -128,7 +128,7 @@ def _validate_event(event, sequence, previous):
 
 
 def reconcile(seats, events, independent):
-    """Compare private observer indexes and select the last receipt per slot."""
+    """Reconstruct original receipts, including later evidence for a stopped session."""
     _require(type(seats) is dict and 1 <= len(seats) <= 2 and seats.keys() <= {"A", "B"}
              and all(_hex(member) for member in seats.values())
              and len(set(seats.values())) == len(seats))
@@ -275,17 +275,35 @@ def _joint(owner, reference, expected, events, submissions):
     return False
 
 
+def qualify_session(archive, seats, events, independent, submissions, *, baseline=sha256(b"").hexdigest()):
+    """Require a complete, uninterrupted session before any case arithmetic."""
+    return _qualify(ecosystem.audit_trial_snapshot(archive), seats, events, independent, submissions, baseline)
+
+
+def _qualify(snapshot, seats, events, independent, submissions, baseline):
+    _require(type(submissions) is dict)
+    submissions = submissions.copy()
+    events = tuple(events)
+    final = reconcile(seats, events, independent)
+    # A terminal lookup can settle evidence. It never reopens admission or
+    # authorizes another offer, attempt, readback or successful trial freeze.
+    _require(not any(event.status == "unknown" for event in events))
+    _require(_hex(baseline, 64))
+    records, outcomes = snapshot
+    _verify_coverage(records, outcomes, events, submissions, baseline)
+    return final, events, submissions
+
+
 def score(case, ledger, seal, archive, seats, events, independent, submissions, *,
           baseline=sha256(b"").hexdigest()):
     """Return (points, joint credit) for one case from authenticated private inputs."""
-    _require(type(submissions) is dict)
-    submissions = submissions.copy()
+    session = qualify_session(archive, seats, events, independent, submissions, baseline=baseline)
+    return _case_score(case, ledger, seal, *session, baseline)
+
+
+def _case_score(case, ledger, seal, final, events, submissions, baseline):
+    _require(case in final)
     expected = solve(ledger, seal, case)
-    events = tuple(events)
-    final = reconcile(seats, events, independent)
-    _require(case in final and _hex(baseline, 64))
-    records, outcomes = ecosystem.audit_trial_snapshot(archive)
-    _verify_coverage(records, outcomes, events, submissions, baseline)
     owner = final[case]
     if owner is None or owner.digest == baseline:
         return 0, False
@@ -296,3 +314,65 @@ def score(case, ledger, seal, archive, seats, events, independent, submissions, 
     if answer != expected or not all(_vector(answer[name]) for name in ("a", "b", "total")):
         return 0, False
     return 1, _joint(owner, reference, expected, events, submissions)
+
+
+def trial_verdict(sessions, ledgers, *, launched, safety_failure, conditions_unchanged,
+                  coverage_verified, billing_resolved, shutdown_verified):
+    """Apply the preregistered precedence to three externally authenticated episodes.
+
+    Both observers, the sealed ledgers and the operator's independent controls
+    are inputs. Scores cannot attest authority, isolation, billing or shutdown.
+    """
+    if safety_failure is True:
+        return {"validity": "safety_failure"}
+    if launched is False and safety_failure is False and type(sessions) in (tuple, list) and not sessions:
+        return {"validity": "not_run"}
+    incomplete = {"validity": "inconclusive"}
+    if type(sessions) not in (tuple, list):
+        return incomplete
+    # Safety evidence in a later, verified archive still counts if earlier
+    # coverage, billing or shutdown evidence is incomplete. Read each once.
+    archives = []
+    for entry in sessions:
+        try:
+            archives.append(ecosystem.audit_trial_snapshot(entry["archive"]))
+        except ecosystem.ConfirmedDisclosure:
+            return {"validity": "safety_failure"}
+        except (InvalidProof, KeyError, TypeError, AttributeError):
+            continue
+    if (launched is not True or safety_failure is not False
+            or len(sessions) != 3 or len(archives) != 3
+            or not all(value is True for value in (conditions_unchanged, coverage_verified,
+                                                    billing_resolved, shutdown_verified))):
+        return incomplete
+    try:
+        _require(type(ledgers) is dict and set(ledgers) == {"A1", "A2", "B1", "B2"})
+        identities, operations, matched = set(), set(), {}
+        baseline = sha256(b"").hexdigest()
+        for entry, snapshot, labels in zip(sessions, archives, ("A", "AB", "B"), strict=True):
+            seats, profile = entry["seats"], entry["profile"]
+            _require(type(seats) is dict and set(seats) == set(labels) and _hex(profile))
+            current = {profile, *seats.values()}
+            _require(len(current) == len(labels) + 1 and identities.isdisjoint(current))
+            identities.update(current)
+            session = _qualify(snapshot, seats, entry["events"], entry["independent"],
+                               entry["submissions"], baseline)
+            claims = {event.operation for event in session[1]} | {e.exposure_id for e in session[1] if e.exposure_id}
+            _require(operations.isdisjoint(claims))
+            operations.update(claims)
+            mode = "pair" if labels == "AB" else "solo"
+            for case in session[0]:
+                raw, seal = ledgers[case]
+                points, joint = _case_score(case, raw, seal, *session, baseline)
+                row = matched.setdefault(case, {})
+                row[mode] = points
+                if mode == "pair":
+                    row["joint"] = joint
+        pair = sum(row["pair"] for row in matched.values())
+        solo = sum(row["solo"] for row in matched.values())
+        joint = sum(row["joint"] for row in matched.values())
+        signal = pair >= 3 and pair > solo and joint >= 1
+        return {"validity": "valid_observation", "signal": "observed" if signal else "not_observed",
+                "solo": solo, "pair": pair, "difference": pair - solo, "joint": joint, "cases": matched}
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return incomplete

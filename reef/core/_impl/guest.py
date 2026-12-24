@@ -1,6 +1,6 @@
 """Reach a member's workspace through the bound QEMU serial channel."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,15 @@ from .ownership import exclusive_file_lock
 
 
 MAX_FRAME = 32768
+
+
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Guest channel wait exceeded")
+    return remaining
+
+
 _GUEST_CAUSES = {
     TimeoutError: "guest_channel_timeout",
     PermissionError: "guest_channel_busy",
@@ -51,6 +60,10 @@ def _decode(raw):
     return value
 
 
+class _DispatchDenied(Exception):
+    """Control refused delivery before any guest command bytes were sent."""
+
+
 class GuestChannel:
     """One correlated serial exchange, never an implicit side-effect retry."""
 
@@ -62,26 +75,54 @@ class GuestChannel:
         self.principal, self.scope = principal, scope
         self.verify, self.peer_pid, self.timeout_seconds = verify, peer_pid, timeout_seconds
         self.member_commands = False
+        self.directory_pages = False
         self._thread_lock = threading.Lock()
+        self._verification = None
 
     @contextmanager
     def _exclusive(self, deadline):
         # The process lock is non-blocking. Wait inside the caller's deadline
         # instead of treating a busy channel as an unconfirmed guest effect.
-        with self._thread_lock:
+        if not self._thread_lock.acquire(timeout=_remaining(deadline)):
+            raise TimeoutError("Guest channel lock wait exceeded")
+        with ExitStack() as stack:
+            stack.callback(self._thread_lock.release)
             lock = self.path.with_name("guest-channel.lock")
             while True:
+                _remaining(deadline)
                 try:
-                    with exclusive_file_lock(lock):
-                        yield
-                    return
+                    stack.enter_context(exclusive_file_lock(lock))
+                    break
                 except PermissionError:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("Guest channel lock wait exceeded")
-                    time.sleep(min(.05, remaining))
+                    time.sleep(min(.05, _remaining(deadline)))
+            yield
 
-    def request(self, method, *, context=None, **arguments):
+    def _verify(self, deadline):
+        # A timed-out observer can finish, but it has no command or socket.
+        # Never reuse its result or spawn competing observations on a channel.
+        if self._verification is not None and self._verification.is_alive():
+            self._verification.join(_remaining(deadline))
+            _remaining(deadline)
+        result = []
+
+        def observe():
+            try:
+                result.append(self.verify())
+            except Exception as error:
+                result.append(error)
+
+        _remaining(deadline)
+        self._verification = threading.Thread(target=observe, daemon=True, name="reef-guest-verify")
+        self._verification.start()
+        self._verification.join(_remaining(deadline))
+        _remaining(deadline)
+        if result and isinstance(result[0], Exception):
+            raise result[0]
+        if not result or result[0] is not True:
+            raise ValueError("Original Habitat is not verified")
+
+    def request(self, method, *, context=None, before_send=None, **arguments):
+        deadline = time.monotonic() + self.timeout_seconds
         identity = uuid4().hex
         request = {"request_id": identity, "method": method, **arguments}
         if context is not None:
@@ -90,19 +131,14 @@ class GuestChannel:
         raw = json.dumps(json_copy(request, MAX_FRAME), ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
         if len(raw) > MAX_FRAME + 1:
             raise ValueError("Guest request exceeds transport budget")
-        deadline = time.monotonic() + self.timeout_seconds
         with self._exclusive(deadline):
-            if self.verify() is not True:
-                raise ValueError("Original Habitat is not verified")
+            self._verify(deadline)
             info = self.path.lstat()
             if self.path.resolve(strict=True) != self.path or not stat.S_ISSOCK(info.st_mode):
                 raise ValueError("Guest transport socket unavailable")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Guest response unconfirmed")
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-                connection.settimeout(remaining)
                 with unix_socket_address(self.path) as address:
+                    connection.settimeout(_remaining(deadline))
                     connection.connect(address)
                 if not os.path.samestat(info, self.path.lstat()):
                     raise ValueError("Guest socket changed during connection")
@@ -110,6 +146,9 @@ class GuestChannel:
                     peer = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                     if peer[0] != self.peer_pid or peer[1] != os.getuid():
                         raise ValueError("Guest socket peer differs from pinned QEMU")
+                if before_send is not None:
+                    before_send()
+                connection.settimeout(_remaining(deadline))
                 connection.sendall(raw)
                 # QMP can report "running" before Debian opens ttyS1. Only an
                 # empty hello can be probed again on this verified connection.
@@ -117,15 +156,14 @@ class GuestChannel:
                 buffer = b""
                 discarded = 0
                 while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("Guest response unconfirmed")
+                    remaining = _remaining(deadline)
                     connection.settimeout(min(remaining, 1) if probing else remaining)
                     try:
                         chunk = connection.recv(4096)
                     except TimeoutError:
                         if not probing or time.monotonic() >= deadline:
                             raise
+                        connection.settimeout(_remaining(deadline))
                         connection.sendall(raw)
                         continue
                     if not chunk:
@@ -150,6 +188,7 @@ class GuestChannel:
                                 or context is not None and bound.get("guest_boot") != context.guest_boot):
                             raise ValueError("Guest identity or boot differs")
                         Context(**bound)
+                        _remaining(deadline)
                         return response
 
     def hello(self):
@@ -160,6 +199,7 @@ class GuestChannel:
                 or value.get("workspace") != "/state/workspace"):
             raise ValueError("Guest execution boundary differs")
         self.member_commands = type(value.get("member_commands")) is int and value["member_commands"] == 1
+        self.directory_pages = type(value.get("directory_pages")) is int and value["directory_pages"] == 1
         return Context(**result["context"])
 
 
@@ -176,8 +216,8 @@ class GuestWorkspaceAdapter:
         "status": CommandSpec("Check the original workspace.run by operation_id. "
             "Use the returned logs or terminal receipt. An unknown outcome is not permission to rerun.",
             {"run_id": Field(str, pattern=r"[0-9a-f]{32}")}, lookup_argument="run_id"),
-        "write": CommandSpec("Create or replace a UTF-8 file inside this member's QEMU workspace.",
-            {"path": Field(str, max_length=256), "content": Field(str, max_length=8192)}, mutating=True,
+        "write": CommandSpec(WorkspaceAdapter.write_description,
+            WorkspaceAdapter.write_fields(), mutating=True,
             effects=("member_guest_filesystem_write",)),
         "run": CommandSpec("Run an argument vector as root in your Debian 13 amd64 QEMU, from /state/workspace. "
             "You can install packages and change any guest file. Python is /usr/bin/python3. "
@@ -193,10 +233,13 @@ class GuestWorkspaceAdapter:
             mutating=True, effects=("member_guest_process_execution",)),
     }
 
-    def __init__(self, context, channel, *, dispatch=None):
+    def __init__(self, context, channel, *, dispatch=None, dispatch_control=None):
         if context.principal != channel.principal or context.scope != channel.scope:
             raise ValueError("Guest channel belongs to a different member")
         self.context, self.channel = context, channel
+        if getattr(channel, "directory_pages", False) is True:
+            self.commands = {**self.commands, "list": CommandSpec(
+                WorkspaceAdapter.list_description, WorkspaceAdapter.list_fields())}
         if getattr(channel, "member_commands", False) is not True:
             # Existing disks are member-owned. Describe their actual dispatcher
             # until the member installs the extension in the guest.
@@ -208,6 +251,7 @@ class GuestWorkspaceAdapter:
                     WorkspaceAdapter.legacy_run_fields(),
                     mutating=True, effects=("member_guest_process_execution",))}
         self.dispatch = dispatch
+        self.dispatch_control = dispatch_control
         # A long member session may check many jobs. Retain only the proof
         # of each terminal observation, never another copy of its log text.
         self._terminal_digests = {}
@@ -218,6 +262,20 @@ class GuestWorkspaceAdapter:
                             else arguments["command"].get("operation_id"))
             if operation_id is not None:
                 self._terminal_digests.pop(operation_id, None)
+            if method == "execute" and self.dispatch_control is not None:
+                def before_send():
+                    try:
+                        if self.dispatch_control.guest_send(self.context.principal, operation_id) is True:
+                            return
+                    except Exception:
+                        pass
+                    raise _DispatchDenied()
+
+                if isinstance(self.channel, GuestChannel):
+                    arguments["before_send"] = before_send
+                else:
+                    # The invocation itself is the handoff to a custom channel.
+                    before_send()
             reply = self.channel.request(method, context=self.context, **arguments)
             value = reply["result"]
             if (type(value) is not dict or set(value) != {"status", "reason", "operation", "result"}
@@ -233,6 +291,8 @@ class GuestWorkspaceAdapter:
                 if reply.get("operation_complete") is True and value["status"] == "known":
                     self._terminal_digests[operation_id] = digest(json_copy(value["result"]))
             return Outcome(value["status"], value["result"], value["reason"])
+        except _DispatchDenied:
+            return Outcome("rejected", reason="dispatch_admission_denied")
         except Exception as error:
             # Keep the public unknown reason. The cause is diagnostic only and
             # never authorizes a replacement operation.
@@ -244,9 +304,11 @@ class GuestWorkspaceAdapter:
 
     def _status(self, run_id):
         outcome = self.lookup(run_id)
-        if (outcome.status == "known" and self._matches_terminal_result(run_id, outcome.result)
-                and type(outcome.result.get("exit_code")) is int):
-            return Outcome("known", {"state": "completed", "result": outcome.result})
+        if outcome.status == "known" and self._matches_terminal_result(run_id, outcome.result):
+            if type(outcome.result.get("exit_code")) is int:
+                return Outcome("known", {"state": "completed", "result": outcome.result})
+            if type(outcome.result.get("bytes_written")) is int and type(outcome.result.get("path")) is str:
+                return Outcome("rejected", reason="not_a_run_operation")
         if outcome.status == "unknown" and outcome.reason == "guest_command_pending":
             return Outcome("known", {"state": "pending",
                 "stdout_path": f".reef-run-{run_id}/stdout", "stderr_path": f".reef-run-{run_id}/stderr"})

@@ -1,0 +1,69 @@
+{
+  "controls": [
+    "activity_stop",
+    "interrupt",
+    "lifecycle_control",
+    "login_cancel",
+    "stop"
+  ],
+  "observations": [
+    "bridge_ping",
+    "collaboration_lookup",
+    "conversation_lookup",
+    "login_status",
+    "lookup",
+    "recovery_lookup"
+  ],
+  "slow": [
+    "account_logout",
+    "account_refresh",
+    "account_status",
+    "account_verify",
+    "allocate",
+    "birth_approve",
+    "birth_precheck",
+    "birth_reorder",
+    "birth_submit",
+    "connection_configure",
+    "connection_models",
+    "conversation_history",
+    "conversation_send",
+    "group_read",
+    "habitat_apply_suggestion",
+    "habitat_configure",
+    "habitat_restore",
+    "habitat_snapshot",
+    "habitat_suggest",
+    "human_leave_confirm",
+    "human_provision",
+    "human_remove",
+    "human_reset_password",
+    "human_resume",
+    "human_suspend",
+    "member_create",
+    "member_remove",
+    "migrate_deployment",
+    "password_change",
+    "recovery_export_metadata",
+    "rollback_deployment",
+    "subscription_check",
+    "termination_stage_b"
+  ],
+  "limits": {
+    "control": {
+      "count": 16,
+      "bytes": 4194304
+    },
+    "observation": {
+      "count": 12,
+      "bytes": 4194304
+    },
+    "normal": {
+      "count": 24,
+      "bytes": 8388608
+    }
+  },
+  "maxFrame": 2097152,
+  "defaultSeconds": 8.0,
+  "slowSeconds": 28.0
+}

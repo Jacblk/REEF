@@ -75,15 +75,52 @@ def projected(segments, indices):
     return result
 
 
+def _current_model(segment, calls, eligible):
+    """Keep independent call pairs only if all inherited lineage is known."""
+    items = segment["items"]
+    ids = {part["call_id"] for part in items if part.get("type") == "function_call"}
+    results = {part["call_id"] for part in items if part.get("type") == "function_call_output"}
+    if not results or not results <= ids or not ids <= calls.keys():
+        return None
+    base, classified, removed, retained = set(), set(), set(), set()
+    for identifier in ids:
+        call = calls[identifier]
+        if call.get("context_step") != segment["step"] or "dependencies" not in call:
+            return None
+        base.update(call["dependencies"])
+        if identifier in results:
+            if "observation_dependencies" not in call:
+                return None
+            extra = set(call["observation_dependencies"])
+            classified.update(extra)
+            if extra <= eligible:
+                retained.update(extra)
+            else:
+                removed.add(identifier)
+    # Compacted, legacy or partially classified lineage cannot be split.
+    if (not base <= eligible or base | classified != set(segment["dependencies"])
+            or not removed or removed == ids):
+        return None
+    return {**segment, "dependencies": sorted(base | retained),
+            "items": [part for part in items if part.get("call_id") not in removed]}
+
+
 def rebuild(document, prepared, select=None):
-    """Replace selected memory and remove complete segments with stale lineage."""
+    """Refresh selected memory and remove observations with stale lineage."""
     previous = document["memory"]["manifest"]
     if binding(previous) != binding(prepared["manifest"]):
         raise ValueError("Original memory recipient or profile changed")
     eligible = set(prepared["manifest"]["eligible_dependencies"])
     segments = document["context_segments"]
-    retained = [segment for segment in segments if segment["kind"] != "memory"
-                and set(segment["dependencies"]) <= eligible]
+    calls = {item["call_id"]: item for item in document["calls"]}
+    retained = []
+    for segment in segments:
+        if segment["kind"] == "memory":
+            continue
+        if set(segment["dependencies"]) <= eligible:
+            retained.append(segment)
+        elif segment["kind"] == "model" and (current_model := _current_model(segment, calls, eligible)):
+            retained.append(current_model)
     current = selected_segments(prepared) + retained
     retained_steps = {segment.get("step") for segment in retained}
     for item in document["calls"]:
@@ -91,14 +128,32 @@ def rebuild(document, prepared, select=None):
                                             or item["context_step"] not in retained_steps):
             item.update(phase="complete", result={"status": "rejected", "reason": "memory_dependency_invalidated"},
                         invalidated=True)
-    # Keep only completion identity, never stale arguments or result text. The
-    # original journal remains the authority for whether the operation completed.
+    # Preserve original identities independently of the protocol group.
+    # An unknown is never promoted to success or permission to replay it.
     present = {segment.get("operation_id") for segment in current if segment["kind"] == "operation"}
+    # An intact guest warning already carries the trusted ID and no-retry
+    # instruction. Preserve an independent fact if projection removed either.
+    for segment in retained:
+        if segment["kind"] != "model":
+            continue
+        for part in segment["items"]:
+            if part.get("type") != "function_call_output":
+                continue
+            call = calls.get(part["call_id"])
+            if (call and call.get("context_step") == segment["step"]
+                    and (call.get("result") or {}).get("status") == "unknown"
+                    and call["operation_id"] in part["output"] and "do_not_retry" in part["output"]):
+                present.add(call["operation_id"])
     for item in document["calls"]:
         if (item["phase"] == "complete" and item.get("reference") is not None
-                and item.get("result", {}).get("status") == "known" and item["operation_id"] not in present):
+                and item.get("result", {}).get("status") in {"known", "unknown"} and item["operation_id"] not in present):
+            status = item["result"]["status"]
             fact = {"type": "original_operation_status", "capability": item["binding"]["capability"],
-                    "operation_id": item["operation_id"], "status": "known"}
+                    "operation_id": item["operation_id"], "status": status}
+            if status == "unknown":
+                fact["do_not_retry"] = True
+                if item["result"].get("reason") == "guest_command_pending":
+                    fact["state"] = "pending"
             current.append({"kind": "operation", "operation_id": item["operation_id"], "dependencies": [],
                             "items": [{"role": "user", "content": canonical(fact)}]})
     if select is not None:

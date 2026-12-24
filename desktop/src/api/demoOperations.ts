@@ -163,7 +163,8 @@ export class DemoOperations {
     if (action === "connection_models") return known({ models: [{ slug: model, display_name: model }] });
     const policy: Policy = this.policies.get(key) ?? {
       revision: generateOperationId(), context: null, request: { first_response_seconds: 60, idle_seconds: 60,
-        total_seconds: null, max_request_bytes: 2 ** 20, max_response_bytes: 2 ** 20, max_retries: 2, backoff_seconds: 1 },
+        total_seconds: null, max_request_bytes: 32 * 2 ** 20, max_response_bytes: 2 ** 20,
+        max_event_bytes: null, max_result_bytes: null, max_retries: 2, backoff_seconds: 1 },
     };
     if (action === "connection_configure") {
       if (args.expected_revision !== policy.revision) return rejected("stale_connection_policy");

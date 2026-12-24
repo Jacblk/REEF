@@ -451,7 +451,7 @@ class QemuManager:
             self.deployment["qemu_binary"] if qemu_binary is None else qemu_binary)
         return deployments.preview(self, context, target)
 
-    def port_capacity(self, context, member_id=None):
+    def port_capacity(self, context, member_id=None, *, exhaustive=True):
         """Report host totals without disclosing other profiles or their owners."""
         if not self._allowed(context, "read", None):
             raise PermissionError("Habitat inventory is not visible")
@@ -461,13 +461,13 @@ class QemuManager:
             selected = (context.scope, member_id)
         try:
             with self._db() as db:
-                return port_ledger.capacity(db, self.root, selected)
+                return port_ledger.capacity(db, self.root, selected, exhaustive=exhaustive)
         except (OSError, ValueError, sqlite3.Error, TypeError, AttributeError) as exc:
             return {"available_blocks": None, "reason": port_ledger.error(exc)}
 
-    def capacity(self, context, member_id=None):
+    def capacity(self, context, member_id=None, *, exhaustive=False):
         """Count pending and retained assets independently of enrollment and power."""
-        result = {"ports": self.port_capacity(context, member_id)}
+        result = {"ports": self.port_capacity(context, member_id, exhaustive=exhaustive)}
         try:
             with self._db() as db:
                 db.execute("BEGIN")

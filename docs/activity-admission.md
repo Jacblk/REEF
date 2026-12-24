@@ -134,6 +134,14 @@ activities. A permit ledger is not a cgroup or hypervisor memory reservation.
 Machine measurements, their source and time must remain distinct from commitments;
 missing measurements are shown as unknown.
 
+Read `limiting_reasons` alongside `limits` and `calculation`. CPU and
+memory each list the observed value, host and Laya reserves, running VM
+commitments, any occupied worker charge for launch, remaining capacity
+and cost per slot. Missing runtime commitments are unknown. Do not treat
+a missing inventory as spare capacity. An inactive guest can still have
+reserved disk and ports. Control reserves and simultaneous worker
+qualification remain independent of these estimates.
+
 Before deployment, use `check-resources` to preview a proposed worker supply.
 Compare it with the current `resources` report. The check grants no permits,
 starts no VM and calls no model. Use `measure-resources` to authorize a new

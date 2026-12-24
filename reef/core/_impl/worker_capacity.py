@@ -45,6 +45,7 @@ def assess(measured, profile, vm, *, occupied=0, peaks=None, supply=None, blocke
         budget["vm_memory_mb"] = max(budget["vm_memory_mb"], vm[0])
         budget["vm_cpus"] = max(budget["vm_cpus"], vm[1])
 
+    calculation = {}
     for resource, unit, observed in (
         ("cpu", "cpus", measured.get("cpu_count")),
         ("memory", "memory_mb", measured.get("memory", {}).get("available_bytes")),
@@ -68,6 +69,11 @@ def assess(measured, profile, vm, *, occupied=0, peaks=None, supply=None, blocke
             incremental = budget["model_" + unit] + budget["vm_" + unit]
         else:
             incremental = worker
+        calculation[resource] = {"unit": "MiB" if resource == "memory" else "cpus", "observed": observed,
+                                 "host_reserve": budget["host_" + unit], "laya_reserve": budget["laya_" + unit],
+                                 "runtime_commitments": committed[unit] if commitments is not None else None,
+                                 "occupied_workers": occupied * worker if launching else 0,
+                                 "remaining": remaining if commitments is not None else None, "per_slot": incremental}
         limits[resource] = max(0, remaining // incremental)
         reasons[resource] = "host_" + resource + "_capacity"
     usable = min(limits.values())
@@ -83,4 +89,4 @@ def assess(measured, profile, vm, *, occupied=0, peaks=None, supply=None, blocke
             "runtime_commitments": committed if complete else None,
             "occupied_slots": occupied, "reserve_slots": reserve, "limits": limits,
             "limiting_reasons": limiting, "peaks": budget, "proposed": proposed,
-            "measurement_complete": complete}
+            "measurement_complete": complete, "calculation": calculation}

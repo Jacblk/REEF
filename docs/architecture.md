@@ -16,10 +16,14 @@ full design history maintained on `design`.
 | Habitats | `QemuManager`, `HabitatsAdapter`, `QemuAllocation` | Manage a member's QEMU, fixed NAT port block, working disk and single saved disk |
 | Core | Core orchestration, `CoreModelAccess`, `DecisionModel`, `LocalDecisionAdapter` | Manage host account links, authorize member model access, allocate habitats, connect the harness to guest tools, and execute in-scope decision-model approvals |
 
-The brains module exposes reusable `ReefAgentBackend`, `CodexCLI` and
-`OpenAIResponsesModel` implementations. Core owns the harness and member
-authorization. The official Codex CLI owns each registration's ChatGPT session
-and serves one model step from that registration's home. The API-key adapter uses the public Responses API. Workspace tools execute as root inside the member's Debian guest.
+Core owns the `ReefAgentBackend` harness and member authorization. The brains
+module exposes `OpenAIResponsesModel`, `DeepSeekResponsesModel`,
+`AnthropicMessagesModel` and `ChatToolsModel` for direct provider protocols.
+It also exposes `CodexCLI`, `CopilotModel` and `CodingCliModel` for client-backed
+steps, plus `ACPBackend` and `ChatCompletionsBackend` for external connections.
+The official Codex CLI owns each registration's ChatGPT session and serves
+one step from that registration's home. See [model connections](model-authentication.md).
+Workspace tools execute as root inside the member's Debian guest.
 Core handles member requests to save, restore or start the VM independently of
 the guest dispatcher. Credentials never
 enter the guest image, disk or tool channel. This ownership does not require
@@ -35,9 +39,11 @@ machine. Only `reef` implementation and its focused tests may import it.
 Core executes an in-scope decision directly after the injected `DecisionModel`
 approves it. `LocalDecisionAdapter` is the local Laya backend and calls a
 separately deployed model with standard-library HTTP. Another backend implements
-the same `evaluate` method. The backend does not use a member model connection,
-and it cannot create a member, terminate a member, delete member data, or
-authorize a copy. Third-party inference dependencies remain outside the `reef`
+the same `evaluate` method. Core never gives this backend a member model
+connection or direct authority to create, terminate, delete or copy a member.
+For a member-initiated birth, Core requires an explicit backend approval of
+an eligible request before Core can commit it. Human-initiated births
+require human approval. Third-party inference dependencies remain outside the `reef`
 runtime. The root `pyproject.toml` installs only `reef` and declares no runtime
 dependencies and no extra for those packages. See [local decisions](local-decisions.md).
 
@@ -97,8 +103,9 @@ state and explicit acceptance profiles; moving them does not promote them to a
 production service. `experiments/legacy/` retains the earlier cognition, rest,
 private-window, Habitat-cycle and D05 experiments still used by those profiles.
 
-`experiments/support/g2b/` and `g2c/` hold active copies of required image and
-Habitat helpers. They no longer resolve files inside the design archive.
+`experiments/support/g2b/` and `g2c/` provide image and Habitat helpers to
+the legacy experiments. The task evidence inventory also requires these
+sources. They no longer resolve files inside the design archive.
 `verification/task_lifecycle/` derives task verdicts from raw, sealed evidence.
 `verification/ecosystem/` reads [offline ecosystem archives](validation.md#offline-ecosystem-audit)
 containing only structured, non-private evidence. Its diagnostics never feed

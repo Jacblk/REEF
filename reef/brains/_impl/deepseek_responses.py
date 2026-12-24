@@ -19,11 +19,11 @@ from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
-    _Denied, _check_direct_status, _exchange, _json_object, _invalid_number, _payload_guard)
+    _check_cancellation, _check_direct_status, _exchange, _json_object, _invalid_number, _direct_guard)
 from reef.brains._impl.responses_model import _context_metadata
 from reef.brains._impl.responses_stream import (
-    _StreamTerminal, _contains_secret, direct_result, parse_responses_sse)
-from reef.brains.contracts import ModelStepError, stream_diagnostic, valid_model_name
+    _StreamTerminal, _contains_secret, direct_request)
+from reef.brains.contracts import ModelStepError, valid_model_name
 from reef.capabilities.contracts import json_copy
 
 
@@ -43,11 +43,13 @@ class DeepSeekResponsesModel:
 
     endpoint = "https://api.deepseek.com/responses"
 
+    default_output_tokens = 8192
     catalog_suffix = "/responses"
     supports_request_policy = True
+    supports_controlled_handoff = True
 
     def __init__(self, broker, *, credential_ref="reef-core-deepseek-api-key",
-                 reasoning_effort="max", max_output_tokens=8192, transport=_exchange):
+                 reasoning_effort="max", max_output_tokens=default_output_tokens, transport=_exchange):
         if (type(credential_ref) is not str or not credential_ref or len(credential_ref) > 200
                 or not credential_ref.isprintable() or not callable(transport)):
             raise ValueError("A trusted DeepSeek credential reference and transport are required")
@@ -135,50 +137,13 @@ class DeepSeekResponsesModel:
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid", delivery="local") from None
-        if interrupted():
-            raise ModelStepError("model_interrupted", delivery="local")
-        guard = _payload_guard(guard, model=model, endpoint=self.endpoint,
+        _check_cancellation(interrupted)
+        guard = _direct_guard(guard, model=model, endpoint=self.endpoint,
                                input_items=payload["input"], tools=payload.get("tools", []),
                                max_bytes=inference.request_limit(attempt), request_bytes=len(body), max_output_tokens=payload["max_output_tokens"])
-        try:
-            if guard("model_request", {"model": model}) is not True:
-                raise ModelStepError("model_permission_revoked", delivery="local")
-        except ModelStepError:
-            raise
-        except Exception:
-            raise ModelStepError("model_permission_revoked", delivery="local") from None
         lease = self.broker.acquire(self.credential_ref, "api_credentials")
         headers = {"Authorization": "Bearer " + lease.access_token,
                    "Content-Type": "application/json", "Accept": "text/event-stream"}
-        response_info = {}
-        try:
-            status, data = self.transport(urlsplit(self.endpoint), body, headers,
-                inference.settings(timeout_seconds, max_response_bytes, attempt),
-                guard, {"model": model}, interrupted=interrupted, read_error_body=True,
-                response_info=response_info, stop_body=_StreamTerminal())
-            if interrupted():
-                raise ModelStepError("model_interrupted", uncertain=True, delivery="response_received")
-            return direct_result(parse_responses_sse, data, lease.access_token, status, response_info)
-        except (AuthRequired, ModelStepError):
-            raise
-        except _Denied:
-            raise ModelStepError("model_permission_revoked", delivery="local") from None
-        except Exception as error:
-            reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
-            failure = ModelStepError(reason, uncertain=True,
-                                     delivery="response_received" if response_info.get("status") is not None
-                                     else "possibly_sent")
-            diagnostic = stream_diagnostic({
-                "code": reason, "phase": "response_body" if response_info.get("status") is not None else "send",
-                "delivery": failure.delivery, "http_status": response_info.get("status"),
-                "request_id": response_info.get("request_id"), "error_type": type(error).__name__,
-                "errno": getattr(error, "errno", None), "usage_unknown": True,
-                "tool_side_effects": False, "elapsed_ms": response_info.get("elapsed_ms"),
-                "received_bytes": response_info.get("received_bytes"),
-                "first_byte_ms": response_info.get("first_byte_ms"),
-                "last_progress_ms": response_info.get("last_progress_ms"),
-                "event_count": response_info.get("event_count"),
-                "timeout_ms": response_info.get("timeout_ms")})
-            if diagnostic is not None:
-                failure.stream_observation = diagnostic
-            raise failure from None
+        return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
+                              inference.settings(timeout_seconds, max_response_bytes, attempt),
+                              guard, model, interrupted, _StreamTerminal(), lease.access_token)

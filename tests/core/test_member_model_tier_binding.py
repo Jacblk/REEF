@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from reef.brains import ContextCompactionPolicy
 from reef.core._impl.model_bindings import ModelBindingError
 from reef.core._impl.profile_store import validate_routes
 from reef.core._impl.service import CoreService
@@ -22,6 +23,44 @@ class MemberModelTierBindingTests(unittest.TestCase):
             connection_id, "DeepSeek", model=model, reasoning_effort=effort, actor_human_id=actor_human_id,
         )
         self.core.set_api_key(connection_id, "sk-secret-parent-token-value", actor_human_id=actor_human_id)
+
+    def test_effective_policy_follows_an_effort_change_but_respects_an_explicit_choice(self):
+        self._register_deepseek_with_key()
+        parent = "ds-parent"
+        self.core.configure_compaction(connection_id=parent, policy=ContextCompactionPolicy(65536))
+        self.core.configure_request(parent, total_seconds=90, max_retries=0, max_response_bytes=2097152)
+        changed = self.core.ensure_member_model_connection(
+            credential_ref=parent, model="deepseek-flash", reasoning_effort="low")
+        other = self.core.ensure_member_model_connection(
+            credential_ref=parent, model="deepseek-reasoner", reasoning_effort="low")
+        core = self.reopen()
+        windows = core.compaction_status()["connections"]
+        self.assertEqual(windows[changed]["context_window_tokens"], 65536)
+        self.assertNotIn(other, windows)
+        policy = core.effective_policy(changed)
+        self.assertEqual(policy["connection_id"], changed)
+        self.assertEqual(policy["reasoning_effort"], "low")
+        self.assertEqual(core.effective_policy(parent)["reasoning_effort"], "high")
+        self.assertEqual(policy["sources"], {"context": parent, "request": parent, "output": "adapter"})
+        self.assertEqual(policy["request"]["total_seconds"], 90)
+        self.assertEqual(policy["request"]["max_retries"], 0)
+        self.assertEqual(policy["effective"]["max_output_tokens"], 8192)
+        self.assertEqual(policy["effective"]["max_event_bytes"], 2097152)
+        self.assertEqual(policy["effective"]["max_result_bytes"], 2097152 + 4096)
+        self.assertIsNone(policy["effective"]["max_model_steps"])
+        self.assertIn("max_model_steps", policy["legacy_turn_limits"])
+        self.assertNotIn("sk-secret-parent", json.dumps(policy))
+        core.configure_compaction(connection_id=parent, policy=ContextCompactionPolicy(32768))
+        self.assertEqual(core.effective_policy(changed)["context"]["context_window_tokens"], 32768)
+        core.configure_request(changed, total_seconds=60)
+        core.configure_compaction(connection_id=changed, policy=None)
+        core = self.reopen()
+        disabled = core.effective_policy(changed)
+        self.assertIsNone(disabled["context"])
+        self.assertEqual(disabled["sources"]["request"], changed)
+        self.assertEqual(disabled["request"]["total_seconds"], 60)
+        core.configure_compaction(connection_id=changed, policy=ContextCompactionPolicy(16384))
+        self.assertEqual(self.reopen().effective_policy(changed)["sources"]["context"], changed)
 
     def test_member_model_options_projects_non_secret_catalog_and_hides_credentials(self):
         self.core.register_api_key("ant-main", "Anthropic", model="claude-opus-5-5", reasoning_effort="high")

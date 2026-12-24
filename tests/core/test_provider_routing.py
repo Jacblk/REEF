@@ -174,6 +174,31 @@ class ProviderRoutingTests(unittest.TestCase):
                           "habitat_factory": habitats, "channel_factory": channel}
         self.core = self.reopen()
 
+    def test_reopened_core_honors_request_policies_above_eight_mib(self):
+        route = "deepseek-flash"
+        self.core.register_deepseek()
+        self.core.model_access(route).set_key("deepseek-fixture-key")
+        comment = b":" + b"x" * 65533 + b"\n\n"
+        reply = comment * 128 + self.final("Short answer.")
+        self.assertGreater(len(reply), 8 * 1024**2)
+        for index, (request, response) in enumerate(((16, 16), (48, 12))):
+            self.core.configure_request(route, max_request_bytes=request * 1024**2,
+                                        max_response_bytes=response * 1024**2)
+            self.core = self.reopen()
+            if index == 0:
+                member = self.create("Offline route", connection=route)
+                self.start(member)
+            self.steps["DeepSeek"].append(reply)
+            result = self.run_member(member, "Provide a short answer.")
+            self.assertEqual(result["result"]["operation_state"], "completed", result)
+            self.assertEqual(len(self.request_limits), index + 1)
+            settings = self.request_limits[-1][1]
+            self.assertEqual(settings["attempt"].policy.max_request_bytes, request * 1024**2)
+            self.assertEqual(settings["max_response_bytes"], response * 1024**2)
+            if index == 0:
+                generation = self.read(member)["generation"]
+            self.assertEqual(self.read(member)["generation"], generation)
+
     def reopen(self):
         from tests.core._resource_fixture import prepare
         core = Core(self.root, principal=self.principal, host_boot=self.boot, **self.factories)

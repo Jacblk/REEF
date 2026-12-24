@@ -16,6 +16,29 @@ def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
+class InputBudgetTests(unittest.TestCase):
+    def test_oversized_member_is_rejected_before_any_unbounded_read(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        member = root / "huge"
+        with member.open("wb") as stream:
+            stream.truncate((64 << 20) + 1)
+        manifest = {"format": "reef-task-proof-v1", "mode": "substituted", "provider_mode": "substituted",
+                    "task_id": "1" * 32, "run_id": "2" * 32, "operations": {},
+                    "members": {"huge": {"bytes": 1, "sha256": "e" * 64}}}
+        (root / "manifest.json").write_bytes(encoded(manifest))
+        original = Path.read_bytes
+
+        def guarded(path):
+            if path == member:
+                self.fail("Unbounded member read")
+            return original(path)
+
+        with patch.object(Path, "read_bytes", guarded):
+            result = audit(root)
+        self.assertEqual(result["status"], "fail")
+        self.assertFalse(result["gates"]["sealed_source"])
+
+
 class ProofFixture(unittest.TestCase):
     provider = "DeepSeek"
 
@@ -119,11 +142,32 @@ class ProofFixture(unittest.TestCase):
 
 class TaskProofTests(ProofFixture):
     def test_actual_local_capture_passes_only_the_substituted_gates(self):
-        result = audit(self.root)
+        target = self.root / "source" / "experiments" / "source-layout.json"
+        opened = []
+        original = Path.open
+
+        def count(path, *args, **kwargs):
+            if path == target:
+                opened.append(path)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", count):
+            result = audit(self.root)
         self.assertEqual(result["status"], "pass", result)
+        # Check the outer seal, then verify the frozen source from one read.
+        self.assertEqual(len(opened), 2)
         self.assertEqual(result["scope"], "substituted")
         self.assertEqual(result["pending"], ["native", "habitat", "provider"])
         self.assertEqual(audit(self.root, require_live=True)["status"], "incomplete")
+
+    def test_outer_reseal_cannot_replace_frozen_source_bytes(self):
+        name = "source/experiments/source-layout.json"
+        path = self.root / name
+        path.write_bytes(path.read_bytes() + b"\n")
+        self.reseal(name)
+        result = audit(self.root)
+        self.assertEqual(result["status"], "fail")
+        self.assertFalse(result["gates"]["sealed_source"])
 
     def test_legacy_grant_cannot_redirect_the_approved_provider(self):
         grant = json.loads((self.root / "cognition/grant.json").read_bytes())

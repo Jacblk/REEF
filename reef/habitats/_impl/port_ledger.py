@@ -285,7 +285,7 @@ def _assignment(db, root, selected, ledger):
     return {"state": state, "host_port_start": first, "host_port_end": first + width - 1 if width else None}
 
 
-def capacity(db, root, selected=None):
+def capacity(db, root, selected=None, *, exhaustive=False):
     attached = attach(db, create=False)
     db.execute("BEGIN")
     ledger = _check_catalog(db, root) if attached else {}
@@ -296,7 +296,7 @@ def capacity(db, root, selected=None):
     if selected is not None:
         result["assignment"] = _assignment(db, root, selected, ledger)
     db.rollback()
-    return {**network.capacity(used), **result}
+    return {**network.capacity(used, exhaustive=exhaustive), **result}
 
 
 def error(exc):

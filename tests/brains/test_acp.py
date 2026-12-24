@@ -327,6 +327,24 @@ class ACPTests(unittest.TestCase):
         thread.join(2)
         self.assertEqual(results[0].state, "cancelled")
 
+    def test_one_deadline_covers_guard_write_and_reply_and_keeps_the_original_turn(self):
+        call = self.call("slow-reply")
+        call = replace(call, connection=replace(call.connection, options={**call.connection.options,
+                                                                         "timeout_seconds": .5}))
+        opened = self.backend.open(call, self.emit, self.allow)
+        self.assertEqual(opened.state, "ready", opened)
+        call = replace(call, session_id=opened.session_id, turn_id="d" * 32)
+
+        def delayed(action, arguments):
+            if action == "submit":
+                time.sleep(.35)
+            return True
+
+        result = self.backend.submit(call, "Hello", self.emit, delayed)
+        self.assertEqual((result.state, result.reason), ("unknown", "protocol_deadline_exceeded"))
+        self.assertEqual(self.backend.submit(call, "Hello", self.emit, self.allow), result)
+        self.assertEqual([message["method"] for message in self.wire()].count("session/prompt"), 1)
+
     def test_timeout_leaves_original_turn_unknown_without_automatic_retry(self):
         call = self.call("wait")
         call = replace(call, connection=replace(call.connection, options={**call.connection.options,

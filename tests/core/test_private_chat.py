@@ -198,12 +198,9 @@ class PrivateChatTests(unittest.TestCase):
         self.consume_startup_steps = True
         self.steps.append(self.final("Rest"))
         with CoreService(reopened) as service:
-            service.poll_startup_wakes()
+            fixtures.settle_startup_notices(self, service, member)
             notice = reopened.startup_wake(member)
             self.assertNotEqual(notice["operation_id"], chat_wake)
-            if notice["state"] == "accepted":
-                self.completed(service, notice["operation_id"])
-            self.assertEqual(reopened.startup_wake(member)["state"], "completed")
             self.assertEqual(service.request("conversation_lookup", operation_id=blocked_op)["result"]["wake"]["reason"], "member_busy")
             page = service.request("conversation_history", conversation_id=conversation, before=0, limit=32)
             by_body = {row["body"]: row for row in page["result"]["messages"]}
@@ -342,14 +339,7 @@ class PrivateChatTests(unittest.TestCase):
         self.steps.extend([self.final("Rest"), self.final("Rest")])
         with CoreService(self.core) as service:
             # Let both members decide to rest before opening a separate chat.
-            for _ in range(2):
-                service.poll_startup_wakes()
-                for candidate in (member, other):
-                    wake = self.core.startup_wake(candidate)
-                    if wake["state"] == "accepted":
-                        self.completed(service, wake["operation_id"])
-            for candidate in (member, other):
-                self.assertEqual(self.core.startup_wake(candidate)["state"], "completed")
+            fixtures.settle_startup_notices(self, service, member, other)
             self.assertEqual(len(self.model_requests), 2)
             conversation = service.request("conversation_open", member_id=member,
                 operation_id=uuid4().hex)["result"]["conversation_id"]

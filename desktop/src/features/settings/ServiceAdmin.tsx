@@ -124,6 +124,8 @@ export function CoreAdmin() {
     <div className="flex flex-wrap gap-2">
       <Button size="sm" onClick={async () => setStatus(await request("recovery_status"))}>{zh ? "查询恢复状态" : "Read recovery status"}</Button>
       <Button size="sm" onClick={async () => setStatus(await request("habitat_capacity"))}>{zh ? "主机容量" : "Host capacity"}</Button>
+      <Button size="sm" onClick={async () => setStatus(await request("habitat_capacity", { exhaustive: true }))}>
+        {zh ? "完整端口检查" : "Check all port blocks"}</Button>
       <Button size="sm" onClick={async () => setStatus(await request("preview_deployment"))}>{zh ? "预览全部部署" : "Preview all deployments"}</Button>
     </div>
     <OperationReport reply={status} expanded/>

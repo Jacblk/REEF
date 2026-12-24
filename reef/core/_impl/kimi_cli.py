@@ -12,7 +12,7 @@ from uuid import uuid4
 from reef._foundation import safe_directory
 from reef.brains import AuthRequired
 from reef.brains.contracts import ModelRequestBlocked
-from reef._client_process import ClientProcess
+from reef._client_process import ClientProcess, exit_code
 from .device_login import challenge
 from .routes import KIMI_CODE
 
@@ -105,7 +105,7 @@ class KimiClient(ClientProcess):
     def _call(self, path, body=None, *, limit=1048576):
         if self.process is None:
             self._start()
-        if self.process.poll() is not None:
+        if exit_code(self.process) is not None:
             raise ConnectionError("Kimi Code exited")
         # The local KAP capability is process-scoped. No proxies, redirects,
         # cookies, arbitrary hosts, or bearer tokens from another CLI instance.

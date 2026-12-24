@@ -109,6 +109,7 @@ python -B -m reef.core --root "$CORE_ROOT" login openai --model gpt-6.1-sol
 
 # Register a local loopback server with auth_method=none (no key required)
 python -B -m reef.core --root "$CORE_ROOT" register-local --connection local-ollama --provider Ollama --model llama3.2
+```
 
 Ollama unloads a model after five minutes by default. Reef sends
 `keep_alive` of `30m` on Chat Completions requests to loopback port `11434`,
@@ -118,6 +119,7 @@ when every client, including a preload, should use another duration. A
 negative value keeps the model loaded until Ollama exits. This request stays
 on the Core host. It is not sent from the guest.
 
+```sh
 # Register a Custom HTTPS compatible endpoint
 python -B -m reef.core --root "$CORE_ROOT" register-api-key \
   --provider Custom --connection my-gateway --protocol openai-chat \
@@ -214,6 +216,15 @@ Check the current policy before changing it.
 python -m reef.core --root "$CORE_ROOT" request-status --connection local-ollama
 ```
 
+Read the final bound connection ID, including its reasoning effort.
+`request-status` keeps the original request fields under `result` and adds
+`policy`. The same view is available from `Core.effective_policy(id)` and
+the service action `connection_policy`. Compare `sources`, `context`,
+`effective` and `legacy_turn_limits`. This read uses no credentials.
+A same-model effort variant can inherit the verified parent connection's
+window. An explicit route setting or opt-out takes precedence. A different
+model cannot inherit this window. Resuming an old turn uses its snapshot.
+
 If the server regularly needs 95 seconds to load a model, allow more time
 for the first response on that connection alone. This example keeps the
 idle wait, retry policy and byte limits unchanged.
@@ -234,6 +245,11 @@ python -m reef.core --root "$CORE_ROOT" configure-request --connection local-oll
 Omitted fields retain their values. `Core.request_policy(connection_id)`
 and `Core.configure_request(connection_id, **changes)` expose the same fields
 using underscores. Set `total_seconds=None` to clear the optional deadline.
+Set `--max-event-bytes` and `--max-result-bytes` independently. Restore
+their automatic values with `--clear-max-event-bytes` and
+`--clear-max-result-bytes`, or pass `None` for those Python fields.
+The legacy standalone option validator accepts at most 8 MiB for a reply.
+Core's versioned request policy supports larger configured values.
 
 | Setting | Initial value | Meaning |
 | --- | --- | --- |
@@ -241,12 +257,17 @@ using underscores. Set `total_seconds=None` to clear the optional deadline.
 | Idle | Profile timeout, normally 90 s | Renewed by response data. A progressing stream can outlive the initial wait. |
 | Total | Unset | One monotonic deadline for an inference across attempts and backoff. Existing turn deadlines still apply. |
 | Request | 32 MiB | Enforced on the input envelope and serialized body. |
-| Response | 1 MiB | Counts the entire stream, including framing, and bounds the returned observation. |
+| Response | 1 MiB | Counts the full HTTP response body including stream framing. Previously saved explicit limits are preserved. |
+| Event | Unset | Optional UTF-8 byte limit on one SSE data payload including newlines between successive data fields. The body limit still applies. |
+| Result | Response limit plus 4096 bytes | Maximum serialized model observation after protocol conversion. A result-size refusal retains verified usage and authorizes no tools. |
 | Retries | 2 | Up to three attempts including the first. Zero disables automatic retries. |
 | Initial backoff | 1 s | Doubles after each retry, to 60 s or the selected starting delay if greater. |
 
 These are operator settings. Higher byte budgets need real memory and
 journal space. They cannot enlarge a provider's window or output allowance.
+For example, a route qualified with a dense 1.5 MiB event stream can use
+`configure-request --connection local-ollama --max-response-bytes 2097152`
+for new turns. Check the final connection with `request-status` first.
 Laya has its own request budgets. Catalog queries, authentication operations
 and standalone adapters do not acquire this inference retry policy.
 

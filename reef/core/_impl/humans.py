@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout, status_lock
 
 
 _ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -223,7 +223,7 @@ class HumanRegistry:
         finally:
             db.close()
 
-    def _prior(self, db, operation_id, actor_human_id, action, fingerprint):
+    def _prior(self, db, operation_id, actor_human_id, action, fingerprint, *, account=False):
         row = db.execute("SELECT * FROM human_operations WHERE operation_id=?", (operation_id,)).fetchone()
         if row is None:
             return None
@@ -231,7 +231,10 @@ class HumanRegistry:
                 or row["fingerprint"] != fingerprint):
             return _reply("rejected", reason="operation_conflict")
         reply = json.loads(row["response"])
-        reply.pop("host_confirmed", None)
+        confirmation = reply.pop("host_confirmed", None)
+        if account and reply["status"] == "known" and (
+                action == "human_reset_password" or confirmation == digest([operation_id, action, fingerprint])):
+            reply["host_confirmed"] = True
         return reply
 
     def _record_op(self, db, operation_id, actor_human_id, action, fingerprint, response):
@@ -248,7 +251,7 @@ class HumanRegistry:
     def get(self, human_id):
         if not _valid_id(human_id):
             return None
-        with self._lock:
+        with status_lock(self._lock):
             if not self.path.exists():
                 return self._default_admin_record() if human_id == self.admin_id else None
             self._ensure()
@@ -264,7 +267,7 @@ class HumanRegistry:
         return self.is_active(human_id)
 
     def active_humans(self):
-        with self._lock:
+        with status_lock(self._lock):
             if not self.path.exists():
                 return [self._default_admin_record()]
             self._ensure()
@@ -278,7 +281,7 @@ class HumanRegistry:
     def list_humans(self, *, caller_human_id):
         if not self.is_active(caller_human_id):
             return _reply("rejected", reason="human_not_authorized")
-        with self._lock:
+        with status_lock(self._lock):
             if not self.is_admin(caller_human_id):
                 record = self.get(caller_human_id)
                 return _reply("known", {"humans": [record] if record else []})
@@ -295,7 +298,7 @@ class HumanRegistry:
     def resolve_uid(self, uid):
         if not _valid_linux_uid(uid):
             return None
-        with self._lock:
+        with status_lock(self._lock):
             if self.admin_uid is not None and uid == self.admin_uid:
                 return self.get(self.admin_id)
             if not self.path.exists():
@@ -310,7 +313,7 @@ class HumanRegistry:
     def record_member_creator(self, member_id, creator_human_id):
         if not _valid_id(member_id) or not _valid_id(creator_human_id):
             raise ValueError("Valid member and creator human IDs are required")
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 creator = db.execute("SELECT human_id FROM humans WHERE human_id=?", (creator_human_id,)).fetchone()
@@ -331,7 +334,7 @@ class HumanRegistry:
     def member_creator(self, member_id):
         if not _valid_id(member_id):
             return None
-        with self._lock:
+        with status_lock(self._lock):
             if not self.path.exists():
                 return self.admin_id
             self._ensure()
@@ -354,7 +357,7 @@ class HumanRegistry:
             return []
         if member_ids is not None:
             return [member_id for member_id in member_ids if self.member_creator(member_id) == human_id]
-        with self._lock:
+        with status_lock(self._lock):
             if not self.path.exists():
                 return []
             self._ensure()
@@ -380,10 +383,10 @@ class HumanRegistry:
         elif action != "human_reset_password" or set(fields) != {"human_id"} or not _valid_id(fields["human_id"]):
             return _reply("rejected", reason="invalid_account_request")
         fingerprint = digest([action, fields])
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
-                prior = self._prior(db, operation_id, caller, action, fingerprint)
+                prior = self._prior(db, operation_id, caller, action, fingerprint, account=True)
                 if prior is not None:
                     return prior
                 result = _reply("unknown", fields, "account_reservation_pending")
@@ -392,7 +395,7 @@ class HumanRegistry:
 
     def pending_logins(self):
         """Reconcile only reservations. Password issuance always needs an explicit request."""
-        with self._lock:
+        with status_lock(self._lock):
             if not self.path.exists():
                 return []
             self._ensure()
@@ -404,7 +407,7 @@ class HumanRegistry:
 
     def confirm_host_change(self, operation_id, action):
         """Confirm the original host acknowledgement without accepting its payload."""
-        with self._lock, self._database(write=True) as db:
+        with status_lock(self._lock), self._database(write=True) as db:
             row = db.execute("SELECT response,fingerprint FROM human_operations WHERE operation_id=? "
                              "AND action=? AND actor_human_id=?", (operation_id, action, self.admin_id)).fetchone()
             if not row:
@@ -417,7 +420,7 @@ class HumanRegistry:
 
     def finish_account_change(self, operation_id, action, status, reason):
         """Save the public outcome only. Passwords never enter the registry."""
-        with self._lock, self._database(write=True) as db:
+        with status_lock(self._lock), self._database(write=True) as db:
             db.execute("UPDATE human_operations SET response=? WHERE operation_id=? AND action=?",
                        (canonical(_reply(status, reason=reason)), operation_id, action))
 
@@ -436,7 +439,7 @@ class HumanRegistry:
         if login_name is not None:
             action = "human_provision"
             fingerprint = digest([action, {"display_name": clean_name, "login_name": login_name}])
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 prior = self._prior(db, operation_id, caller_human_id, action, fingerprint)
@@ -477,7 +480,7 @@ class HumanRegistry:
             return _reply("rejected", reason="admin_cannot_be_suspended")
         action = "human_suspend" if suspended else "human_resume"
         fingerprint = digest([action, human_id])
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 prior = self._prior(db, operation_id, caller, action, fingerprint)
@@ -521,7 +524,7 @@ class HumanRegistry:
         if operation_id is None:
             return preview
         fingerprint = digest({"action": "human_leave_request", "human_id": caller_human_id})
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 prior = self._prior(db, operation_id, caller_human_id, "human_leave_request", fingerprint)
@@ -564,7 +567,7 @@ class HumanRegistry:
         targets = sorted(set(member_ids))
         fingerprint = digest({"action": "human_leave_confirm", "human_id": caller_human_id,
                               "confirmation": confirmation})
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 prior = self._prior(db, operation_id, caller_human_id, "human_leave_confirm", fingerprint)
@@ -600,7 +603,7 @@ class HumanRegistry:
             return _reply("rejected", reason="admin_cannot_be_removed")
         targets = sorted(set(member_ids))
         fingerprint = digest({"action": "human_remove", "human_id": human_id})
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 prior = self._prior(db, operation_id, caller_human_id, "human_remove", fingerprint)
@@ -659,7 +662,7 @@ class HumanRegistry:
         }
 
     def pending_departures(self):
-        with self._lock:
+        with status_lock(self._lock):
             if not self.path.exists():
                 return []
             self._ensure()
@@ -670,7 +673,7 @@ class HumanRegistry:
                 return [self._job_view(db, row["human_id"]) for row in rows]
 
     def departure_status(self, human_id=None):
-        with self._lock:
+        with status_lock(self._lock):
             if not self.path.exists():
                 return None if human_id is not None else []
             self._ensure()
@@ -685,7 +688,7 @@ class HumanRegistry:
     def update_departure_phase(self, human_id, phase, *, details=None):
         if phase not in _DEPARTURE_PHASES:
             raise ValueError("Invalid departure phase")
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 row = db.execute("SELECT details FROM departure_jobs WHERE human_id=?", (human_id,)).fetchone()
@@ -709,7 +712,7 @@ class HumanRegistry:
     def update_member_task(self, human_id, member_id, state, *, stop_status=None, error=None):
         if state not in _TASK_STATES:
             raise ValueError("Invalid departure member task state")
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 db.execute(
@@ -720,7 +723,7 @@ class HumanRegistry:
                 )
 
     def complete_departure(self, human_id, *, details=None):
-        with self._lock:
+        with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 job = self._job_view(db, human_id)

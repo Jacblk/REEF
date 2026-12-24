@@ -131,6 +131,23 @@ class QualificationTests(ArchiveFixture):
             with self.assertRaises(stage2.InvalidProof):
                 stage2.reconcile({"A": ALICE}, invalid, invalid)
 
+    def test_recovered_original_is_reconcilable_but_never_scores_a_stopped_session(self):
+        events = self.solo()
+        lost = replace(events[3], status="unknown")
+        lookup = replace(events[3], kind="lookup", second=904, terminal=True)
+        extra = replace(events[2], operation="9" * 32, second=911, case="", digest="",
+                        signature=digest(b"reef-v1/workspace.read"))
+        receipt = replace(events[3], operation=extra.operation, case="", second=912)
+        for continuation in ([], [extra, receipt]):
+            history = self.history(*events[:3], lost, lookup, events[4], *continuation, *events[5:])
+            records = [dict(self.action(events[2]), status="unknown"), *self.artifact(events[4])]
+            if continuation:
+                records.append(dict(self.action(extra), signature_sha256=extra.signature))
+            self.archive(records, experimental_trial=True)
+            self.assertEqual(stage2.reconcile({"A": ALICE}, history, history)["A1"].digest, digest(ANSWER))
+            with self.assertRaises(stage2.InvalidProof):
+                self.score(history, {events[4].operation: ANSWER})
+
     def test_rejected_lookup_does_not_release_an_unknown_write(self):
         events = self.solo()
         history = self.history(*events[:3], replace(events[3], status="unknown"),

@@ -168,6 +168,10 @@ def protocol_for(configured, providers=None):
     return row.protocol
 
 
+def default_output_tokens(protocol):
+    return getattr(_PROTOCOLS.get(protocol), "default_output_tokens", None)
+
+
 def catalog_supported(protocol, endpoint):
     """Discovery requires an implemented catalog on this exact inference origin."""
     adapter = _PROTOCOLS.get(protocol)

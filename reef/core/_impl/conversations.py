@@ -291,7 +291,7 @@ class ConversationStore:
         _assert_conversations_readable(self.path)
 
     @contextmanager
-    def _database(self, *, timeout=10):
+    def _database(self, *, timeout=10, snapshot=False):
         current = getattr(self._local, "database", None)
         if current is not None:
             yield current
@@ -301,11 +301,13 @@ class ConversationStore:
         db = sqlite3.connect(self.path, timeout=sqlite_busy_timeout(timeout), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA auto_vacuum=FULL")
+            if not snapshot:
+                db.execute("PRAGMA auto_vacuum=FULL")
             db.execute("PRAGMA secure_delete=ON")
             db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN" if snapshot else "BEGIN IMMEDIATE")
             self._local.database = db
+            self._local.verified_sources = {}
             self._local.pruned = False
             self._local.growth = False
             yield db
@@ -317,6 +319,7 @@ class ConversationStore:
             raise
         finally:
             self._local.database = None
+            self._local.verified_sources = None
             db.close()
 
     @contextmanager
@@ -1065,7 +1068,7 @@ class ConversationStore:
             raise ValueError("Invalid conversation cursor")
         if cursor:
             _identifier(cursor)
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             rows = db.execute("""SELECT * FROM conversations WHERE
                 (human_id=? OR member_id=?) AND conversation_id>? ORDER BY conversation_id LIMIT 33""",
                 (actor, actor, cursor)).fetchall()
@@ -1464,16 +1467,22 @@ class ConversationStore:
         _identifier(message_id)
         if not self._actor(member_id):
             return _reply("rejected", reason="conversation_source_unavailable")
-        with self._database() as db:
-            self._prune(db)
+        with self._database(snapshot=True) as db:
             row = db.execute("""SELECT m.* FROM messages m JOIN retention r ON r.message_id=m.message_id
                 WHERE r.member_id=? AND m.message_id=? AND m.expires_ns>?""",
                 (member_id, message_id, self.clock())).fetchone()
             if row is None or self._message_visible(db, member_id, row) is None:
                 return _reply("rejected", reason="conversation_source_unavailable")
-            verified = conversation_transfer.read_source(db, row, include_body=include_body)
+            # Share only a verified digest within this exact SQLite transaction.
+            # Never reuse a grant, body, or verification across a write or reopen.
+            cache = self._local.verified_sources
+            key = (message_id, db.total_changes)
+            verified = None if include_body else cache.get(key)
             if verified is None:
-                return _reply("rejected", reason="conversation_source_unavailable")
+                verified = conversation_transfer.read_source(db, row, include_body=include_body)
+                if verified is None:
+                    return _reply("rejected", reason="conversation_source_unavailable")
+                cache[key] = {"content_hash": verified["content_hash"]}
             result = {key: row[key] for key in ("message_id", "conversation_id", "author_id",
                                                "accepted_ns", "expires_ns")}
             if include_body:
@@ -1640,8 +1649,8 @@ class ConversationStore:
     def snapshot_usage(self, actor):
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
-        with self._database() as db:
-            self._prune(db)
+        # _used enforces the exact expiry independently of bounded reclamation.
+        with self._database(snapshot=True) as db:
             result = {"member_id": actor, "used_bytes": self._used(db, actor),
                 "limit_bytes": self.history_bytes, "retention_seconds": HISTORY_NS // 1_000_000_000,
                 "observed_at_ns": self.clock(), "charge_attribution_bytes": ATTRIBUTED_BYTES}
@@ -1652,7 +1661,7 @@ class ConversationStore:
 
     def groups_owned_by(self, owners):
         """List the groups that the departure would purge, including closed groups."""
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             return [row[0] for row in db.execute(
                 "SELECT conversation_id FROM groups WHERE owner_id IN (SELECT value FROM json_each(?)) "
                 "ORDER BY conversation_id", (json.dumps(owners),))]

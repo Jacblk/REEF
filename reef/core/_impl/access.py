@@ -5,7 +5,8 @@ import socket
 import sqlite3
 import struct
 
-from reef._foundation import digest
+from reef._foundation import digest, status_deadline
+from . import domain_receipts, local_rpc
 
 
 class AccountClient:
@@ -18,21 +19,19 @@ class AccountClient:
         sent = False
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-                peer.settimeout(15)
+                deadline = status_deadline(15)
+                local_rpc.limit_wait(peer, deadline)
                 peer.connect(self.path)
                 _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                 if uid != 0:
                     raise PermissionError("Untrusted account service")
+                local_rpc.limit_wait(peer, deadline)
                 sent = True
                 peer.sendall(json.dumps({"action": action, "arguments": arguments}).encode() + b"\n")
-                with peer.makefile("rb") as stream:
-                    line = stream.readline(4097)
-                if len(line) > 4096 or not line.endswith(b"\n"):
-                    raise ValueError("Invalid account response")
-                reply = json.loads(line)
+                reply = local_rpc.receive(peer, 4096, deadline)
                 if type(reply) is dict and reply.get("status") in ("known", "rejected", "unknown"):
                     return reply
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
         return {"status": "unknown" if sent else "rejected", "result": None,
                 "reason": "account_operation_pending" if sent else "account_service_unavailable"}
@@ -106,6 +105,8 @@ class ManagedAccounts:
                 self.humans.finish_account_change(op, "human_provision", "rejected", created["reason"])
             return created
         uid = created["result"]["linux_uid"]
+        if not domain_receipts.authorized():
+            return _reject("human_not_authorized")
         result = self.humans.add_human(actor, **fields, linux_uid=uid, operation_id=op)
         if result.get("reason") == "account_cancellation_pending":
             return self._cancel(op, result["result"])
@@ -133,6 +134,9 @@ class ManagedAccounts:
             result = self.humans.reserve_account_change(actor, operation_id, action, fields)
             if result["status"] == "rejected":
                 return result
+            domain_receipts.admitted(operation_id)
+            if not domain_receipts.authorized():
+                return _reject("human_not_authorized")
             if action == "human_provision":
                 if result["status"] != "known":
                     result = self._provision(actor, operation_id, result)
@@ -143,6 +147,7 @@ class ManagedAccounts:
             result = self.humans.set_suspended(actor, human_id, action == "human_suspend", operation_id)
             if result["status"] != "known":
                 return result
+            domain_receipts.admitted(operation_id)
             # A stale receipt may describe a superseded transition. Only project
             # the latest durable state to the host, even on an old retry.
             human = self.humans.get(human_id)
@@ -155,6 +160,11 @@ class ManagedAccounts:
         human = self.humans.get(human_id)
         if not human or not human.get("login_name") or human["state"] != "active":
             return _reject("managed_account_required")
+        if not domain_receipts.authorized():
+            return _reject("human_not_authorized")
+        if result.get("host_confirmed"):
+            return {"status": "known", "reason": None, "result": {"replayed": True,
+                    "operation_id": operation_id, "human": human, "linux_uid": human["linux_uid"]}}
         reply = self._account("issue" if action == "human_provision" else "reset", human, operation_id)
         if action == "human_reset_password" and reply["status"] != "unknown":
             self._confirm(operation_id, action, status=reply["status"], reason=reply["reason"])

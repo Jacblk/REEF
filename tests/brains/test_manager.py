@@ -4,12 +4,14 @@ from pathlib import Path
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 import json
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
 from uuid import uuid4
 
+from reef._foundation import status_reads
 from reef.capabilities import Context, Session
 from reef.brains import BrainsAdapter
 from reef.members import MembersAdapter
@@ -167,6 +169,49 @@ class BrainManagerTests(unittest.TestCase):
         opened = session.execute("brains", self.command("open", {"member_id": self.member_id, "generation": 1}))
         self.assertEqual(opened["status"], "known", opened)
         return self.wait_state(session, {"ready"})
+
+    def test_read_without_due_expiry_remains_available_during_an_uncommitted_write(self):
+        self.assertEqual(self.bind()["status"], "known")
+        writer = sqlite3.connect(self.brain_root / "brains.sqlite", isolation_level=None)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        read = self.session.execute("brains", self.command("read", {"member_id": self.member_id}))
+        self.assertEqual(read["status"], "known", read)
+        self.assertEqual(read["result"]["brain"]["generation"], 1)
+
+    def test_reopening_a_current_store_does_not_require_a_write_lock(self):
+        self.assertEqual(self.bind()["status"], "known")
+        writer = sqlite3.connect(self.brain_root / "brains.sqlite", isolation_level=None)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        with status_reads(time.monotonic() + 1):
+            session = self.open_session()
+            result = session.execute("brains", self.command("read", {"member_id": self.member_id}))
+        self.assertEqual(result["result"]["brain"]["generation"], 1)
+
+    def test_exclusive_snapshot_wait_consumes_only_the_remaining_control_deadline(self):
+        self.assertEqual(self.bind()["status"], "known")
+        writer = sqlite3.connect(self.brain_root / "brains.sqlite", isolation_level=None)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN EXCLUSIVE")
+        start = time.monotonic()
+        with status_reads(start + .15):
+            result = self.session.execute("brains", self.command("read", {"member_id": self.member_id}))
+        self.assertEqual(result["status"], "unknown")
+        self.assertGreaterEqual(time.monotonic() - start, .1)
+        self.assertLess(time.monotonic() - start, 1)
+
+    def test_unmatched_expiry_marker_cannot_block_an_independent_read(self):
+        self.assertEqual(self.bind()["status"], "known")
+        writer = sqlite3.connect(self.brain_root / "brains.sqlite", isolation_level=None)
+        self.addCleanup(writer.close)
+        writer.execute("INSERT INTO transcript_retention(operation_key,expires) VALUES ('absent',0)")
+        # No retained operation exists to expire. A competing writer also
+        # makes an erroneous maintenance loop fail in bounded time.
+        writer.execute("BEGIN IMMEDIATE")
+        read = self.session.execute("brains", self.command("read", {"member_id": self.member_id}))
+        self.assertEqual(read["status"], "known", read)
+        self.assertEqual(read["result"]["brain"]["generation"], 1)
 
     def test_created_member_binds_once_and_fresh_session_reads_the_same_generation(self):
         bound = self.bind()

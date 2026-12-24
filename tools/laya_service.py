@@ -23,6 +23,7 @@ import unicodedata
 
 
 FORMAT = "reef-decision-v1"
+OPTION_TOKEN_LIMIT = 48
 MODEL_ID = "convaiinnovations/laya-multilingual"
 MODEL_REVISION = "e4e9ddf21a7b1903b7acffd8814ad4307bf63a67"
 MODEL = {"id": MODEL_ID, "revision": MODEL_REVISION,
@@ -186,7 +187,7 @@ def _guard_tokens(tokenizer, state, questions, limits):
     if any(tokenizer.mask_token in text for text in [serialized, question["instructions"], *texts]):
         raise Abstention("reserved_token")
     options = [tuple(tokenizer.encode(text, add_special_tokens=False)) for text in texts]
-    if any(not option or len(option) > 48 for option in options):
+    if any(not option or len(option) > OPTION_TOKEN_LIMIT for option in options):
         raise Abstention("token_budget_exceeded")
     if len(set(options)) != len(options):
         raise Abstention("option_collision")
@@ -276,7 +277,8 @@ class DecisionServer(ThreadingHTTPServer):
     def __init__(self, engine, address, limits):
         self.limits = limits
         self.engine = engine
-        self.inference = threading.Lock()
+        self._slot = threading.Lock()
+        self._active = None
         self.connections = threading.BoundedSemaphore(4)
         super().__init__(address, DecisionHandler)
 
@@ -302,6 +304,26 @@ class DecisionServer(ThreadingHTTPServer):
         finally:
             self.connections.release()
 
+    def acquire_inference(self, started, timeout):
+        with self._slot:
+            if self._active is not None:
+                return False
+            self._active = started, started + timeout
+            return True
+
+    def release_inference(self):
+        with self._slot:
+            self._active = None
+
+    def activity(self):
+        with self._slot:
+            if self._active is None:
+                return {"busy": False, "inference_state": "idle", "active_seconds": None}
+            started, deadline = self._active
+            now = time.monotonic()
+            return {"busy": True, "active_seconds": now - started,
+                    "inference_state": "running" if now < deadline else "running_after_deadline"}
+
     def start_inference(self, body, started):
         finished, result = threading.Event(), []
 
@@ -311,7 +333,7 @@ class DecisionServer(ThreadingHTTPServer):
             finally:
                 # HTTP deadlines discard results; Python threads cannot stop a torch forward.
                 # Keep admission closed until the original forward actually returns.
-                self.inference.release()
+                self.release_inference()
                 finished.set()
 
         threading.Thread(target=run, name="laya-forward", daemon=True).start()
@@ -361,7 +383,8 @@ class DecisionHandler(BaseHTTPRequestHandler):
         if self.path != "/health":
             return self._send(404, {"error": "not_found"})
         engine = self.server.engine
-        self._send(200, {"ready": bool(engine.ready), "busy": self.server.inference.locked(),
+        self._send(200, {"ready": bool(engine.ready), **self.server.activity(),
+                         "option_token_limit": OPTION_TOKEN_LIMIT,
                          "model": dict(MODEL), "inference_slots": 1,
                          "max_len": self.server.limits.max_len, "head_max_len": self.server.limits.head_max_len,
                          "device": engine.device, "threads": engine.threads, "pid": os.getpid(),
@@ -400,7 +423,7 @@ class DecisionHandler(BaseHTTPRequestHandler):
             # Only a validated request can receive a bound non-admission.
             # A connection-level 503 has no authority to invite another POST.
             ready = self.server.engine.ready
-            if not ready or not self.server.inference.acquire(blocking=False):
+            if not ready or not self.server.acquire_inference(started, body["timeout_seconds"]):
                 return self._send(503, {"format": FORMAT, "binding": body["binding"], "model": dict(MODEL),
                     "accepted": False, "error": "busy" if ready else "not_ready"})
             owns_slot = True
@@ -418,7 +441,7 @@ class DecisionHandler(BaseHTTPRequestHandler):
             self._send(422, {"error": "invalid_request"})
         finally:
             if owns_slot:
-                self.server.inference.release()
+                self.server.release_inference()
 
 
 def create_server(*, engine, host="127.0.0.1", port=0, max_len=MAX_LEN, head_max_len=HEAD_MAX_LEN):

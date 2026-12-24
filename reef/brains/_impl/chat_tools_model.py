@@ -20,42 +20,16 @@ from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
 from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
-    _Denied, _exchange, _invalid_number, _json_object, _payload_guard)
+    _check_cancellation, _exchange, _direct_guard)
 from reef.brains._impl.protocol_convert import chat_to_responses, responses_to_chat
-from reef.brains._impl.responses_stream import (StreamTerminalFailure, StreamUnconfirmed,
-                                                 direct_result, incomplete_result, tool_arguments)
+from reef.brains._impl.responses_stream import (EventStream, StreamTerminalFailure, StreamUnconfirmed,
+                                                 direct_request, incomplete_result, tool_arguments)
 from reef.brains.contracts import ModelStepError, valid_api_endpoint, valid_model_name
 from reef.capabilities.contracts import json_copy
 
 
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _RESP_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
-
-
-class _ChatStreamTerminal:
-    """Detect Chat Completions SSE completion without waiting for socket EOF."""
-
-    def __init__(self) -> None:
-        self.pending = b""
-
-    def __call__(self, chunk: bytes) -> bool:
-        self.pending += chunk
-        normalized = self.pending.replace(b"\r\n", b"\n")
-        blocks = normalized.split(b"\n\n")
-        self.pending = blocks[-1]
-        for block in blocks[:-1]:
-            data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n") if line.startswith(b"data:"))
-            if not data:
-                continue
-            if data == b"[DONE]":
-                return True
-            try:
-                event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-            except (ValueError, UnicodeError, TypeError):
-                continue
-            if type(event) is dict and "error" in event:
-                return True
-        return False
 
 
 def _merge_tool_calls(acc: dict[int, dict[str, Any]], incoming: list[Any]) -> None:
@@ -83,43 +57,26 @@ def _merge_tool_calls(acc: dict[int, dict[str, Any]], incoming: list[Any]) -> No
                 entry["function"]["arguments"] += fn["arguments"]
 
 
-def parse_chat_sse(stream: bytes) -> dict[str, Any]:
-    """Parse a Chat Completions SSE stream into REEF's normalized step result."""
-    try:
-        text = stream.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-    except UnicodeError as exc:
-        raise ValueError("invalid chat stream") from exc
+class _ChatStreamTerminal(EventStream):
+    def __init__(self):
+        super().__init__()
+        self.response_id: str | None = None
+        self.content_parts: list[str] = []
+        self.tool_calls: dict[int, dict[str, Any]] = {}
+        self.finish_reason: str | None = None
+        self.usage: dict[str, int] = {}
 
-    response_id: str | None = None
-    content_parts: list[str] = []
-    tool_calls: dict[int, dict[str, Any]] = {}
-    finish_reason: str | None = None
-    done = False
-    usage: dict[str, int] = {}
-
-    frames = text.split("\n\n")
-    for index, block in enumerate(frames):
-        data = "\n".join(line[5:].lstrip(" ") for line in block.split("\n") if line.startswith("data:"))
-        if not data:
-            continue
-        if done or index == len(frames) - 1:
-            raise StreamUnconfirmed()
-        if data == "[DONE]":
-            done = True
-            continue
-        event = json.loads(data, object_pairs_hook=_json_object, parse_constant=_invalid_number)
-        if type(event) is not dict:
-            raise ValueError("invalid chat event")
+    def receive(self, event):
         if "error" in event and event["error"] is not None:
-            if done or finish_reason is not None or event.get("type") not in (None, "error") or event.get("choices"):
+            if self.done or self.finish_reason is not None or event.get("type") not in (None, "error") or event.get("choices"):
                 raise StreamUnconfirmed()
-            raise StreamTerminalFailure.from_frame(event["error"], frames, index)
+            raise StreamTerminalFailure.refusal(event["error"])
 
         eid = event.get("id")
         if isinstance(eid, str) and eid:
-            if _RESP_ID.fullmatch(eid) is None or response_id not in (None, eid):
+            if _RESP_ID.fullmatch(eid) is None or self.response_id not in (None, eid):
                 raise ValueError("invalid chat response id")
-            response_id = eid
+            self.response_id = eid
 
         raw_usage = event.get("usage")
         if type(raw_usage) is dict:
@@ -127,21 +84,21 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
                 val = raw_usage["prompt_tokens"]
                 if type(val) is not int or val < 0:
                     raise ValueError("invalid prompt_tokens")
-                usage["input_tokens"] = val
+                self.usage["input_tokens"] = val
             if "completion_tokens" in raw_usage:
                 val = raw_usage["completion_tokens"]
                 if type(val) is not int or val < 0:
                     raise ValueError("invalid completion_tokens")
-                usage["output_tokens"] = val
+                self.usage["output_tokens"] = val
 
         choices = event.get("choices")
         if choices is None:
-            continue
+            return
         if type(choices) is not list:
             raise ValueError("invalid choices")
         if not choices:
-            continue
-        if finish_reason is not None or len(choices) != 1:
+            return
+        if self.finish_reason is not None or len(choices) != 1:
             raise StreamUnconfirmed()
         choice = choices[0]
         if type(choice) is not dict or choice.get("index", 0) != 0:
@@ -153,41 +110,46 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
             if "content" in delta and delta["content"] is not None:
                 if type(delta["content"]) is not str:
                     raise ValueError("invalid delta content")
-                content_parts.append(delta["content"])
+                self.content_parts.append(delta["content"])
             if "tool_calls" in delta and delta["tool_calls"] is not None:
                 if type(delta["tool_calls"]) is not list:
                     raise ValueError("invalid delta tool_calls")
-                _merge_tool_calls(tool_calls, delta["tool_calls"])
+                _merge_tool_calls(self.tool_calls, delta["tool_calls"])
         fr = choice.get("finish_reason")
         if fr is not None:
             if type(fr) is not str:
                 raise ValueError("invalid finish_reason")
-            finish_reason = fr
+            self.finish_reason = fr
 
-    if finish_reason == "content_filter":
-        raise StreamTerminalFailure("content_filter")
-    if response_id is None:
-        raise StreamUnconfirmed()
-    assistant_msg: dict[str, Any] = {"role": "assistant", "content": "".join(content_parts)}
-    if finish_reason == "length":
-        return incomplete_result(response_id, chat_to_responses([assistant_msg]), usage, finish_reason)
-    if not done or finish_reason not in (None, "stop", "tool_calls"):
-        raise StreamUnconfirmed()
-    if bool(tool_calls) != (finish_reason == "tool_calls"):
-        raise StreamUnconfirmed()
-    if tool_calls:
-        if sorted(tool_calls) != list(range(len(tool_calls))):
-            raise ValueError("Missing tool call")
-        ordered_calls = [tool_calls[i] for i in range(len(tool_calls))]
-        for call in ordered_calls:
-            if not call["id"] or not _TOOL_NAME.fullmatch(call["function"]["name"]):
-                raise ValueError("incomplete tool_call in chat stream")
-            tool_arguments(call["function"]["arguments"])
-        assistant_msg["tool_calls"] = ordered_calls
-    elif not assistant_msg["content"].strip():
-        raise ValueError("Empty chat response")
-    output = chat_to_responses([assistant_msg])
-    return {"response_id": response_id, "output": output, "usage": usage}
+    def result(self):
+        if self.finish_reason == "content_filter":
+            raise StreamTerminalFailure("content_filter")
+        if self.response_id is None:
+            raise StreamUnconfirmed()
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": "".join(self.content_parts)}
+        if self.finish_reason == "length":
+            return incomplete_result(self.response_id, chat_to_responses([assistant_msg]), self.usage, self.finish_reason)
+        if not self.done or self.finish_reason not in (None, "stop", "tool_calls"):
+            raise StreamUnconfirmed()
+        if bool(self.tool_calls) != (self.finish_reason == "tool_calls"):
+            raise StreamUnconfirmed()
+        if self.tool_calls:
+            if sorted(self.tool_calls) != list(range(len(self.tool_calls))):
+                raise ValueError("Missing tool call")
+            ordered_calls = [self.tool_calls[i] for i in range(len(self.tool_calls))]
+            for call in ordered_calls:
+                if not call["id"] or not _TOOL_NAME.fullmatch(call["function"]["name"]):
+                    raise ValueError("incomplete tool_call in chat stream")
+                tool_arguments(call["function"]["arguments"])
+            assistant_msg["tool_calls"] = ordered_calls
+        elif not assistant_msg["content"].strip():
+            raise ValueError("Empty chat response")
+        output = chat_to_responses([assistant_msg])
+        return {"response_id": self.response_id, "output": output, "usage": self.usage}
+
+
+def parse_chat_sse(stream: bytes) -> dict[str, Any]:
+    return _ChatStreamTerminal().parse(stream)
 
 
 class ChatToolsModel:
@@ -198,6 +160,7 @@ class ChatToolsModel:
 
     catalog_suffix = "/chat/completions"
     supports_request_policy = True
+    supports_controlled_handoff = True
     reasoning_efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
     def __init__(
@@ -324,10 +287,9 @@ class ChatToolsModel:
         except (ValueError, TypeError, RecursionError):
             raise ModelStepError("model_request_invalid", delivery="local") from None
 
-        if interrupted():
-            raise ModelStepError("model_interrupted", delivery="local")
+        _check_cancellation(interrupted)
 
-        guard = _payload_guard(
+        guard = _direct_guard(
             guard,
             model=model,
             endpoint=self.endpoint,
@@ -336,13 +298,6 @@ class ChatToolsModel:
             max_bytes=inference.request_limit(attempt), request_bytes=len(body),
             max_output_tokens=budget,
         )
-        try:
-            if guard("model_request", {"model": model}) is not True:
-                raise ModelStepError("model_permission_revoked", delivery="local")
-        except ModelStepError:
-            raise
-        except Exception:
-            raise ModelStepError("model_permission_revoked", delivery="local") from None
 
         secret = ""
         headers = {
@@ -354,26 +309,6 @@ class ChatToolsModel:
             lease = self.broker.acquire(self.credential_ref, "api_credentials")
             secret = lease.access_token
             headers["Authorization"] = "Bearer " + secret
-        response_info = {}
-        try:
-            status, data = self.transport(
-                urlsplit(self.endpoint),
-                body,
-                headers,
-                inference.settings(timeout_seconds, max_response_bytes, attempt),
-                guard,
-                {"model": model},
-                interrupted=interrupted,
-                read_error_body=authenticated,
-                response_info=response_info, stop_body=_ChatStreamTerminal(),
-            )
-            if interrupted():
-                raise ModelStepError("model_interrupted", uncertain=True, delivery="response_received")
-            return direct_result(parse_chat_sse, data, secret, status, response_info)
-        except (AuthRequired, ModelStepError):
-            raise
-        except _Denied:
-            raise ModelStepError("model_permission_revoked", delivery="local") from None
-        except Exception:
-            reason = "model_interrupted" if interrupted() else "model_stream_unconfirmed"
-            raise ModelStepError(reason, uncertain=True) from None
+        return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
+                              inference.settings(timeout_seconds, max_response_bytes, attempt),
+                              guard, model, interrupted, _ChatStreamTerminal(), secret)

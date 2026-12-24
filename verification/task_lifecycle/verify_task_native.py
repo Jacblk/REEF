@@ -16,8 +16,10 @@ if __package__ in (None, ""):
 
 try:
     from .source_layout import validate_source_layout
+    from . import retained
 except ImportError:
     from source_layout import validate_source_layout
+    import retained
 
 
 def require(value, message):
@@ -54,7 +56,7 @@ def _path(root, name):
 
 
 def _load(root, name):
-    return decoded(_path(root, name).read_bytes())
+    return decoded(retained.read(_path(root, name)))
 
 
 def _transports(rows, workers, receipts, manifest):
@@ -150,24 +152,18 @@ def audit(directory):
         require(type(members) is dict and 1 <= len(members) <= 2000, "Unbounded native evidence package")
         require({path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
                 == set(members) | {"manifest.json"}, "Unsealed or missing native evidence member")
-        require(sum(row["bytes"] for row in members.values()) <= 64 << 20, "Native proof exceeds budget")
-        for name, expected in members.items():
-            path = _path(root, name)
-            require(path.stat().st_size == expected["bytes"] and sha256(path.read_bytes()).hexdigest() == expected["sha256"],
-                    "Native proof member differs: " + name)
+        retained.seal(members, lambda name: _path(root, name))
         before, after = _load(root, "admission.json"), _load(root, "after.json")
         for key in ("enrolled_inventory", "entry_inventory", "source_files", "rule_ref"):
             require(before[key] == after[key], "Enrolled state, entry, rules, or frozen source changed")
         require(digest(before["source_files"]) == manifest["source_sha256"], "Source binding differs")
-        validate_source_layout(root, manifest, _load(root, "source-manifest.json"))
-        require(_load(root, "source-manifest.json") == before["source_files"], "Frozen source inventory differs")
-        for name, expected in before["source_files"].items():
-            raw = _path(root, "source/" + name).read_bytes()
-            require(len(raw) == expected["bytes"] and sha256(raw).hexdigest() == expected["sha256"], "Frozen source differs")
+        sources = _load(root, "source-manifest.json")
+        require(sources == before["source_files"], "Frozen source inventory differs")
+        validate_source_layout(root, manifest, sources, byte_limit=retained.LIMIT)
         identities = manifest["identities"]
         for role, source_role in (("A", "A"), ("B", "B"), ("Core", "core")):
             require(identities[role] == {**before["identities"][source_role], "groups": []}, "Native account binding differs")
-        workers = [decoded(line) for line in _path(root, "workers.jsonl").read_bytes().splitlines()]
+        workers = [decoded(line) for line in retained.read(_path(root, "workers.jsonl")).splitlines()]
         require(10 <= len(workers) <= 32, "Native worker controls missing or unbounded")
         by_purpose = {}
         for record in workers:
@@ -248,7 +244,7 @@ def audit(directory):
         for role, purpose, kind in (("A", "request", "request"), ("B", "result", "result"), ("A", "acknowledge", "acknowledgement")):
             require(by_purpose[(role, purpose)][0]["result"] == {"receipt": receipts[kind]}, "Actual worker message receipt differs")
         require(by_purpose[("B", "ack-read")][0]["result"] == {"items": [receipts["acknowledgement"]]}, "Recipient did not read the exact acknowledgement")
-        transports = [decoded(line) for line in _path(root, "message-transport.jsonl").read_bytes().splitlines()]
+        transports = [decoded(line) for line in retained.read(_path(root, "message-transport.jsonl")).splitlines()]
         _transports(transports, workers, receipts, manifest)
         require(_load(root, "cleanup.json") == {"temporary_root_absent": True, "run_id": manifest["run_id"]}, "Scoped native cleanup not observed")
         return {"verdict": "pass", "native_process_controls": True, "habitat": False, "provider": False}

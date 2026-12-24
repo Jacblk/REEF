@@ -40,7 +40,12 @@ def main():
     parser.add_argument("--list", action="store_true", help="Print matching UI sources for each command")
     args = parser.parse_args()
     local, standalone, service, requests = inventory()
+    copy = json.loads((ROOT / "desktop/electron/bridgePolicy.json").read_text(encoding="utf-8"))
+    expected = bridge.bridge_policy()
     gaps = {
+        "Bridge policy": {key for key in copy.keys() | expected.keys() if copy.get(key) != expected.get(key)},
+        "Unknown bridge actions": (bridge.CONTROL_ACTIONS | bridge.OBSERVATION_ACTIONS | bridge.SLOW_ACTIONS)
+                                  - bridge.ALLOWED_ACTIONS,
         "Linux forms": (local | standalone) - maintenance.COMMANDS.keys(),
         "Unknown forms": maintenance.COMMANDS.keys() - (local | standalone),
         "Bridge": service - bridge.CORE_ALLOWED_ACTIONS,

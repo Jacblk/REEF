@@ -239,6 +239,26 @@ class PortCapacityTests(HabitatFixture):
             preserved.rename(original)
         self.assertEqual(self.manager.port_capacity(self.context)["assigned_blocks"], 1)
 
+    def test_capacity_estimate_checks_the_leading_candidate_and_labels_unprobed_blocks(self):
+        from reef.habitats._impl import network
+
+        with patch.object(network, "block_bindable", side_effect=lambda first: first != 32640) as probe:
+            estimate = self.manager.capacity(self.context)["ports"]
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(estimate["availability_basis"], "table_estimate")
+            self.assertEqual(estimate["available_blocks"], 247)
+            self.assertEqual(estimate["verified_available_blocks"], 1)
+            self.assertEqual(estimate["next_block"], 32512)
+            self.assertGreater(estimate["observed_at_ns"], 0)
+            probe.reset_mock()
+            exact = self.manager.capacity(self.context, exhaustive=True)["ports"]
+            self.assertEqual(probe.call_count, 248)
+            self.assertEqual(exact["availability_basis"], "bind_probes")
+            self.assertEqual(exact["verified_available_blocks"], 247)
+            probe.reset_mock()
+            self.assertEqual(self.allocate()["result"]["habitat"]["host_port_start"], 32512)
+            self.assertGreaterEqual(probe.call_count, 2)
+
     def test_busy_pre_listen_block_is_skipped_and_rechecked_on_start(self):
         from reef.habitats._impl import network
 

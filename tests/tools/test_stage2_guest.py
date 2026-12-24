@@ -59,3 +59,44 @@ class GuestCandidateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage2_guest.build(self.base, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_selection_checks_the_installed_host_and_each_stopped_copy_separately(self):
+        revision = "a" * 40
+        host = self.root / "installed"
+        shutil.copytree(stage2_guest.SOURCE, host, ignore=shutil.ignore_patterns("__pycache__"))
+        (host / "_build.py").write_text(f'COMMIT = "{revision}"\nMODIFIED = False\n')
+        candidate = stage2_guest.build(self.base, self.output)
+        disk = self.root / "copy.raw"
+        shutil.copyfile(self.output, disk)
+        self.enterContext(patch.object(stage2_guest, "identity", return_value={"commit": revision, "modified": False}))
+
+        def check(kind="saved", **overrides):
+            return stage2_guest.qualify(self.base, self.output, host, disk, **{
+                "kind": kind, "revision": revision, "candidate_sha256": candidate["image_sha256"],
+                "selected_sha256": candidate["image_sha256"], **overrides})
+
+        for kind in ("template", "saved", "existing"):
+            result = check(kind)
+            self.assertEqual(result["selection"], kind)
+            self.assertEqual(result["base_sha256"], self.original)
+            self.assertEqual(result["selected"]["files"], candidate["files"])
+        for change in ({"revision": "b" * 40}, {"candidate_sha256": "f" * 64}, {"selected_sha256": "c" * 64}):
+            with self.assertRaises(ValueError):
+                check(**change)
+        stamp = host / "_build.py"
+        original = stamp.read_bytes()
+        stamp.write_bytes(original + b"extra()\n")
+        with self.assertRaises(ValueError):
+            check()
+        stamp.write_bytes(original)
+        with self.assertRaises(ValueError):
+            stage2_guest.qualify(self.base, self.output, host, self.output, kind="existing", revision=revision,
+                                 candidate_sha256=candidate["image_sha256"], selected_sha256=candidate["image_sha256"])
+        module = host / "capabilities/_impl/session.py"
+        module.write_text("mismatched installed source")
+        with self.assertRaises(ValueError):
+            check()
+        shutil.copyfile(stage2_guest.SOURCE / "capabilities/_impl/session.py", module)
+        shutil.copyfile(self.base, disk)
+        with self.assertRaises(ValueError):
+            check("existing", selected_sha256=self.original)

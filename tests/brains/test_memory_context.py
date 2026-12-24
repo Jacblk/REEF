@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from reef.brains import BackendCall, BrainConnection, ModelStepError, ReefAgentBackend
 from reef.capabilities import Context, Session
+from reef.capabilities.contracts import CommandSpec, Field, Outcome
 from tests.brains.test_harness import CounterAdapter, choose, final
 
 
@@ -303,6 +304,86 @@ class MemoryContextTests(unittest.TestCase):
                              for item in model.requests[-1]["input_items"]))
         self.assertEqual(backend.inspect(self.call)["calls"][0]["observation_dependencies"], ["record:observation@1"])
 
+    def test_unavailable_observation_removes_only_its_own_pair_when_lineage_is_current(self):
+        class ScopedMemory(MemoryContext):
+            def dependencies(self, call, session, binding, arguments, outcome):
+                if arguments["amount"] == 7:
+                    raise ValueError("Cannot classify this observation")
+                return []
+
+        class Independent(CounterAdapter):
+            commands = {"read": CommandSpec("Read one value", {"amount": Field(int)})}
+
+            def execute(self, action, arguments, operation_id):
+                return Outcome("known", {"answer": "hidden-content" if arguments["amount"] == 7 else "safe-content"})
+
+        for order in (("hidden", "safe"), ("safe", "hidden")):
+            with self.subTest(order=order):
+                self.call = replace(self.call, operation_id=uuid4().hex, original_operation_id=uuid4().hex)
+                self.session = Session(self.member_context, [Independent(self.member_context)], authorize=lambda *a: True)
+
+                def both(request):
+                    return {"output": [choose("counter.read", {"amount": 7 if name == "hidden" else 2},
+                                               name)(request)["output"][0] for name in order]}
+
+                model = GuardedModel(both, final("Only safe content."))
+                backend = self.backend(model, memory_context=ScopedMemory())
+                self.assertEqual(self.submit(backend).state, "completed")
+                items = model.requests[-1]["input_items"]
+                self.assertEqual([(part["type"], part["call_id"]) for part in items if "call_id" in part],
+                                 [("function_call", "safe"), ("function_call_output", "safe")])
+                self.assertIn("safe-content", json.dumps(items))
+                self.assertNotIn("hidden", json.dumps(items))
+
+    def test_bad_arguments_do_not_suppress_a_valid_sibling_or_an_original_unknown(self):
+        for order in ("bad-first", "bad-last"):
+            for state in ("known", "unknown", "pending"):
+                with self.subTest(order=order, state=state):
+                    self.check_independent_results(order, state)
+
+    def check_independent_results(self, order, state):
+        dispatched = []
+
+        class Guest(CounterAdapter):
+            name = "workspace"
+            commands = {"run": CommandSpec("Run", {"command": Field(list)}, mutating=True,
+                                            effects=("member_guest_process_execution",))}
+
+            def execute(self, action, arguments, operation_id):
+                dispatched.append(operation_id)
+                if state == "known":
+                    self.operations[operation_id] = {"exit_code": 0}
+                    return Outcome("known", self.operations[operation_id])
+                return Outcome("unknown", reason="guest_command_pending" if state == "pending" else "ack_lost")
+
+        self.call = replace(self.call, operation_id=uuid4().hex, original_operation_id=uuid4().hex)
+        self.session = Session(self.member_context, [Guest(self.member_context)], authorize=lambda *args: True)
+
+        def two_tools(request):
+            valid = choose("workspace.run", {"command": ["echo"]}, "valid")(request)
+            invalid = choose("workspace.run", {"command": ["字" * 5350]}, "invalid")(request)
+            valid["output"].extend(invalid["output"])
+            if order == "bad-first":
+                valid["output"].reverse()
+            return valid
+
+        model = GuardedModel(two_tools, final("Report both observations."))
+        backend = self.backend(model, memory_context=self.memory, guest_workspace=True)
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(len(dispatched), 1)
+        sent = model.requests[-1]["input_items"]
+        pairs = {part["call_id"]: json.loads(part["output"]) for part in sent
+                 if part.get("type") == "function_call_output"}
+        self.assertEqual(set(pairs), {"valid", "invalid"})
+        self.assertEqual(pairs["invalid"]["reason"], "tool_arguments_too_large")
+        self.assertNotIn("字" * 100, json.dumps(sent, ensure_ascii=False))
+        self.assertEqual(pairs["valid"]["operation"]["operation_id"], dispatched[0])
+        if state == "pending":
+            self.assertEqual(pairs["valid"]["reason"], "guest_command_pending")
+            self.assertEqual(pairs["valid"]["result"]["stdout_path"], f".reef-run-{dispatched[0]}/stdout")
+        elif state == "unknown":
+            self.assertEqual(pairs["valid"]["reason"], "guest_operation_unconfirmed_do_not_retry")
+
     def test_multiple_tool_results_do_not_rewrite_model_output_or_archived_context(self):
         adapter = CounterAdapter(self.member_context)
         self.session = Session(self.member_context, [adapter], authorize=lambda *args: True)
@@ -324,6 +405,32 @@ class MemoryContextTests(unittest.TestCase):
         archived = [item for segment in first_snapshot["segments"] for item in segment["items"]
                     if item.get("type") == "function_call_output"]
         self.assertEqual([item["call_id"] for item in archived], ["first"])
+
+    def test_memory_snapshots_reference_receipts_and_restore_original_input_after_restart(self):
+        class Large(CounterAdapter):
+            def execute(self, action, arguments, operation_id):
+                self.dispatches.append(operation_id)
+                self.operations[operation_id] = {"value": "private-" * 1000 + str(arguments["amount"])}
+                return Outcome("known", self.operations[operation_id])
+
+        adapter = Large(self.member_context)
+        self.session = Session(self.member_context, [adapter], authorize=lambda *_: True)
+        model = GuardedModel(choose("counter.add", {"amount": 1}, "first"),
+                             choose("counter.add", {"amount": 2}, "second"), final("Done"))
+        backend = self.backend(model, memory_context=self.memory)
+        self.assertEqual(self.submit(backend).state, "completed")
+        reopened = self.backend(model, memory_context=self.memory)
+        journal = reopened.inspect(self.call)
+        self.assertEqual(len(adapter.dispatches), 2)
+        for step, request in zip(journal["steps"], model.requests, strict=True):
+            self.assertEqual(step["input_items"], request["input_items"])
+        self.assertNotIn("receipt_hash", json.dumps(journal))
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db:
+            live = db.execute("SELECT document FROM turns").fetchone()[0]
+            records = db.execute("SELECT section,payload FROM turn_audit").fetchall()
+        self.assertNotIn("private-" * 100, live)
+        self.assertEqual([section for section, raw in records if "private-" * 100 in raw],
+                         ["receipts", "receipts"])
 
     def test_final_transport_guard_rechecks_disclosure_after_durable_intent(self):
         model = GuardedModel(final("Unexpected disclosure"))

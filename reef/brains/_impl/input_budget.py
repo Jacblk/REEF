@@ -17,13 +17,13 @@ def measure(items, tools, policy, *, request_bytes=None):
     server-added instructions. Final admission also observes serialized HTTP
     bytes; provider normalization can change tools and transport overhead.
     """
-    size = envelope_bytes(items, tools)
+    size = content_size = envelope_bytes(items, tools)
     if request_bytes is not None:
         if type(request_bytes) is not int or request_bytes < 0:
             raise ValueError("Invalid serialized request size")
         size = request_bytes
     return {"request_bytes": size,
-            "input_tokens": envelope_bytes(items, tools) + 8 * len(items) + policy.protocol_overhead_tokens,
+            "input_tokens": content_size + 8 * len(items) + policy.protocol_overhead_tokens,
             "usable_tokens": policy.usable_tokens,
             "response_allowance_tokens": policy.response_allowance_tokens,
             "protocol_overhead_tokens": policy.protocol_overhead_tokens}

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 from pathlib import Path
 import select
@@ -39,17 +40,22 @@ MAX_INPUT_LINE_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling for multipart chat paylo
 DEFAULT_TIMEOUT_SECONDS = 8.0
 SLOW_TIMEOUT_SECONDS = 28.0
 
-PRIORITY_ACTIONS = frozenset({
-    "bridge_ping",
-    "lifecycle_control",
-    "activity_stop",
-    "interrupt",
-    "lookup",
-    "conversation_lookup",
-    "login_cancel",
+CONTROL_ACTIONS = frozenset({"lifecycle_control", "activity_stop", "interrupt", "stop", "login_cancel"})
+OBSERVATION_ACTIONS = frozenset({
+    "bridge_ping", "lookup", "conversation_lookup", "collaboration_lookup", "login_status", "recovery_lookup",
 })
+# Counts and wire bytes include running frames. An overloaded collection of
+# lookups or ordinary requests cannot consume the workers for containment.
+LANE_LIMITS = {
+    "control": {"count": 16, "bytes": 4 * 1024**2},
+    "observation": {"count": 12, "bytes": 4 * 1024**2},
+    "normal": {"count": 24, "bytes": 8 * 1024**2},
+}
+QUEUE_SECONDS = 2.0
+SESSION_SECONDS = 1.5
 
 SLOW_ACTIONS = frozenset({
+    "birth_submit", "birth_reorder", "birth_precheck", "birth_approve",
     "termination_stage_b",
     "recovery_export_metadata",
     "migrate_deployment",
@@ -232,6 +238,20 @@ def _make_client(core_root: Path | None, timeout_seconds: float, *, socket_path:
     return CoreServiceClient(core_root, socket_path=socket_path, timeout_seconds=clamped)
 
 
+class _SnapshotReader:
+    """Spend one host wait on the initial snapshot and every follow-up read."""
+
+    def __init__(self, create_client, timeout):
+        self.create_client = create_client
+        self.deadline = time.monotonic() + timeout
+
+    def request(self, action, /, **arguments):
+        remaining = self.deadline - time.monotonic()
+        if remaining < .1:  # Smallest supported CoreServiceClient wait.
+            raise TimeoutError("Snapshot wait ended")
+        return self.create_client(remaining).request(action, **arguments)
+
+
 def _collect_pages(client, section: str, version: str | None) -> list:
     items: list = []
     cursor = ""
@@ -402,8 +422,68 @@ def redact_arguments(arguments: dict) -> dict:
     return {k: v for k, v in arguments.items() if k not in SENSITIVE_ARG_KEYS}
 
 
+def bridge_policy():
+    """The packaged Electron client uses a checked copy of this standalone host policy."""
+    return {"controls": sorted(CONTROL_ACTIONS), "observations": sorted(OBSERVATION_ACTIONS),
+            "slow": sorted(SLOW_ACTIONS), "limits": LANE_LIMITS, "maxFrame": MAX_INPUT_LINE_BYTES,
+            "defaultSeconds": DEFAULT_TIMEOUT_SECONDS, "slowSeconds": SLOW_TIMEOUT_SECONDS}
+
+
+def _lane(action):
+    if action in CONTROL_ACTIONS:
+        return "control"
+    return "observation" if action in OBSERVATION_ACTIONS else "normal"
+
+
+class _Lane:
+    def __init__(self, name, workers):
+        self.limits = LANE_LIMITS[name]
+        self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="reef-bridge-" + name)
+        self.checks = threading.BoundedSemaphore(workers)
+        self.lock = threading.Lock()
+        self.count = self.size = 0
+
+    def submit(self, size, function, *args):
+        with self.lock:
+            if self.count >= self.limits["count"] or self.size + size > self.limits["bytes"]:
+                return False
+            self.count += 1
+            self.size += size
+        try:
+            self.pool.submit(self._run, size, function, args)
+        except RuntimeError:
+            self._release(size)
+            return False
+        return True
+
+    def _run(self, size, function, args):
+        try:
+            function(*args)
+        finally:
+            self._release(size)
+
+    def _release(self, size):
+        with self.lock:
+            self.count -= 1
+            self.size -= size
+
+
+def _frame_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate bridge field")
+    return value
+
+
+def _finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Invalid bridge number")
+    return value
+
+
 class DesktopBridge:
-    """Concurrent NDJSON dispatcher with an isolated priority lane for safety controls."""
+    """Isolate controls and observations from ordinary NDJSON requests."""
 
     def __init__(
         self,
@@ -424,20 +504,24 @@ class DesktopBridge:
         self.client_factory = client_factory
         self._account = account_client
         self._session_lock = threading.Lock()
+        self._changing = False
         self._epoch = None
         self.session_poll = 3.0
+        self.session_timeout = SESSION_SECONDS
+        # The managed broker accepts eight concurrent connections per UID.
+        # Leave room for two independent controls and one idle session check.
+        managed = account_client is not None
+        self._lanes = {"normal": _Lane("normal", min(4, normal_workers) if managed else normal_workers),
+                       "control": _Lane("control", min(2, priority_workers) if managed else priority_workers),
+                       "observation": _Lane("observation", 1 if managed else 2)}
+        self._monitor_check = threading.BoundedSemaphore(1)
         if account_client is not None:
-            session = account_client("session")
-            self._epoch = (session.get("result") or {}).get("epoch")
+            session = self._observe_session(self._monitor_check)
+            if session.get("status") == "known":
+                self._epoch = (session.get("result") or {}).get("epoch")
         self.input_stream = input_stream if input_stream is not None else sys.stdin.buffer
         self.output_stream = output_stream if output_stream is not None else sys.stdout.buffer
         self._write_lock = threading.Lock()
-        self._priority_pool = ThreadPoolExecutor(
-            max_workers=priority_workers, thread_name_prefix="reef-bridge-priority"
-        )
-        self._normal_pool = ThreadPoolExecutor(
-            max_workers=normal_workers, thread_name_prefix="reef-bridge-normal"
-        )
         self._stopping = threading.Event()
         self._output_closed = threading.Event()
 
@@ -453,31 +537,78 @@ class DesktopBridge:
                 self._output_closed.set()
                 self._stopping.set()
 
-    def _session(self, action, arguments):
+    def _observe_session(self, slots):
+        # A late broker read owns only its read slot. It has no arguments,
+        # authorization callback, or ability to dispatch the original action.
+        denied = {"status": "rejected", "result": None, "reason": "session_check_unavailable"}
+        if not slots.acquire(blocking=False):
+            return {**denied, "reason": "session_check_busy"}
+        ready, reply = threading.Event(), []
+        account = self._account
+
+        def read():
+            try:
+                value = account("session")
+                if type(value) is dict and type(value.get("result") or {}) is dict:
+                    reply.append(value)
+            except Exception:
+                pass
+            finally:
+                slots.release()
+                ready.set()
+
+        try:
+            threading.Thread(target=read, name="reef-session-read", daemon=True).start()
+        except RuntimeError:
+            slots.release()
+            return denied
+        if not ready.wait(self.session_timeout):
+            return {**denied, "reason": "session_check_timeout"}
+        return reply[0] if reply else denied
+
+    def _session(self, action, arguments, *, monitor=False):
         denied = {"status": "rejected", "reason": "session_revoked", "result": None}
         if self._account is None:
             if action == "password_change":
                 return {**denied, "reason": "managed_account_required"}
             return None
         with self._session_lock:
-            session = self._account("session")
-            data = session.get("result") or {}
-            if not self._epoch or self._epoch != data.get("epoch") or session["status"] != "known":
+            if self._changing:
+                return {**denied, "reason": "session_check_busy"}
+            epoch = self._epoch
+        slots = self._monitor_check if monitor else self._lanes[_lane(action)].checks
+        session = self._observe_session(slots)
+        if session.get("reason") in {"session_check_busy", "session_check_timeout", "session_check_unavailable"}:
+            return {**denied, "reason": session["reason"]}
+        data = session.get("result") or {}
+        with self._session_lock:
+            if self._changing or self._epoch != epoch:
+                return {**denied, "reason": "session_check_busy"}
+            if not epoch or epoch != data.get("epoch") or session.get("status") != "known":
+                self._epoch = None
                 return denied
-            if action == "password_change":
-                if set(arguments) != {"password"}:
-                    return {**denied, "reason": "invalid_new_password"}
-                changed = self._account("change_password", epoch=self._epoch, password=arguments["password"])
-                if changed["status"] != "known":
-                    return changed
-                self._epoch = changed["result"]["epoch"]
-                return {"status": "known", "reason": None, "result": {"password_change_required": False}}
-            if data.get("password_change_required"):
+            if action != "password_change":
+                if not data.get("password_change_required"):
+                    return None
                 if action == "bridge_ping":
                     return {"status": "known", "reason": None,
                             "result": {"bridge_version": BRIDGE_VERSION, "password_change_required": True}}
                 return {**denied, "reason": "password_change_required"}
-        return None
+            if set(arguments) != {"password"}:
+                return {**denied, "reason": "invalid_new_password"}
+            self._changing = True
+        try:
+            changed = self._account("change_password", epoch=epoch, password=arguments["password"])
+            if changed["status"] != "known":
+                return changed
+            with self._session_lock:
+                self._epoch = changed["result"]["epoch"]
+            return {"status": "known", "reason": None, "result": {"password_change_required": False}}
+        except Exception:
+            return {"status": "unknown", "reason": "account_operation_pending", "result": None}
+        finally:
+            with self._session_lock:
+                self._changing = False
 
     def dispatch_one(self, action: str, arguments: dict) -> dict:
         if action not in ALLOWED_ACTIONS:
@@ -500,24 +631,33 @@ class DesktopBridge:
                 "reason": None,
             }
         timeout = SLOW_TIMEOUT_SECONDS if action in SLOW_ACTIONS else DEFAULT_TIMEOUT_SECONDS
-        try:
+        handed_off = False
+        def create_client(seconds):
             if self.socket_path is not None:
-                client = self.client_factory(self.core_root, timeout, socket_path=self.socket_path)
-            else:
-                client = self.client_factory(self.core_root, timeout)
+                return self.client_factory(self.core_root, seconds, socket_path=self.socket_path)
+            return self.client_factory(self.core_root, seconds)
+
+        try:
             if action == "snapshot_bundle":
-                return fetch_snapshot_bundle(client, arguments)
+                return fetch_snapshot_bundle(_SnapshotReader(create_client, timeout), arguments)
+            client = create_client(timeout)
+            handed_off = True
             return client.request(action, **arguments)
         except PermissionError:
             return {"status": "rejected", "result": None, "reason": "service_permission_denied"}
-        except OSError:
-            return {"status": "rejected", "result": None, "reason": "service_unavailable"}
-        except Exception:
-            # Never leak private paths, note text, or raw tracebacks into UI replies.
-            return {"status": "unknown", "result": None, "reason": "service_reply_unknown"}
+        except Exception as error:
+            if not handed_off and isinstance(error, OSError):
+                return {"status": "rejected", "result": None, "reason": "service_unavailable"}
+            # No private text or diagnostics. Preserve the original ID after a lost reply.
+            op = arguments.get("operation_id")
+            return {"status": "unknown", "result": {"operation_id": op} if type(op) is str else None,
+                    "reason": "service_reply_unknown"}
 
-    def _handle_frame(self, request_id: str, action: str, arguments: dict) -> None:
-        reply = self.dispatch_one(action, arguments)
+    def _handle_frame(self, request_id, action, arguments, start_by):
+        if time.monotonic() > start_by:
+            reply = {"status": "rejected", "reason": "bridge_queue_expired", "result": None}
+        else:
+            reply = self.dispatch_one(action, arguments)
         self._emit({"id": request_id, "reply": reply})
 
     def process_line(self, raw_line: bytes) -> None:
@@ -530,8 +670,13 @@ class DesktopBridge:
             })
             return
         try:
-            frame = json.loads(raw_line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
+            frame = json.loads(raw_line.decode("utf-8"), object_pairs_hook=_frame_object,
+                               parse_float=_finite_number, parse_constant=_finite_number)
+            # An escaped unpaired surrogate decodes successfully but cannot
+            # be carried by the UTF-8 service or acknowledged by this bridge.
+            if b"\\u" in raw_line:
+                json.dumps(frame, ensure_ascii=False).encode("utf-8")
+        except (ValueError, RecursionError):
             self._emit({
                 "id": None,
                 "reply": {"status": "rejected", "result": None, "reason": "invalid_bridge_json"},
@@ -560,23 +705,27 @@ class DesktopBridge:
             })
             return
 
-        pool = self._priority_pool if (action in PRIORITY_ACTIONS or lane == "priority") else self._normal_pool
-        pool.submit(self._handle_frame, request_id, action, arguments)
+        # The protocol-v1 lane field is only a hint. The host owns classification.
+        if not self._lanes[_lane(action)].submit(len(raw_line), self._handle_frame, request_id, action,
+                                                arguments, time.monotonic() + QUEUE_SECONDS):
+            self._emit({"id": request_id, "reply": {
+                "status": "rejected", "reason": "bridge_overloaded", "result": None}})
 
     def _serve_managed(self):
         """Close revoked SSH sessions even while a client is idle or mid-frame."""
         live = self.input_stream.fileno()
         buffered = bytearray()
-        check_at = time.monotonic() + self.session_poll
+
+        def observe():
+            while not self._stopping.wait(self.session_poll):
+                guard = self._session("bridge_ping", {}, monitor=True)
+                if guard and guard["status"] != "known" and guard.get("reason") != "session_check_busy":
+                    self._stopping.set()
+                    return
+
+        threading.Thread(target=observe, name="reef-session-monitor", daemon=True).start()
         while not self._stopping.is_set():
-            wait = check_at - time.monotonic()
-            if wait <= 0:
-                guard = self._session("bridge_ping", {})
-                if guard and guard["status"] != "known":
-                    break
-                check_at = time.monotonic() + self.session_poll
-                continue
-            if not select.select([live], [], [], wait)[0]:
+            if not select.select([live], [], [], min(.25, self.session_poll))[0]:
                 continue
             chunk = os.read(live, 65536)
             if not chunk:
@@ -615,8 +764,8 @@ class DesktopBridge:
 
     def close(self) -> None:
         self._stopping.set()
-        self._priority_pool.shutdown(wait=True, cancel_futures=False)
-        self._normal_pool.shutdown(wait=True, cancel_futures=False)
+        for lane in self._lanes.values():
+            lane.pool.shutdown(wait=True, cancel_futures=False)
         self._output_closed.set()
 
 

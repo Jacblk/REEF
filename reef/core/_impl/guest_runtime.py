@@ -253,7 +253,7 @@ class GuestService:
         method = request.get("method")
         if method == "hello" and set(request) == {"request_id", "method"}:
             return {"request_id": request_id, "context": binding, "result": {
-                "protocol": "reef-guest-tools-v2", "member_commands": 1, "service_uid": os.getuid(),
+                "protocol": "reef-guest-tools-v2", "member_commands": 1, "directory_pages": 1, "service_uid": os.getuid(),
                 "member_uid": 0, "workspace": str(self.workspace)}}
         if request.get("context") != binding:
             result = response("rejected", "guest_binding_mismatch")

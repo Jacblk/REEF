@@ -14,6 +14,8 @@ class RequestClock:
         self.deadline = self._bound(timeout)
         self.interrupted = interrupted
         self.expired = self.cancelled = False
+        self.interruption_unavailable = False
+        self.phase = "dns"
         self._socket = None
         self._changed = threading.Condition()
         self._finished = threading.Event()
@@ -59,17 +61,27 @@ class RequestClock:
                     return
                 self._changed.wait(remaining)
 
+    def check_interruption(self):
+        if self.interrupted is None:
+            return
+        try:
+            if not self.interrupted():
+                return
+            unavailable = False
+        except Exception:
+            unavailable = True
+        with self._changed:
+            if not self._finished.is_set():
+                self.interruption_unavailable |= unavailable
+                self.cancelled = True
+                self._close()
+        raise InterruptedError()
+
     def _interrupt(self):
         while not self._finished.wait(.05):
             try:
-                if not self.interrupted():
-                    continue
-            except Exception:
-                pass  # Loss of the interruption check must stop dispatch.
-            with self._changed:
-                if not self._finished.is_set():
-                    self.cancelled = True
-                    self._close()
+                self.check_interruption()
+            except InterruptedError:
                 return
 
     def __enter__(self):

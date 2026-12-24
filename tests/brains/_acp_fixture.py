@@ -35,6 +35,8 @@ def main():
         if args.mode == "prompt-auth-env" and os.environ.get("REEF_FIXTURE_TOKEN") != "ready":
             send({"id": identifier, "error": {"code": -32000, "message": "private diagnostic"}})
             return
+        if args.mode == "slow-reply":
+            stop.wait(.35)
         if args.mode == "exit":
             os._exit(3)
         if args.mode == "oversized":

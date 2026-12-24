@@ -133,8 +133,9 @@ check again or to stop tracking.
 
 The operation file remains. The next launch loads it and, once the snapshot
 names the same person, resumes the query schedule. A submit that was still
-in flight is treated as unconfirmed and checked. Records older than 30 days
-are dropped. Core's receipt database is unchanged.
+in flight is treated as unconfirmed and checked. Only settled records age
+out after 30 days. Running, unconfirmed and decision-pending IDs remain
+until settlement or explicit removal. Core's receipt database is unchanged.
 
 A member activity can also appear in the snapshot through
 `active_operation_id`, `activity_state`, and `activity_recovery`. The

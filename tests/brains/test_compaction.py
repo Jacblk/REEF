@@ -104,6 +104,28 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(replay.state, "completed")
         self.assertEqual(len(model.requests), 3)
 
+    def test_failed_summary_write_keeps_usage_without_replacing_history_or_retrying(self):
+        model = ScriptedModel(with_usage(final("Prior " + "x" * 18000),
+                                  input_tokens=20, output_tokens=4500),
+                              final("Summary payload refused by storage"), final("Must not run"))
+        backend = self.backend(model)
+        self.assertEqual(self.submit(backend, self.call, "Prior.").state, "completed")
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db, db:
+            db.execute("""CREATE TRIGGER reject_summary BEFORE UPDATE ON turns
+                WHEN instr(NEW.document,'Summary payload refused by storage') > 0
+                BEGIN SELECT RAISE(ABORT,'fixture write failure'); END""")
+        following = self.next_call()
+        result = self.submit(backend, following, "Follow up.")
+        self.assertEqual((result.state, result.reason), ("failed", "model_result_storage_unavailable"))
+        self.assertEqual(result.usage, {"input_tokens": 4, "output_tokens": 2})
+        restarted = self.backend(model)
+        saved = restarted.inspect(following)
+        self.assertEqual(saved["compactions"][-1]["state"], "failed")
+        self.assertNotIn("Summary payload refused", repr(saved))
+        self.assertIn("x" * 18000, repr(saved["context"]))
+        self.assertEqual(self.submit(restarted, following, "Follow up.").state, "failed")
+        self.assertEqual(len(model.requests), 2)
+
     def test_saved_compaction_reconciles_notification_before_new_inference(self):
         pending, notifications = set(), []
         unavailable = [True]
@@ -169,7 +191,14 @@ class CompactionTests(unittest.TestCase):
         for index in range(4):
             self.assertEqual(sum(str(index) * 12000 in repr(material["historical_items"])
                                  for material in summary_requests), 1)
-        self.assertEqual(len(backend.inspect(call)["compactions"][0]["steps"]), len(summary_requests))
+        plan = self.backend(model).inspect(call)["compactions"][0]
+        self.assertEqual(len(plan["steps"]), len(summary_requests))
+        self.assertEqual(plan["chunks"], [step["input_items"] for step in plan["steps"]])
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db:
+            documents = [*db.execute("SELECT document FROM turns"),
+                         *db.execute("SELECT payload FROM turn_audit WHERE section='compactions'")]
+        for (raw,) in documents:
+            self.assertFalse('"chunks":' in raw, "The step already holds the accepted input batch")
 
     def test_single_oversize_exchange_fails_without_discarding_or_sending_it(self):
         call = replace(self.call, history=({"role": "user", "content": "Earlier task."},

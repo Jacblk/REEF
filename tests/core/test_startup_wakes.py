@@ -65,8 +65,11 @@ class StartupWakeTests(unittest.TestCase):
                            self.final("I choose to start my QEMU.")))
         with CoreService(self.core) as service:
             self.assertEqual(self.driver.launches, [])
-            wake = self.wait_for(lambda: self.read(member)["startup_wake"],
+            # Observe the service invitation without rebuilding an authorized
+            # workspace and connecting to the guest on every 10 ms poll.
+            wake = self.wait_for(lambda: self.core.startup_wake(member),
                                  lambda value: value["state"] == "completed")
+            self.assertEqual(self.read(member)["startup_wake"], wake)
             self.assertIn("one-time wake notice", str(self.model_requests[0]["input_items"]))
             self.assertEqual(self.read(member)["policy"], policy)
             service.poll_startup_wakes()

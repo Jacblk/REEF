@@ -279,7 +279,7 @@ export const AppProvider: React.FC<{
       timer = setTimeout(() => void run(), delay);
     };
     const run = async () => {
-      const due = dueOperations().slice(0, 3);
+      const due = dueOperations();
       if (!due.length) {
         if (!cancelled) arm(1500);
         return;

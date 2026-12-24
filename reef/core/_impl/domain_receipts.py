@@ -14,7 +14,7 @@ import sqlite3
 import time
 from typing import NamedTuple
 
-from reef._foundation import StatusReadDeadline, digest
+from reef._foundation import StatusReadDeadline, control_waits, digest
 from reef._state_storage import failure_state
 
 
@@ -27,22 +27,56 @@ class _Origin(NamedTuple):
 
 
 _origin = ContextVar("lifecycle_origin", default=None)
+_admission = ContextVar("lifecycle_admission", default=None)
 _RESOURCE_ACTIONS = {"configure_retained": "retained_storage_configure",
                      "observe_retained_release": "retained_storage_release",
                      "restore_admissions": "resource_admissions_restore"}
 _HOST_CHANGES = {"human_provision", "human_suspend", "human_resume", "human_reset_password"}
 
 
+class _Admission:
+    def __init__(self, waits, authorize):
+        self.waits = waits
+        self.authorize = authorize
+        self.accepted = False
+
+
 @contextmanager
-def request(actor, action, arguments):
-    # Primary writes run synchronously in the authenticated request context.
-    # Nested operations (including birth admission) have their own IDs.
-    token = _origin.set(_Origin(arguments.get("operation_id", ""), actor, action,
-                                arguments.get("member_id", ""), time.time_ns()))
-    try:
-        yield
-    finally:
-        _origin.reset(token)
+def request(actor, action, arguments, *, deadline, authorize):
+    # The caller's admission wait covers authorization and the first durable
+    # reservation. After that commit, use the owning store's bounded busy wait.
+    with ExitStack() as waits:
+        waits.enter_context(control_waits(deadline))
+        state = _admission.set(_Admission(waits, authorize))
+        token = _origin.set(_Origin(arguments.get("operation_id", ""), actor, action,
+                                    arguments.get("member_id", ""), time.time_ns()))
+        try:
+            yield
+        finally:
+            _origin.reset(token)
+            _admission.reset(state)
+
+
+def admitted(operation):
+    """A committed reservation ends admission, including retry of the entire request."""
+    origin = _origin.get()
+    if origin is None or (operation != origin.operation and not (
+            operation is None and origin.action == "birth_submit" and not origin.operation)):
+        return
+    admission = _admission.get()
+    if not admission.accepted:
+        admission.accepted = True
+        admission.waits.close()
+
+
+def settling():
+    admission = _admission.get()
+    return admission is not None and admission.accepted
+
+
+def authorized():
+    admission = _admission.get()
+    return admission is None or admission.authorize() is True
 
 
 def bind_decision(db, operation, fingerprint):
@@ -158,14 +192,16 @@ def _decision(store, operation, deadline):
         if not origin:
             return
         if origin["action"].startswith("birth_"):
-            row = db.execute("SELECT response FROM birth_operations WHERE operation_id=? "
-                             "AND fingerprint=? AND settled=1", (operation, origin["fingerprint"])).fetchone()
+            row = db.execute("SELECT response,settled FROM birth_operations WHERE operation_id=? "
+                             "AND fingerprint=?", (operation, origin["fingerprint"])).fetchone()
         else:
             row = db.execute("SELECT response FROM operations WHERE operation_id=? AND fingerprint=?",
                              (operation, origin["fingerprint"])).fetchone()
         if not row:
             raise ValueError("Unconfirmed original decision")
         saved = json.loads(row["response"])
+        if "settled" in row.keys() and not row["settled"]:
+            saved = {"status": "unknown"}
         yield _Origin(operation, origin["actor"], origin["action"], origin["member_id"], origin["at_ns"]), (
             saved["receipt"] if "state_loss_count" in saved else saved)
 
@@ -232,6 +268,13 @@ def _confirmed(core, actor, operation, actions, indexed, deadline):
                 # failed. Its one-time result exists only on the live reply.
                 if indexed and origin.action in _HOST_CHANGES:
                     confirmed = indexed
+                elif not indexed and reply.get("status") == "unknown":
+                    # Reservation is positive evidence of admission only. Never
+                    # expose a prepared decision, private request or host data.
+                    confirmed = {"operation_id": operation, "actor_id": actor, "action": origin.action,
+                                 "member_id": origin.member, "state": "unknown",
+                                 "created_at_ns": origin.at_ns, "updated_at_ns": origin.at_ns,
+                                 "reason": "operation_pending"}
                 else:
                     return None
             if indexed and indexed["state"] != confirmed["state"]:

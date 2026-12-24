@@ -1,6 +1,6 @@
 """Storage budgets for member memory and isolated synthetic fixtures."""
 
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,17 @@ class SyntheticMemoryProfile:
                 raise ValueError("Invalid synthetic memory capacity")
 
 
+_SAVED_PROFILE = object()
+# A source-free "experience" with a single ASCII byte, a 32-character member
+# ID and its protected revision, collection and operation receipt.
+INITIAL_RECORD_BYTES = 1728
+WRITE_OVERHEAD_BYTES = 65536
+
+
+def physical_reserve(ceiling):
+    return min(65536, ceiling // 8)
+
+
 @dataclass(frozen=True)
 class OrdinaryMemoryProfile:
     """Finite member and pool custody for ordinary memory.
@@ -44,6 +55,7 @@ class OrdinaryMemoryProfile:
     max_bytes: int
     max_physical_bytes: int
     reserve_bytes: int
+    _stored: InitVar[object] = None
 
     @classmethod
     def from_config(cls, value):
@@ -57,9 +69,9 @@ class OrdinaryMemoryProfile:
                 del fields[name]
         if set(fields) != {"max_member_bytes", "max_bytes", "max_physical_bytes", "reserve_bytes"}:
             raise ValueError("Unknown ordinary memory profile")
-        return cls(**fields)
+        return cls(**fields, _stored=_SAVED_PROFILE)
 
-    def __post_init__(self):
+    def __post_init__(self, _stored):
         for value, minimum, maximum in (
                 (self.max_member_bytes, 1024, 2 ** 63 - 1),
                 (self.max_bytes, 1024, 2 ** 63 - 1),
@@ -69,3 +81,14 @@ class OrdinaryMemoryProfile:
                 raise ValueError("Invalid ordinary memory capacity")
         if self.max_member_bytes > self.max_bytes:
             raise ValueError("Member capacity exceeds the memory pool")
+        if _stored is not _SAVED_PROFILE:
+            self.validate_initial()
+
+    def validate_initial(self):
+        """Existing profiles remain readable. A new grant must fund a first record."""
+        if (self.max_member_bytes - min(16384, self.max_member_bytes // 8) < INITIAL_RECORD_BYTES
+                or self.max_bytes - min(65536, self.max_bytes // 8) < INITIAL_RECORD_BYTES):
+            raise ValueError("memory_capacity_exhausted")
+        if self.max_physical_bytes - physical_reserve(self.max_physical_bytes) < (
+                WRITE_OVERHEAD_BYTES + 4 * INITIAL_RECORD_BYTES):
+            raise ValueError("memory_physical_capacity_exhausted")

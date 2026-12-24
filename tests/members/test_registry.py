@@ -145,6 +145,22 @@ class MemberRegistryTests(unittest.TestCase):
         self.assertEqual(reply["reason"], "retention_expired")
         self.assertEqual(expired.lookup(created["operation"])["result"]["member"]["identity_state"], "registered")
 
+    def test_activity_eligibility_requires_a_live_scoped_read_and_unexpired_identity(self):
+        member = self.create()["result"]["member"]
+        target, deadline = member["member_id"], member["retention_until_ns"]
+        registry = MemberRegistry(self.root, authorize=self.authorize, clock=lambda: deadline - 1)
+        self.assertTrue(registry.activity_eligible(self.context, target))
+        self.assertFalse(registry.activity_eligible(self.context, target, clock=lambda: deadline))
+        stranger = Context("other", self.context.scope, str(uuid4()))
+        self.assertFalse(registry.activity_eligible(stranger, target))
+        self.assertFalse(registry.activity_eligible(self.context, uuid4().hex))
+        self.allowed = False
+        self.assertFalse(registry.activity_eligible(self.context, target))
+        with patch.object(registry, "authorize", side_effect=OSError("Store offline")) as check:
+            with self.assertRaises(OSError):
+                registry.activity_eligible(self.context, target)
+            check.assert_called_once_with(self.context, "members", "read", {"member_id": target}, None)
+
     def test_legacy_managed_registration_can_resume_and_activate_after_a_year(self):
         root = self.root.parent / "old-profile"
         MemberRegistry.provision(root, max_retention_seconds=2678400)
@@ -164,6 +180,7 @@ class MemberRegistryTests(unittest.TestCase):
         original = standalone.lookup(context, self.operation).result["member"]
         self.assertEqual(original["identity_state"], "preparing")
         managed = MemberRegistry(root, authorize=self.authorize, legacy_managed=True)
+        self.assertFalse(managed.activity_eligible(context, original["member_id"]))
         self.assertTrue(managed.inspect_admission(context).result["admissible"])
         del arguments["retention_seconds"]
         created = managed.execute(context, "create", arguments, self.operation)
@@ -178,6 +195,9 @@ class MemberRegistryTests(unittest.TestCase):
             time.sleep(.02)
             result = managed.lookup(context, operation)
         self.assertEqual(result.result["operation_state"], "completed")
+        with patch.object(managed.runtime, "observe", side_effect=AssertionError("Unexpected runtime read")):
+            self.assertTrue(managed.activity_eligible(context, member["member_id"]))
+        self.assertFalse(standalone.activity_eligible(context, member["member_id"]))
         with managed.recovery_snapshot(context) as backup:
             self.assertEqual(backup["members"][0]["definition"]["retention_until_ns"], original["retention_until_ns"])
 

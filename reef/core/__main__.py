@@ -68,7 +68,7 @@ def run(options):
             raise ValueError("Either --root or --socket is required for service commands")
         arguments = {name: getattr(options, name) for name in (
             "section", "item_id", "destination", "memory_mb", "vcpus", "disk_mb", "append_disk_mb",
-            "nested_virtualization", "force", "expected_first", "target_first",
+            "nested_virtualization", "force", "expected_first", "target_first", "exhaustive",
             "target_version", "verified_runtime",
             "member_id", "human_id", "linux_uid", "login_name", "operation_id", "target_operation_id", "confirmation", "objective", "account_id", "alias", "expected_version",
             "conversation_id", "before", "limit", "mentions", "title", "invitation_id", "decision", "membership_id",
@@ -130,7 +130,8 @@ def run(options):
             elif inline is not None:
                 arguments[field] = json.loads(inline)
         socket_path = getattr(options, "socket", None)
-        if options.command in {"habitat_suggest", "human_remove", "human_leave_confirm", "human_provision",
+        if options.command in {"habitat_suggest", "birth_submit", "birth_precheck", "birth_reorder",
+                               "birth_approve", "termination_stage_b", "human_remove", "human_leave_confirm", "human_provision",
                                "human_reset_password", "human_resume", "human_suspend", "connection_models"}:
             return CoreServiceClient(options.root, socket_path=socket_path, timeout_seconds=30).request(
                 options.command, **arguments)
@@ -229,13 +230,17 @@ def run(options):
     if options.action == "migrate-connections":
         return {"status": "known", "result": core.migrate_connections()}
     if options.action == "request-status":
-        return {"status": "known", "result": core.request_policy(options.connection)}
+        policy = core.effective_policy(options.connection)
+        return {"status": "known", "result": policy["request"], "policy": policy}
     if options.action == "configure-request":
         fields = ("first_response_seconds", "idle_seconds", "total_seconds", "max_request_bytes",
-                  "max_response_bytes", "max_retries", "backoff_seconds")
+                  "max_response_bytes", "max_event_bytes", "max_result_bytes", "max_retries", "backoff_seconds")
         changes = {name: getattr(options, name) for name in fields if getattr(options, name) is not None}
         if options.no_total_timeout:
             changes["total_seconds"] = None
+        for name in ("max_event_bytes", "max_result_bytes"):
+            if getattr(options, "clear_" + name):
+                changes[name] = None
         return {"status": "known", "result": core.configure_request(options.connection, **changes)}
     if options.action == "compaction-status":
         return {"status": "known", "result": core.compaction_status()}
@@ -407,7 +412,7 @@ def run(options):
     if options.action == "resume-allocation":
         return core.resume_allocation(options.member, options.operation_id)
     if options.action == "habitat-capacity":
-        return {"status": "known", "result": core.habitat_capacity(options.member)}
+        return {"status": "known", "result": core.habitat_capacity(options.member, exhaustive=options.exhaustive)}
     if options.action in _PORT_CHANGES:
         command = {"member_id": options.member, "expected_first": options.expected_first}
         if options.action == "migrate-ports":

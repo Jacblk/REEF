@@ -52,6 +52,9 @@ export interface TrackedOperation {
   attempts: number;
   /** Consecutive busy reads in this process, separate from lost replies. */
   busyReads?: number;
+  /** Repeated, unchanged active observations use a slower polling cadence. */
+  activeReads?: number;
+  settledAt?: number;
   /** Null means do not query automatically. */
   nextCheckAt: number | null;
   recordedAt: number;
@@ -146,7 +149,8 @@ export function beginOperation(ledger: OperationLedger, scope: OperationScope, d
   const local = retained.filter(op => sameScope(op, scope));
   const vacancies = MAX_OPERATIONS - local.length;
   if (vacancies <= 0) {
-    const settled = local.filter(op => op.phase === "settled").sort((a, b) => a.recordedAt - b.recordedAt);
+    const settled = local.filter(op => op.phase === "settled").sort(
+      (a, b) => (a.settledAt ?? a.recordedAt) - (b.settledAt ?? b.recordedAt));
     if (settled.length <= -vacancies) return ledger;
     for (const old of settled.slice(0, 1 - vacancies)) retained.splice(retained.indexOf(old), 1);
   }
@@ -212,14 +216,16 @@ export function observeReply(ledger: OperationLedger, operationId: string, reply
       const outcome = row.outcome as Record<string, unknown> | undefined;
       const reason = reply.reason ?? (row.state === "refused" ? text(row.reason) : undefined) ??
         (outcome?.domain_state === "deferred" || outcome?.status === "rejected" ? text(outcome.reason) : null) ?? null;
-      return replace(ledger, { ...existing, phase: "settled", reason, nextCheckAt: null, receipt });
+      return replace(ledger, { ...existing, phase: "settled", reason, nextCheckAt: null, settledAt: now, receipt });
     }
     const state = existing.kind === "login" && (row.state === "waiting" || row.state === "starting")
       ? "running" : row.state;
     if ((state === "accepted" || state === "running") && row.operation_id === existing.operationId &&
         existing.kind !== "collaboration" && existing.kind !== "group") {
+      const activeReads = existing.phase === state ? Math.min(8, (existing.activeReads ?? 1) + 1) : 1;
       return replace(ledger, {
-        ...existing, phase: state, reason: null, attempts: 0, nextCheckAt: now + CHECK_INTERVAL_MS, receipt,
+        ...existing, phase: state, reason: null, attempts: 0, activeReads,
+        nextCheckAt: now + backoffDelay(activeReads, random), receipt,
       });
     }
   }
@@ -263,11 +269,14 @@ export function visibleOperations(ledger: OperationLedger, scope: OperationScope
 export function queriesDue(ledger: OperationLedger, scope: OperationScope, now: number): TrackedOperation[] {
   return visibleOperations(ledger, scope, now).filter((op) =>
     op.nextCheckAt !== null && op.nextCheckAt <= now &&
-    (op.phase === "unconfirmed" || op.phase === "accepted" || op.phase === "running"));
+    (op.phase === "unconfirmed" || op.phase === "accepted" || op.phase === "running"))
+    .sort((a, b) => a.nextCheckAt! - b.nextCheckAt!)
+    .slice(0, 3);
 }
 
 function fresh(ledger: OperationLedger, now: number): TrackedOperation[] {
-  return ledger.operations.filter((op) => Number.isFinite(op.recordedAt) && now - op.recordedAt <= RETENTION_MS);
+  return ledger.operations.filter((op) =>
+    op.phase !== "settled" || now - (op.settledAt ?? op.recordedAt) <= RETENTION_MS);
 }
 
 function replace(ledger: OperationLedger, op: TrackedOperation): OperationLedger {
@@ -339,6 +348,10 @@ function readOperation(value: unknown): TrackedOperation | null {
     attempts: Math.max(0, Math.min(MAX_QUERY_ATTEMPTS, Math.trunc(attempts))),
     nextCheckAt: typeof next === "number" ? next : null,
     recordedAt,
+    ...(phase === "settled" && typeof row.settledAt === "number" && Number.isFinite(row.settledAt)
+      ? { settledAt: row.settledAt } : {}),
+    ...(typeof row.activeReads === "number" && Number.isSafeInteger(row.activeReads)
+      ? { activeReads: Math.max(0, Math.min(8, row.activeReads)) } : {}),
     receipt: readReceipt(row.receipt),
   };
 }

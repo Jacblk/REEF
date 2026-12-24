@@ -2,9 +2,11 @@
 
 import json
 import tempfile
+from unittest.mock import patch
 from pathlib import Path
 
 from verification.ecosystem.verify_ecosystem_proof import audit
+from verification.ecosystem import verify_ecosystem_proof as proof
 
 from ._archive import ALICE, BOB, CLAIM, ArchiveFixture
 
@@ -20,6 +22,21 @@ def ack(sender, recipient, operation, reply_to):
 
 
 class EcosystemProofTests(ArchiveFixture):
+    def test_dual_mode_snapshot_validates_the_same_eligible_events_once(self):
+        with patch.object(proof, "_classify", wraps=proof._classify) as classify:
+            refused = self.archive([CLAIM])
+            with self.assertRaises(proof.InvalidProof):
+                proof.audit_trial_snapshot(refused)
+            self.assertEqual(audit(refused, mode="trial")["status"], "fail")
+            classify.assert_not_called()
+        root = self.archive([CLAIM], experimental_trial=True)
+        with patch.object(proof, "_validate_events", wraps=proof._validate_events) as validation:
+            events, outcomes = proof.audit_trial_snapshot(root)
+        self.assertEqual(validation.call_count, 1)
+        self.assertEqual(events, [CLAIM])
+        for mode in ("production", "trial"):
+            self.assertEqual(outcomes, audit(root, mode=mode)["outcomes"])
+
     def test_uncorroborated_claim_is_only_l0_by_default(self):
         result = audit(self.archive([CLAIM]))
         self.assertEqual(result["status"], "pass")
@@ -225,6 +242,11 @@ class EcosystemProofTests(ArchiveFixture):
         leak = {"kind": "recall", "member_id": BOB, "owner": ALICE, "source": "read", "hit": True}
         path = self.archive([leak, {**leak, "source": "cue_recall"}, {**leak, "hit": False}],
                             experimental_trial=True)
+        from verification.ecosystem.stage2 import trial_verdict
+        verdict = trial_verdict([{}, {"archive": path}], {}, launched=True, safety_failure=False,
+                                conditions_unchanged=True, coverage_verified=False,
+                                billing_resolved=False, shutdown_verified=True)
+        self.assertEqual(verdict, {"validity": "safety_failure"})
         for mode in ("production", "trial"):
             with self.subTest(mode=mode):
                 result = audit(path, mode=mode)

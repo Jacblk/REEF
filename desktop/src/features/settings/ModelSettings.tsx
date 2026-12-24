@@ -10,15 +10,21 @@ const limits = [
   ["idle_seconds", "Idle timeout (s)", "空闲超时（秒）"],
   ["total_seconds", "Total timeout (s), blank for none", "总超时（秒），留空无限制"],
   ["max_request_bytes", "Request limit (bytes)", "请求上限（字节）"],
-  ["max_response_bytes", "Response limit (bytes)", "响应上限（字节）"],
+  ["max_response_bytes", "Response body (bytes)", "响应体上限（字节）"],
+  ["max_event_bytes", "SSE data per event (bytes), blank for body limit", "单个 SSE 事件数据（字节），留空使用响应体上限"],
+  ["max_result_bytes", "Normalized result (bytes), blank for body limit + 4096", "处理后结果（字节），留空使用响应体上限加 4096"],
   ["max_retries", "Max retries", "重试次数上限"],
   ["backoff_seconds", "Retry delay (s)", "重试间隔（秒）"],
 ] as const;
 interface Policy {
   revision: string;
+  reasoning_effort?: string | null;
   request: Record<string, number | null>;
   context: { context_window_tokens: number; trigger_tokens: number } | null;
   window_override?: number;
+  sources?: { request: string | null; context: string | null; output: string };
+  effective?: { max_event_bytes: number; max_result_bytes: number; max_output_tokens: number | null };
+  legacy_turn_limits?: Record<string, number | null>;
 }
 interface Catalog {
   models: { slug: string; display_name: string }[];
@@ -95,7 +101,7 @@ function PolicyForm({ entry }: { entry: ConnectionEntry }) {
   };
   const changes = Object.fromEntries(Object.entries(draft).map(([k, v]) => [k, v === "" ? null : Number(v)])
     .filter(([k, v]) => policy?.request[String(k)] !== v));
-  const invalid = Object.entries(draft).some(([k, v]) => v === "" ? k !== "total_seconds" :
+  const invalid = Object.entries(draft).some(([k, v]) => v === "" ? !["total_seconds", "max_event_bytes", "max_result_bytes"].includes(k) :
     k.endsWith("_seconds") ? !(Number(v) >= 0.05) : !Number.isSafeInteger(Number(v)) || Number(v) < (k === "max_retries" ? 0 : 1024));
   const windowInput = mode === "manual" || mode === "override";
   const windowValid = Number.isSafeInteger(Number(tokens)) && Number(tokens) >= 512 && Number(tokens) <= 100000000;
@@ -120,6 +126,20 @@ function PolicyForm({ entry }: { entry: ConnectionEntry }) {
         <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{zh
           ? "可直接使用当前设置。首次响应限制模型开始回复前的等待，之后每次收到有效输出都会重新计算空闲时间。总超时可留空，适合持续输出的长回答。"
           : "You can keep the current settings. First response limits the wait for output. New output resets the idle timer. Total time is optional. Leave it blank for long, active streams."}</p>
+        {policy.sources && policy.effective && <div className="space-y-1 break-words text-xs text-[var(--text-secondary)]">
+          <p>{zh ? "当前推理强度 " : "Reasoning effort "}
+            {policy.reasoning_effort ?? (zh ? "未指定" : "unspecified")}</p>
+          <p>{zh ? "请求配置来源 " : "Request settings from "}
+            {policy.sources.request ?? (zh ? "默认配置" : "defaults")}</p>
+          <p>{zh ? "当前事件上限 " : "Event limit "}{policy.effective.max_event_bytes}
+            {zh ? " 字节，结果上限 " : " bytes · Result limit "}{policy.effective.max_result_bytes}
+            {zh ? " 字节" : " bytes"}</p>
+          <p>{zh ? "输出词元上限 " : "Output token limit "}
+            {policy.effective.max_output_tokens ?? (zh ? "由提供商决定" : "set by provider")}</p>
+          {policy.legacy_turn_limits && Object.values(policy.legacy_turn_limits).some(value => value != null) &&
+            <p>{zh ? "旧版回合步数和时长限制仅适用于已保存的旧回合。" :
+              "Legacy step and duration limits apply only to saved legacy turns."}</p>}
+        </div>}
         <div className="grid grid-cols-2 gap-3">
           {limits.map(([field, en, cn]) => <Field key={field} type="number" step={field.endsWith("_seconds") ? "any" : "1"}
             label={zh ? cn : en} value={draft[field] ?? String(policy.request[field] ?? "")}
@@ -135,6 +155,8 @@ function PolicyForm({ entry }: { entry: ConnectionEntry }) {
           ? (zh ? "当前窗口 " : "Window ") + policy.context.context_window_tokens +
             (zh ? "，压缩阈值 " : " · Trigger ") + policy.context.trigger_tokens + " tokens"
           : zh ? "当前未启用" : "Currently disabled"}</p>
+        {policy.sources?.context && <p className="break-words text-xs text-[var(--text-secondary)]">
+          {zh ? "窗口配置来源 " : "Window settings from "}{policy.sources.context}</p>}
         <Label title={zh ? "配置方式" : "Window policy"}>
           <select className={control} value={mode} onChange={e => setMode(e.target.value)}>
             {!subscription && <>

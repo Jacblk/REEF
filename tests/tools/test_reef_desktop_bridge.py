@@ -55,6 +55,13 @@ class DesktopBridgeTests(unittest.TestCase):
         for action in ("shell", "serve", "recovery-stage", "init", "delete-resource-history"):
             self.assertEqual(svc.dispatch_one(action, {})["reason"], "bridge_action_not_allowed")
 
+    def test_packaged_policy_matches_standalone_host(self):
+        policy = Path(__file__).resolve().parents[2] / "desktop/electron/bridgePolicy.json"
+        self.assertEqual(json.loads(policy.read_text(encoding="utf-8")), bridge.bridge_policy())
+        self.assertFalse(bridge.CONTROL_ACTIONS & bridge.OBSERVATION_ACTIONS)
+        self.assertFalse((bridge.CONTROL_ACTIONS | bridge.OBSERVATION_ACTIONS | bridge.SLOW_ACTIONS)
+                         - bridge.ALLOWED_ACTIONS)
+
     def test_managed_session_requires_password_change_and_rejects_stale_bridge(self):
         state = {"password_change_required": True, "epoch": "v1"}
         calls = []
@@ -141,6 +148,109 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertIn("invalid_bridge_json", reasons)
         self.assertIn("invalid_bridge_request", reasons)
         self.assertEqual(reasons.count("bridge_action_not_allowed"), 2)
+
+    def test_ambiguous_or_unencodable_frames_are_refused_before_handoff(self):
+        out, sent = _PipeStream(), []
+        frames = [
+            b'{"id":"\\ud800","action":"interrupt"}',
+            b'{"id":"x","action":"stop","arguments":{"operation_id":"\\udc00"}}',
+            b'{"id":"x","action":"snapshot","action":"interrupt"}',
+            b'{"id":"x","action":"interrupt","arguments":{"value":NaN}}',
+        ]
+        svc = bridge.DesktopBridge(Path("/tmp/unused"),
+            client_factory=lambda *_: _FakeClient(lambda a, args: sent.append(a)),
+            input_stream=io.BytesIO(b"\n".join(frames)), output_stream=out)
+        svc.serve_forever()
+        self.assertEqual(sent, [])
+        replies = out.wait_for(len(frames))
+        self.assertEqual([r["reply"]["reason"] for r in replies], ["invalid_bridge_json"] * len(frames))
+
+    def test_slow_session_observation_and_false_priority_cannot_block_interrupt_or_stop(self):
+        entered, release = threading.Event(), threading.Event()
+        checks, dispatched = [], []
+
+        def account(action):
+            checks.append(action)
+            if len(checks) == 2:
+                entered.set()
+                release.wait(3)
+            return {"status": "known", "result": {"epoch": "session"}}
+
+        def handle(action, args):
+            dispatched.append(action)
+            return {"status": "known", "result": {}}
+
+        out = _PipeStream()
+        svc = bridge.DesktopBridge(Path("/unused"), normal_workers=1, priority_workers=1,
+            account_client=account, client_factory=lambda *_: _FakeClient(handle), output_stream=out)
+        try:
+            fake = b'{"id":"a","lane":"priority","action":"snapshot"}'
+            svc.process_line(fake)
+            self.assertTrue(entered.wait(1))
+            for _ in range(50):
+                svc.process_line(fake)
+            for action in ("interrupt", "stop"):
+                svc.process_line(json.dumps({"id": action, "action": action}).encode())
+            seen = out.wait_for(2, timeout=.5)
+            self.assertTrue(any(row["reply"].get("reason") == "bridge_overloaded" for row in seen), seen)
+            for _ in range(2):
+                if len(dispatched) >= 2:
+                    break
+                seen = out.wait_for(len(seen) + 1, timeout=.5)
+            self.assertEqual(dispatched, ["interrupt", "stop"])
+            self.assertEqual(checks, ["session"] * 4)
+        finally:
+            release.set()
+            svc.close()
+        self.assertEqual(len(out.lines), 53)
+
+    def test_broker_timeout_cannot_dispatch_late_and_does_not_reuse_its_slot(self):
+        release = threading.Event()
+        checks = []
+
+        def account(action):
+            checks.append(action)
+            if len(checks) > 1:
+                release.wait(1)
+            return {"status": "known", "result": {"epoch": "first"}}
+
+        dispatched = []
+        svc = bridge.DesktopBridge(Path("/unused"), normal_workers=1, priority_workers=1,
+            account_client=account, client_factory=lambda *_: _FakeClient(lambda *args: dispatched.append(args)))
+        svc.session_timeout = .05
+        try:
+            self.assertEqual(svc.dispatch_one("interrupt", {})["reason"], "session_check_timeout")
+            self.assertEqual(svc.dispatch_one("stop", {})["reason"], "session_check_busy")
+            self.assertEqual(len(checks), 2)
+        finally:
+            release.set()
+            svc.close()
+        self.assertEqual(dispatched, [])
+
+    def test_queued_bytes_are_bounded_independently_of_frame_count(self):
+        release, started = threading.Event(), threading.Event()
+
+        def handle(action, args):
+            started.set()
+            release.wait(5)
+            return {"status": "known", "result": {}}
+
+        out = _PipeStream()
+        svc = bridge.DesktopBridge(Path("/unused"), normal_workers=1,
+            client_factory=lambda *_: _FakeClient(handle), output_stream=out)
+        frame = json.dumps({"id": "one", "action": "conversation_send",
+                            "arguments": {"body": "x" * 1_900_000}}).encode()
+        try:
+            svc.process_line(frame)
+            self.assertTrue(started.wait(1))
+            for _ in range(5):
+                svc.process_line(frame)
+            rejected = out.wait_for(1, timeout=.3)
+            self.assertTrue(rejected)
+            self.assertEqual(rejected[0]["reply"]["reason"], "bridge_overloaded")
+        finally:
+            release.set()
+            svc.close()
 
     def test_priority_lane_bypasses_blocked_stage_b_review(self):
         """A slow Stage B termination review must never block direct human containment."""
@@ -247,6 +357,29 @@ class DesktopBridgeTests(unittest.TestCase):
                 self.assertEqual(data["resources"]["activities"].count(target), int(not failure))
                 if failure:
                     self.assertIn("activities", data["members"][0]["unavailable"])
+
+    def test_snapshot_children_spend_one_deadline_and_keep_an_incomplete_page_visible(self):
+        from unittest.mock import patch
+        clock, calls = 10, []
+
+        def factory(root, timeout):
+            def handle(action, args):
+                nonlocal clock
+                calls.append((action, timeout))
+                clock += 4
+                if action == "snapshot":
+                    return {"status": "known", "result": {"resources": {}, "status_pages": 1,
+                            "snapshot_truncated": {"accounts": {"available": 2}}}}
+                return {"status": "known", "result": {}}
+            return _FakeClient(handle)
+
+        svc = bridge.DesktopBridge(Path("/tmp/unused-core"), client_factory=factory)
+        self.addCleanup(svc.close)
+        with patch.object(bridge, "time") as timer:
+            timer.monotonic.side_effect = lambda: clock
+            reply = svc.dispatch_one("snapshot_bundle", {})
+        self.assertEqual(calls, [("snapshot", 8), ("resources", 4)])
+        self.assertIn("accounts", reply["result"]["snapshot_truncated"])
 
     def test_snapshot_bundle_assembles_resources_and_truncated_pages(self):
         calls = []

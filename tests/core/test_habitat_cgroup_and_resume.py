@@ -168,6 +168,10 @@ class CoreHabitatTelemetryAndResumeTests(unittest.TestCase):
             self.assertAlmostEqual(capacity["storage"]["filesystem_used_ratio"], 0.45, places=6)
             self.assertFalse(capacity["storage"]["storage_threshold_exceeded"])
             self.assertIsInstance(capacity["storage"]["habitats_allocated_bytes"], int)
+            budget = capacity["storage"]["default_birth_copy"]
+            self.assertEqual(budget["staging_bytes"], 2 * self.core.profile["disk_mb"] * 1048576)
+            self.assertGreater(budget["control_floor_bytes"], 0)
+            self.assertTrue(budget["requires_live_reservation"])
 
             with CoreService(self.core) as service:
                 view = service.request("habitat", member_id=member)
