@@ -1,5 +1,6 @@
 """Retry live model inference only with positive evidence of no handoff."""
 
+from codecs import BOM_UTF8
 from dataclasses import dataclass
 from collections.abc import Callable
 import math
@@ -66,14 +67,25 @@ def response_limits(attempt, response, event, result, output_tokens=None):
     return min(body, response) if response is not None else body, limits
 
 
+def sse_start(prefix, chunk):
+    """Discard one optional UTF-8 signature, even if split across reads."""
+    data = prefix + chunk
+    if len(data) < len(BOM_UTF8) and BOM_UTF8.startswith(data):
+        return data, b""
+    return None, data.removeprefix(BOM_UTF8)
+
+
 class StreamProgress:
     """Ignore SSE comment lines across read boundaries. Anything else may be output."""
 
     def __init__(self):
         self.received = False
         self._comment = None
+        self._prefix = b""
 
     def observe(self, chunk):
+        if self._prefix is not None:
+            self._prefix, chunk = sse_start(self._prefix, chunk)
         advanced = False
         for line in chunk.splitlines(keepends=True):
             if self._comment is None:

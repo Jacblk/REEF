@@ -349,6 +349,8 @@ class DeepSeekResponsesTests(unittest.TestCase):
                     self.wfile.write(part)
                     self.wfile.flush()
                 release.wait(3)
+                # The client has finished the one response this peer serves.
+                self.close_connection = True
             def log_message(self, *args):
                 pass
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

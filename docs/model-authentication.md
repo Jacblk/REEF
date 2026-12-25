@@ -308,6 +308,10 @@ Clear just the body limit with `--clear-max-response-bytes`
 or use the following command to return all three layers to automatic sizing.
 In Python pass `None` for each field you want to reset. In Desktop clear the
 corresponding field and save. These changes apply to future turns.
+When Desktop connects to an older Core that requires a numeric body limit,
+the body field stays mandatory. Blank event and result fields then mean
+the body limit and the body limit plus 4,096 bytes, respectively. Changing
+another field leaves those settings untouched.
 
 ```sh
 python -m reef.core --root "$CORE_ROOT" configure-request --connection local-ollama \

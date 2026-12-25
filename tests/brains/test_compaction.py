@@ -416,9 +416,10 @@ class CompactionTests(unittest.TestCase):
                 call = replace(self.call, generation=generation, history=(
                     {"role": "user", "content": "Earlier task."}, final("x" * 18000)["output"][0]))
                 model = ScriptedModel(fail, final("Do not replay."))
-                self.assertEqual(self.submit(self.backend(model), call, "Finish.").state, "unknown")
+                first = self.submit(self.backend(model), call, "Finish.")
+                self.assertEqual(first.state, "unknown")
                 result = self.backend(model).resume(call, self.events.append, lambda *args: True)
-                self.assertEqual(result.state, "unknown")
+                self.assertEqual((result.state, result.reason), ("unknown", first.reason))
                 self.assertEqual(len(model.requests), 1)
 
     def test_large_new_objective_that_still_fits_is_not_discarded_or_summarized(self):

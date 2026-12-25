@@ -73,6 +73,7 @@ class StreamDiagnosticTests(unittest.TestCase):
                     for part in pieces:
                         self.wfile.write(b"%X\r\n" % len(part) + part + b"\r\n")
                     self.wfile.write(b"0\r\n\r\n")
+                    self.close_connection = True
 
                 def log_message(self, *args):
                     pass
@@ -195,6 +196,7 @@ class StreamDiagnosticTests(unittest.TestCase):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                self.close_connection = True
 
             def log_message(self, *args):
                 pass
@@ -211,6 +213,7 @@ class StreamDiagnosticTests(unittest.TestCase):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                self.close_connection = True
 
             def log_message(self, *args):
                 pass

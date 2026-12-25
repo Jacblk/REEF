@@ -519,6 +519,17 @@ or a lost connection cannot authorize another POST. Keep the same dispatch
 and recipient, recheck authority and never replay a tool, partial stream
 or uncertain operation on restart. See [retry eligibility](model-authentication.md#inference-timeouts-and-retry).
 Existing turns without these snapshots keep their prior behavior.
+
+An older standalone connection may have a timeout below 50 ms or a
+response budget outside the current adapter range. A manager can reopen
+such a connection only when its full fingerprint matches a saved binding.
+The harness checks the original turn and connection before recovery.
+Lookup, interruption and recovery keep the saved settings. A queued
+submission that cannot start on the old policy fails locally with
+`connection_unavailable`. A dispatch with no confirmed outcome stays
+`unknown`. Supply a valid connection revision for new work and remove
+the old revision once no binding needs it.
+
 New Core-managed turns have no ceiling on total elapsed time, model steps
 or tool calls, and no default cumulative journal limit. Existing durable turns
 preserve their saved policy. Members plan their own work using the advisory

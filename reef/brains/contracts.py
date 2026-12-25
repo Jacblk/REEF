@@ -417,6 +417,10 @@ class BackendResult:
                 raise ValueError("Invalid usage")
 
 
+class LegacyRequestLimits(ValueError):
+    """A formerly valid route can identify saved work but cannot start a new turn."""
+
+
 class ProtocolRegistry:
     """Explicit trusted registrations; no import-by-name or vendor switches."""
 
@@ -429,11 +433,15 @@ class ProtocolRegistry:
             raise ValueError("Duplicate protocol registration")
         self._adapters[key] = adapter
 
-    def resolve(self, connection):
+    def resolve(self, connection, *, recovery=False):
         adapter = self._adapters.get((connection.protocol, connection.protocol_version, connection.execution_kind))
         if adapter is None:
             raise ValueError("Unregistered protocol")
-        adapter.validate(connection)
+        try:
+            adapter.validate(connection)
+        except LegacyRequestLimits:
+            if not recovery:
+                raise
         if not set(connection.capabilities) <= set(adapter.capabilities):
             raise ValueError("Unsupported connection capabilities")
         return adapter

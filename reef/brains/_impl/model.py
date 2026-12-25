@@ -10,6 +10,7 @@ from contextlib import ExitStack, closing
 import errno
 import hashlib
 import http.client
+from io import BytesIO
 import ipaddress
 import json
 import math
@@ -293,7 +294,9 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 limit = settings["max_response_bytes"]
                 if response.length is not None and response.length > limit:
                     raise ValueError("Response limit exceeded")
-                chunks = []
+                # Keep the wire image for credential checks without pinning
+                # a Python object per read or a join table for tiny chunks.
+                received_body = BytesIO()
                 terminal = False
                 phase = "response_body"
                 while True:
@@ -317,7 +320,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                         clock.progress()
                         last_progress = now
                         events += 1
-                    chunks.append(chunk)
+                    received_body.write(chunk)
                     # Framed HTTP still owns the message boundary after an
                     # SSE terminal. A later chunk can contradict a tool call
                     # or exceed the body budget. Only unframed peers may
@@ -329,7 +332,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 clock.remaining()
                 if not terminal and response.length not in (None, 0):
                     raise ValueError("Incomplete response")
-                data = b"".join(chunks)
+                data = received_body.getvalue()
                 if status == 200 and hasattr(stop_body, "bind_body"):
                     # The decoder can still verify usage locally if a disclosure
                     # is withdrawn at release. Never bind a partial HTTP message.

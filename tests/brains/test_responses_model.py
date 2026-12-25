@@ -253,6 +253,8 @@ class ResponsesModelTests(unittest.TestCase):
                     self.wfile.write(part)
                     self.wfile.flush()
                 release.wait(3)
+                # The client has finished the one response this peer serves.
+                self.close_connection = True
 
             def log_message(self, *args):
                 pass

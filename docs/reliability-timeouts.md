@@ -286,10 +286,16 @@ never authorizes a repeat of an unresolved dispatch.
 
 For Codex CLI the event budget covers a single JSON line, including
 its newline, within the total response. For HTTP the event budget
-covers the UTF-8 bytes of the joined SSE data
-values, including internal newlines. A partial data line counts as it
-arrives. Body or event overflow stops parsing with `model_response_too_large`
-or `model_event_too_large`. A verified result beyond its local budget
+covers the UTF-8 bytes of the joined SSE data values. Only one optional
+space after the colon is removed. Extra spaces and internal newlines,
+including those contributed by empty data fields, count toward the limit.
+A partial data line counts as it arrives. An optional initial UTF-8 signature
+counts toward the body, even across reads. It contributes no event data
+and cannot reset the first-response timer.
+
+Body or event overflow stops parsing with `model_response_too_large`
+or `model_event_too_large`. Recovery preserves the recorded reason and
+the original dispatch. A verified result beyond its local budget
 records `model_result_too_large` with confirmed usage when available.
 If a full result transaction fails, Core verifies the original intent
 and attempts a smaller terminal usage receipt under the same dispatch ID.

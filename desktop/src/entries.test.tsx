@@ -271,6 +271,35 @@ it("shows a model catalog on demand and patches only changed request limits at t
     expected_revision: policy.revision, changes: { max_retries: 0, max_response_bytes: null } }, "normal");
 });
 
+it("keeps an older Core's fixed body limit and describes its event and result defaults", async () => {
+  const user = userEvent.setup();
+  const policy = {
+    revision: "b".repeat(64), request: { max_retries: 2, max_response_bytes: 1048576, max_event_bytes: null,
+      max_result_bytes: null }, context: null,
+    sources: { request: null, context: null, output: "adapter" },
+    effective: { max_output_tokens: 8192, max_event_bytes: 1048576, max_result_bytes: 1052672 },
+  };
+  const request = workspace(action => {
+    if (action === "connection_policy" || action === "connection_configure") return known(policy);
+  });
+  await user.click(await screen.findByRole("button", { name: "Settings" }));
+  await user.click(screen.getByText(t.settings.navProviders));
+  const article = await screen.findByRole("article", { name: "anthropic-main" });
+  await user.click(within(article).getByRole("button", { name: "Model settings" }));
+  const body = await screen.findByLabelText("Response body (bytes)");
+  expect(body).toHaveValue(1048576);
+  expect(screen.getByLabelText(/SSE .*blank for body limit/)).toHaveValue(null);
+  expect(screen.getByLabelText(/Normalized result .*blank for body limit \+ 4096/)).toHaveValue(null);
+  const save = screen.getByRole("button", { name: "Save request limits" });
+  fireEvent.change(screen.getByLabelText("Max retries"), { target: { value: "0" } });
+  fireEvent.change(body, { target: { value: "" } });
+  expect(save).toBeDisabled();
+  fireEvent.change(body, { target: { value: "1048576" } });
+  await user.click(save);
+  expect(request).toHaveBeenCalledWith("connection_configure", { connection_id: "anthropic-main", kind: "request",
+    expected_revision: policy.revision, changes: { max_retries: 0 } }, "normal");
+});
+
 it("saves response limits above the automatic range and resets each layer independently", async () => {
   const user = userEvent.setup();
   const request = workspace(() => undefined);

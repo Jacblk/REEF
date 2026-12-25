@@ -320,6 +320,36 @@ class InferenceTests(unittest.TestCase):
         self.assertLess(checks.count("model_request"), 20)
         self.assertEqual(len(self.requests), 1)
 
+    def test_fragmented_http_body_does_not_retain_every_read_until_completion(self):
+        import gc
+        from http.client import HTTPResponse
+        import weakref
+
+        class Fragment(bytes):
+            pass
+
+        class Marker:
+            pass
+
+        original = HTTPResponse.read1
+        markers, retained = [], []
+
+        def fragmented(peer, size):
+            chunk = Fragment(original(peer, min(16, size)))
+            if len(markers) == 256:
+                gc.collect()
+                retained.append(sum(marker() is not None for marker in markers))
+            chunk.marker = Marker()
+            markers.append(weakref.ref(chunk.marker))
+            return chunk
+
+        with patch.object(HTTPResponse, "read1", fragmented):
+            result = self.submit(b": keep-alive\n\n" * 512 + ANSWER, first_response_seconds=5, idle_seconds=5)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(len(retained), 1)
+        self.assertLess(retained[0], 16)
+        self.assertEqual(len(self.requests), 1)
+
     def test_timeout_after_send_closes_the_socket_without_replay(self):
         result = self.submit(self.stall, ANSWER)
         self.assertEqual(result.state, "unknown", result)
@@ -481,6 +511,25 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(result.state, "completed")
         self.assertEqual(len(self.requests), 1)
 
+    def test_split_utf8_signature_preserves_the_first_delta_and_usage_across_restart(self):
+        def stream(peer):
+            peer.send_response(200)
+            peer.send_header("Transfer-Encoding", "chunked")
+            peer.end_headers()
+            for chunk in (b"\xef", b"\xbb", b"\xbf" + event({"content": "first "}), event({"content": "last"}),
+                          b'data: {"choices":[],"usage":{"completion_tokens":2,"prompt_tokens":9}}\n\n', DONE):
+                peer.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
+            peer.wfile.write(b"0\r\n\r\n")
+
+        result = self.submit(stream, first_response_seconds=5, idle_seconds=5)
+        reopened = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session,
+                                    request_policy=self.policy)
+        restored = reopened.resume(self.call, self.events.append, self.guard)
+        self.assertEqual((result.state, restored.state), ("completed", "completed"))
+        self.assertEqual(reopened.inspect(self.call)["final"], "first last")
+        self.assertEqual(restored.usage, {"input_tokens": 9, "output_tokens": 2})
+        self.assertEqual(len(self.requests), 1)
+
     def test_explicit_body_limit_can_exceed_the_automatic_ceiling_without_widening_other_layers(self):
         # Send a small event after 32 MiB of SSE framing. Do not build a
         # second copy of the body in the peer.
@@ -531,7 +580,13 @@ class InferenceTests(unittest.TestCase):
         step, = self.backend.inspect(self.call)["steps"]
         self.assertEqual(step["delivery"], "response_received")
         self.assertTrue(step["stream_observation"]["usage_unknown"])
-        self.assertEqual(self.backend.resume(self.call, self.events.append, self.guard).state, "unknown")
+        reopened = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session,
+                                    request_policy=ModelRequestPolicy())
+        resume = reopened.resume(replace(self.call, operation_id=uuid4().hex), self.events.append, self.guard)
+        duplicate = reopened.submit(self.call, "Answer.", self.events.append, self.guard)
+        for observation in (resume, duplicate):
+            self.assertEqual((observation.state, observation.reason), ("unknown", result.reason))
+        self.assertEqual(reopened.inspect(self.call)["steps"], [step])
         self.assertEqual(self.events, [])
         self.assertEqual(len(self.requests), 1)
 
@@ -562,6 +617,19 @@ class InferenceTests(unittest.TestCase):
         result = self.submit(lambda peer: self.stall(peer, partial), max_event_bytes=1024)
         self.assertEqual((result.state, result.reason), ("unknown", "model_event_too_large"))
         self.assertEqual(len(self.requests), 2)
+
+    def test_event_budget_counts_extra_spaces_and_line_breaks_after_empty_data_fields(self):
+        value = event({"content": "done"})[6:-2]
+        for prefix in (b"", b"data\n", b"data:\r\n"):
+            for size in (1024, 1025):
+                with self.subTest(prefix=prefix, size=size):
+                    self.call = replace(self.call, operation_id=uuid4().hex, turn_id=uuid4().hex)
+                    padded = value.ljust(size - 1) if prefix else value.rjust(size)
+                    body = prefix + b"data: " + padded + b"\n\n" + DONE
+                    result = self.submit(body, max_event_bytes=1024)
+                    expected = ("completed", None) if size == 1024 else ("unknown", "model_event_too_large")
+                    self.assertEqual((result.state, result.reason), expected)
+        self.assertEqual(len(self.requests), 6)
 
     def test_standalone_sse_rejects_a_large_event_even_when_the_answer_is_small(self):
         frame = {"id": "reply", "choices": [{"delta": {"content": "OK"}}], "metadata": "x" * (2 * 1024**2)}
@@ -719,8 +787,23 @@ class InferenceTests(unittest.TestCase):
                 pass
 
         result = self.submit(heartbeats, ANSWER)
-        self.assertEqual(result.state, "unknown", result)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_first_response_timeout"))
         self.assertEqual(len(self.requests), 1)
+
+    def test_sse_signature_counts_toward_the_body_but_is_not_model_progress(self):
+        signature = b"\xef\xbb\xbf"
+        result = self.submit(lambda peer: self.stall(peer, signature + b": heartbeat\n\n"))
+        self.assertEqual((result.state, result.reason), ("unknown", "model_first_response_timeout"))
+        for size in (1024, 1025):
+            with self.subTest(size=size):
+                self.call = replace(self.call, operation_id=uuid4().hex, turn_id=uuid4().hex)
+                comment = b":" + b"x" * (size - len(ANSWER) - len(signature) - 3) + b"\n\n"
+                body = signature + comment + ANSWER
+                self.assertEqual(len(body), size)
+                reply = self.submit(body, max_response_bytes=1024, first_response_seconds=3)
+                expected = ("completed", None) if size == 1024 else ("unknown", "model_response_too_large")
+                self.assertEqual((reply.state, reply.reason), expected)
+        self.assertEqual(len(self.requests), 3)
 
     def test_response_deadline_applies_even_during_a_live_stream(self):
         def progressing(peer):

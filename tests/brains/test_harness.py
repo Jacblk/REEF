@@ -1079,6 +1079,66 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(restarted.submit(later, "Cancelled after migration.", self.events.append,
                                          self.guard).state, "cancelled")
 
+    def _pin_old_timeout(self):
+        from dataclasses import asdict
+        from reef._foundation import canonical, digest
+
+        legacy = replace(self.call, connection=replace(self.connection, options={"timeout_seconds": .04}))
+        # Older standalone harnesses accepted 10–49 ms and persisted these
+        # options in the connection fingerprint as well as the turn settings.
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db, db:
+            saved = json.loads(db.execute("SELECT document FROM turns").fetchone()[0])
+            saved["connection_hash"] = digest(asdict(legacy.connection))
+            saved["settings"]["timeout_seconds"] = .04
+            db.execute("UPDATE turns SET document=?", (canonical(saved),))
+        return legacy
+
+    def test_old_short_timeout_allows_only_the_original_receipt(self):
+        model = ScriptedModel(final("Saved before upgrade"))
+        self.backend(model).submit(self.call, "Original", self.events.append, self.guard)
+        legacy = self._pin_old_timeout()
+        reopened = self.backend(model)
+        for reply in (reopened.resume(legacy, self.events.append, self.guard),
+                      reopened.submit(legacy, "Original", self.events.append, self.guard)):
+            self.assertEqual((reply.state, reply.usage), ("completed", {"input_tokens": 4, "output_tokens": 2}))
+        self.assertEqual(reopened.inspect(legacy)["settings"]["timeout_seconds"], .04)
+        other = replace(legacy, turn_id="b" * 32, operation_id="b" * 32)
+        changed = replace(legacy, connection=replace(self.connection, options={"timeout_seconds": .03}))
+        with self.assertRaises(ValueError):
+            reopened.submit(other, "New", self.events.append, self.guard)
+        with self.assertRaises(ValueError):
+            reopened.resume(changed, self.events.append, self.guard)
+        self.assertEqual(len(model.requests), 1)
+
+    def test_a_busy_legacy_turn_requires_the_same_options_for_resume_and_interrupt(self):
+        model = ScriptedModel(final("Saved"))
+        backend = self.backend(model)
+        backend.submit(self.call, "Original", self.events.append, self.guard)
+        legacy = self._pin_old_timeout()
+        changed = replace(legacy, connection=replace(self.connection, options={"timeout_seconds": .03}))
+        with backend._lock(backend._turn_key(legacy)) as acquired:
+            self.assertTrue(acquired)
+            for action in (backend.resume, backend.interrupt):
+                with self.subTest(action=action.__name__), self.assertRaises(ValueError):
+                    action(changed, self.events.append, self.guard)
+            self.assertEqual(backend.resume(legacy, self.events.append, self.guard).state, "running")
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM interruptions").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT interrupted FROM turns").fetchone()[0], 0)
+
+    def test_an_unstarted_legacy_custom_step_keeps_its_short_timeout_on_resume(self):
+        def stop(phase):
+            if phase == "turn_created":
+                raise RuntimeError("Paused before starting the first step")
+
+        model = ScriptedModel(final("Resumed"))
+        with self.assertRaises(RuntimeError):
+            self.backend(model, checkpoint=stop).submit(self.call, "Original", self.events.append, self.guard)
+        legacy = self._pin_old_timeout()
+        resumed = self.backend(model).resume(legacy, self.events.append, self.guard)
+        self.assertEqual(resumed.state, "completed")
+        self.assertEqual([row["timeout_seconds"] for row in model.requests], [.04])
+
 
 if __name__ == "__main__":
     unittest.main()

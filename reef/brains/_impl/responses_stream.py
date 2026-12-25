@@ -215,8 +215,8 @@ class EventStream:
     allow_done = True
 
     def __init__(self):
+        self._prefix = b""
         self._line = bytearray()
-        self._value_start = len(b"data:")
         self.max_event_bytes = None
         self._data = bytearray()
         self._cr = False
@@ -227,6 +227,8 @@ class EventStream:
         self.done = False
 
     def __call__(self, chunk):
+        if self._prefix is not None:
+            self._prefix, chunk = inference.sse_start(self._prefix, chunk)
         start = 1 if self._cr and chunk.startswith(b"\n") else 0
         self._cr = chunk.endswith(b"\r")
         for separator in self._newline.finditer(chunk, start):
@@ -234,7 +236,6 @@ class EventStream:
             self._line.extend(chunk[start:end])
             self._accept_line()
             self._line.clear()
-            self._value_start = len(b"data:")
             start = separator.end()
         self._line.extend(chunk[start:])
         if self.max_event_bytes and self._line.startswith(b"data:"):
@@ -242,11 +243,9 @@ class EventStream:
         return self._terminal and not self._line and not self._data
 
     def _data_start(self):
-        # Keep the existing whitespace convention. A one-byte read must not
-        # rescan an arbitrary prefix of spaces before enforcing the limit.
-        while self._value_start < len(self._line) and self._line[self._value_start] == 32:
-            self._value_start += 1
-        return self._value_start
+        # SSE removes at most one space after the colon. Other whitespace
+        # is part of the payload, including in a still-incomplete line.
+        return len(b"data: ") if self._line.startswith(b"data: ") else len(b"data:")
 
     def _check_size(self, added):
         if self.max_event_bytes and len(self._data) + added > self.max_event_bytes:
@@ -264,8 +263,8 @@ class EventStream:
                 self._line.decode("utf-8")
             except UnicodeError:
                 self._fail(ValueError("Invalid UTF-8 event"))
-            if self._line.startswith(b"data:"):
-                start = self._data_start()
+            if self._line == b"data" or self._line.startswith(b"data:"):
+                start = len(b"data") if self._line == b"data" else self._data_start()
                 self._check_size(len(self._line) - start)
                 self._data.extend(self._line[start:])
                 self._data.append(10)
@@ -276,10 +275,13 @@ class EventStream:
         data.pop()
         if not data:
             return
-        if self.done or self._terminal and data != b"[DONE]":
+        # Preserve compatibility with space-padded markers after accounting
+        # for their full event size.
+        done = re.fullmatch(br" *\[DONE\]", data) is not None
+        if self.done or self._terminal and not done:
             self._fail(StreamUnconfirmed())
             return
-        if data == b"[DONE]":
+        if done:
             self.done = self._terminal = True
             if not self.allow_done:
                 self._fail(StreamUnconfirmed())
@@ -309,7 +311,7 @@ class EventStream:
             stream(body)
         else:
             stream = self
-        if (stream._conflict or stream._data or stream._line.startswith(b"data:")
+        if (stream._conflict or stream._prefix or stream._data or stream._line.startswith(b"data:")
                 or stream._line and b"data:".startswith(stream._line)):
             # A contradictory tail invalidates settlement. Only the bounded
             # category of the first refusal is useful for diagnosis.
