@@ -65,23 +65,26 @@ class MemberHabitatAdapter:
     def __init__(self, context, core):
         self.context, self.core = context, core
 
-    def applicable(self, action):
-        """Hide commands that current QEMU state would refuse."""
-        if action in {"read", "lookup"}:
-            return True
-        observation = self.execute("read", {}, None)
-        habitat = (observation.result or {}).get("habitat") or {}
+    def applicable_actions(self, actions):
+        """Project the current command catalog from one fresh runtime reading."""
+        visible = actions & {"read", "lookup"}
+        if visible == actions:
+            return visible
+        try:
+            observation = self.execute("read", {}, None)
+            habitat = (observation.result or {}).get("habitat") or {}
+        except (OSError, ValueError, KeyError, TypeError):
+            return visible
         state, io_error = habitat.get("state"), habitat.get("io_error") is True
-        if action == "start":
-            return state in {"ready", "stopped"}
-        if action == "stop":
-            return state == "running" or io_error
-        if action == "resume":
-            driver = getattr(self.core.habitats, "driver", None)
-            return io_error and callable(getattr(driver, "resume", None))
-        if action in {"snapshot", "restore"}:
-            return state not in {None, "unavailable"}
-        return True
+        if state in {"ready", "stopped"}:
+            visible |= {"start"}
+        if state == "running" or io_error:
+            visible |= {"stop"}
+        if io_error and callable(getattr(getattr(self.core.habitats, "driver", None), "resume", None)):
+            visible |= {"resume"}
+        if state not in {None, "unavailable"}:
+            visible |= {"snapshot", "restore"}
+        return visible & actions
 
     def _operation(self, operation_id):
         # The member supplies neither the operator operation ID nor the target.

@@ -7,7 +7,8 @@ headers, name namespace tools, or map ChatGPT subscription error codes.
 import json
 import re
 
-from reef.brains.contracts import ModelStepError, provider_diagnostic, stream_diagnostic
+from reef.brains.contracts import ModelStepError, copy_model_result, provider_diagnostic, stream_diagnostic
+from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.model import (_Denied, _check_authority, _check_cancellation, _check_direct_status,
                                     _exchange, _invalid_number, _json_object, _refusal_error, _refusal_reason)
@@ -56,15 +57,18 @@ def _omit_secret_id(info, secret):
             del info["request_id"]
 
 
-def direct_request(transport, endpoint, body, headers, settings, guard, model, interrupted, decoder, secret):
+def direct_request(transport, endpoint, body, headers, settings, guard, model, interrupted, decoder, secret,
+                   *, output_tokens=None, max_event_bytes=None, max_result_bytes=None):
     """Share the handoff boundary and safe failure evidence across direct protocols."""
     info = {}
     status = data = None
-    if "attempt" in settings:
-        decoder.max_event_bytes = settings["attempt"].policy.max_event_bytes
-        if (settings["attempt"].handoff is not None and transport is not _exchange
-                and getattr(transport, "supports_controlled_handoff", False) is not True):
-            raise ModelStepError("model_handoff_unsupported", delivery="not_sent")
+    attempt = settings.get("attempt")
+    settings["max_response_bytes"], limits = inference.response_limits(
+        attempt, settings["max_response_bytes"], max_event_bytes, max_result_bytes, output_tokens)
+    decoder.max_event_bytes = limits.max_event_bytes
+    if (attempt is not None and attempt.handoff is not None and transport is not _exchange
+            and getattr(transport, "supports_controlled_handoff", False) is not True):
+        raise ModelStepError("model_handoff_unsupported", delivery="not_sent")
     try:
         status, data = transport(endpoint, body, headers, settings, guard, {"model": model},
                                  interrupted=interrupted, read_error_body=bool(secret),
@@ -74,7 +78,9 @@ def direct_request(transport, endpoint, body, headers, settings, guard, model, i
             _check_authority(guard, model, "response_received")
         if len(data) > settings["max_response_bytes"]:
             raise _stream_error("model_response_too_large", status, info, data)
-        return direct_result(decoder.parse, data, secret, status, info)
+        result = direct_result(decoder.parse, data, secret, status, info)
+        # The harness checks the pinned result budget for managed attempts.
+        return copy_model_result(result, limits.result_limit) if attempt is None else result
     except (AuthRequired, RefreshUnknown, ModelStepError) as error:
         for field in ("stream_observation", "provider_observation"):
             _omit_secret_id(getattr(error, field, None), secret)
@@ -135,9 +141,12 @@ def _direct_stream(parse, data, secret, status=None, response_info=None):
         result = parse(data)
     except StreamTerminalFailure as failure:
         raise _refusal_error(failure.reason if secret else None) from None
-    except StreamUnconfirmed:
+    except StreamUnconfirmed as error:
         reason = "model_response_credential_rejected" if echoed else "model_stream_unconfirmed"
-        raise _stream_error(reason, status, response_info, data) from None
+        failure = _stream_error(reason, status, response_info, data)
+        if secret and not echoed and getattr(error, "prior_refusal", None):
+            failure.stream_observation["prior_refusal"] = error.prior_refusal
+        raise failure from None
     except EventTooLarge:
         raise _stream_error("model_event_too_large", status, response_info, data) from None
     except (ValueError, TypeError, KeyError, RecursionError) as error:
@@ -213,6 +222,7 @@ class EventStream:
         self._cr = False
         self._terminal = False
         self._failure = None
+        self._conflict = False
         self.bound_body = None
         self.done = False
 
@@ -242,12 +252,18 @@ class EventStream:
         if self.max_event_bytes and len(self._data) + added > self.max_event_bytes:
             raise EventTooLarge("Event limit exceeded")
 
+    def _fail(self, error):
+        if self._failure is None:
+            self._failure = error.with_traceback(None)
+        else:
+            self._conflict = True
+
     def _accept_line(self):
         if self._line:
             try:
                 self._line.decode("utf-8")
             except UnicodeError:
-                self._failure = ValueError("Invalid UTF-8 event")
+                self._fail(ValueError("Invalid UTF-8 event"))
             if self._line.startswith(b"data:"):
                 start = self._data_start()
                 self._check_size(len(self._line) - start)
@@ -261,12 +277,12 @@ class EventStream:
         if not data:
             return
         if self.done or self._terminal and data != b"[DONE]":
-            self._failure = StreamUnconfirmed()
+            self._fail(StreamUnconfirmed())
             return
         if data == b"[DONE]":
             self.done = self._terminal = True
             if not self.allow_done:
-                self._failure = StreamUnconfirmed()
+                self._fail(StreamUnconfirmed())
             return
         try:
             event = json.loads(data.decode("utf-8"), object_pairs_hook=_json_object, parse_constant=_invalid_number)
@@ -277,9 +293,9 @@ class EventStream:
                 self.receive(event)
         except StreamTerminalFailure as error:
             self._terminal = True
-            self._failure = error.with_traceback(None)
+            self._fail(error)
         except (ValueError, KeyError, TypeError, RecursionError, StreamUnconfirmed) as error:
-            self._failure = error.with_traceback(None)
+            self._fail(error)
 
     def bind_body(self, body):
         """Only the exchange that fed these exact bytes may reuse the parsed state."""
@@ -293,9 +309,14 @@ class EventStream:
             stream(body)
         else:
             stream = self
-        if (stream._data or stream._line.startswith(b"data:")
+        if (stream._conflict or stream._data or stream._line.startswith(b"data:")
                 or stream._line and b"data:".startswith(stream._line)):
-            raise StreamUnconfirmed()
+            # A contradictory tail invalidates settlement. Only the bounded
+            # category of the first refusal is useful for diagnosis.
+            error = StreamUnconfirmed()
+            if isinstance(stream._failure, StreamTerminalFailure):
+                error.prior_refusal = stream._failure.reason
+            raise error
         if stream._line:
             stream._line.decode("utf-8")
         if stream._failure is not None:

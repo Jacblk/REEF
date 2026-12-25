@@ -66,8 +66,10 @@ def _cpu_memory():
             continue
         try:
             used = int((directory / "memory.current").read_text(encoding="ascii"))
+            available = max(0, int(limit) - used)
             memory = {"total_bytes": min(memory["total_bytes"], int(limit)),
-                      "available_bytes": min(memory["available_bytes"], max(0, int(limit) - used)),
+                      "available_bytes": min(memory["available_bytes"], available),
+                      "cgroup_available_bytes": min(memory.get("cgroup_available_bytes", available), available),
                       "source": "proc_meminfo_and_cgroup_v2"}
         except (OSError, ValueError):
             memory = {"total_bytes": None, "available_bytes": None, "source": "unavailable"}

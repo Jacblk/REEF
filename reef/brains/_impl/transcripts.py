@@ -5,7 +5,7 @@ import json
 import math
 import sqlite3
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 from reef.brains.contracts import provider_diagnostic, stream_diagnostic
 from reef.brains._impl import operation_receipts
 
@@ -42,7 +42,7 @@ def private_uri(root, name):
 
 @contextmanager
 def database(root, name, *, timeout=5):
-    db = sqlite3.connect(private_uri(root, name), uri=True, timeout=timeout, isolation_level=None)
+    db = sqlite3.connect(private_uri(root, name), uri=True, timeout=sqlite_busy_timeout(timeout), isolation_level=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("PRAGMA trusted_schema=OFF")

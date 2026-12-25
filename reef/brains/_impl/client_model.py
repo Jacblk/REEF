@@ -8,7 +8,7 @@ from reef.brains.contracts import ModelRequestBlocked, ModelStepError, copy_mode
 from reef.capabilities.contracts import json_copy
 from . import inference
 from .auth import AuthRequired
-from .request_clock import RequestClock
+from .request_clock import RequestClock, read_observer
 from .model import _check_authority, _check_cancellation, _direct_guard, _invalid_number, _json_object
 from .protocol_convert import chat_to_responses, responses_to_chat
 
@@ -85,19 +85,20 @@ def _observation(reply, model, definitions, wire_limit, result_limit):
         k: usage[k] for k in ("input_tokens", "output_tokens")}}, result_limit)
 
 
-class _ClientModel:
+class _ClientModel(inference.BuiltinAdapter):
     """The client owns wire serialization. Never relax a caller's output token limit."""
-
-    supports_request_policy = True
 
     def __init__(self, exchange):
         self._exchange = exchange
 
     def step(self, *, model, input_items, tools, guard, credential_ref=None, timeout_seconds=60,
-             max_response_bytes=1048576, interrupted=lambda: False, max_output_tokens=None, attempt=None):
+             max_response_bytes=None, interrupted=lambda: False, max_output_tokens=None,
+             attempt=None, max_event_bytes=None, max_result_bytes=None):
         del credential_ref
-        if (not valid_model_name(model) or not inference.valid(timeout_seconds, max_response_bytes, attempt)
+        if (not valid_model_name(model)
+                or not inference.valid(timeout_seconds, max_response_bytes, attempt, max_event_bytes, max_result_bytes)
                 or type(input_items) is not list or type(tools) is not list
+                or max_event_bytes is not None and not getattr(self, "supports_response_limits", False)
                 or not callable(interrupted) or not callable(guard)):
             raise ModelStepError("model_request_invalid")
         if max_output_tokens is not None:
@@ -126,13 +127,30 @@ class _ClientModel:
                 check.response_clock = RequestClock(timeout_seconds, attempt, interrupted)
 
         check.response_clock = preflight
+        max_response_bytes, limits = inference.response_limits(
+            attempt, max_response_bytes, max_event_bytes, max_result_bytes)
+        check.max_event_bytes = limits.max_event_bytes
         deadline = preflight.deadline
         try:
-            reply = self._call(model, request, deadline, max_response_bytes, interrupted, check)
+            reply = self._call(model, request, deadline, max_response_bytes, lambda: read_observer(interrupted), check)
             _check_cancellation(interrupted, "response_received")
-            _check_authority(bound, model, "response_received")
-            result_limit = attempt.policy.result_limit if attempt is not None else max_response_bytes
-            return _observation(reply, model, definitions, max_response_bytes, result_limit)
+            try:
+                _check_authority(bound, model, "response_received")
+            except ModelStepError as error:
+                # Match the HTTP path. Revocation withholds all content even
+                # when a complete reply can still settle the usage receipt.
+                if error.reason == "model_permission_revoked":
+                    try:
+                        result = _observation(reply, model, definitions, max_response_bytes, limits.result_limit)
+                    except ModelStepError as rejected:
+                        if hasattr(rejected, "confirmed_usage"):
+                            error.verified_usage = rejected.confirmed_usage
+                    except (KeyError, ValueError, TypeError, RecursionError):
+                        pass
+                    else:
+                        error.verified_usage = result["usage"]
+                raise
+            return _observation(reply, model, definitions, max_response_bytes, limits.result_limit)
         except (AuthRequired, ModelStepError):
             raise
         except Exception:
@@ -164,6 +182,7 @@ class CodingCliModel(_ClientModel):
     def __init__(self, exchange, *, endpoint, serialize):
         super().__init__(exchange)
         self.endpoint = endpoint
+        self.supports_response_limits = endpoint == "codex-cli"
         self._serialize = serialize
 
     def _prepare(self, data):

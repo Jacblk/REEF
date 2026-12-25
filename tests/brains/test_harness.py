@@ -98,6 +98,23 @@ class HarnessTests(unittest.TestCase):
     def backend(self, model, **kwargs):
         return ReefAgentBackend(self.root, model=model, sessions=lambda call: self.session, **kwargs)
 
+    def test_rejection_scrubs_only_the_current_call_when_a_later_turn_reuses_its_id(self):
+        counter = self.counter()
+        following = replace(self.call, turn_id="b" * 32, operation_id="b" * 32)
+        model = ScriptedModel(choose("counter.add", {"amount": 3}, "call_0"), final("Three"),
+                              choose("counter.add", {"amount": 7, "note": "a" * 16000}, "call_0"),
+                              final("Finished"))
+        first = self.backend(model).submit(self.call, "Add three.", self.events.append, self.guard)
+        self.assertEqual(first.state, "completed")
+        second = self.backend(model).submit(following, "Continue.", self.events.append, self.guard)
+        self.assertEqual(second.state, "completed")
+        self.assertEqual((counter.total, len(counter.dispatches)), (3, 1))
+        arguments = [json.loads(item["arguments"]) for item in model.requests[-1]["input_items"]
+                     if item.get("type") == "function_call"]
+        self.assertEqual(arguments, [{"amount": 3}, {}])
+        saved = self.backend(model).inspect(following)
+        self.assertIn("a" * 16000, saved["calls"][-1]["arguments"])
+
     def test_no_tool_completion_is_persisted_without_repeating_inference(self):
         model = ScriptedModel(final("The answer is 42."))
         backend = self.backend(model)
@@ -127,6 +144,185 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(len(model.requests), 3)
         self.assertEqual(model.requests[1]["input_items"][-1]["type"], "function_call_output")
         self.assertEqual(json.loads(model.requests[2]["input_items"][-1]["output"])["result"], {"total": 11})
+
+    def test_client_post_receive_revocation_records_usage_without_disclosing_content_or_replay(self):
+        from reef.brains import CopilotModel, ModelRequestPolicy
+
+        received = []
+        usage = {"input_tokens": 7, "output_tokens": 51}
+
+        def exchange(data, deadline, limit, interrupted, check):
+            check()
+            received.append(True)
+            return {"status": "completed", "model": self.connection.model,
+                    "output": {"role": "assistant", "content": "withheld by the operator"},
+                    "usage": usage}
+
+        def guard(action, arguments):
+            return action != "model_request" or not received
+
+        model = CopilotModel(exchange)
+        backend = self.backend(model, request_policy=ModelRequestPolicy())
+        result = backend.submit(self.call, "One request.", self.events.append, guard)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_permission_revoked"))
+        self.assertEqual(result.usage, usage)
+        reopened = self.backend(model, request_policy=ModelRequestPolicy())
+        saved = reopened.inspect(self.call)
+        self.assertEqual(saved["steps"][-1]["usage"], usage)
+        self.assertFalse(saved["steps"][-1]["stream_observation"]["usage_unknown"])
+        self.assertNotIn("withheld by the operator", repr(saved))
+        self.assertEqual((self.events, saved["calls"]), ([], []))
+        self.assertEqual(reopened.resume(self.call, self.events.append, self.guard).usage, usage)
+        self.assertEqual(received, [True])
+
+    def test_control_stop_after_reply_retains_usage_without_releasing_a_tool(self):
+        from reef.brains import ModelRequestPolicy
+
+        counter, observations = self.counter(), []
+
+        class Control:
+            identity = uuid4().hex
+
+            def check(self, *args):
+                return not observations
+
+            handoff = check
+
+            def observe(self, operation, status):
+                observations.append((operation, status))
+                return False
+
+        def answer(request):
+            request["attempt"].handoff()
+            result = choose("counter.add", {"amount": 7}, "withheld-call")(request)
+            return {**result, "usage": {"input_tokens": 4, "output_tokens": 2}}
+
+        model = ScriptedModel(answer, final("Must not send"))
+        options = dict(request_policy=ModelRequestPolicy(), dispatch_control=Control())
+        backend = self.backend(model, **options)
+        result = backend.submit(self.call, "One action.", self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("failed", "dispatch_admission_denied"))
+        self.assertEqual(result.usage, {"input_tokens": 4, "output_tokens": 2})
+        reopened = self.backend(model, **options)
+        saved = reopened.inspect(self.call)
+        step, = saved["steps"]
+        self.assertEqual(observations, [(step["dispatch_id"], "known")])
+        self.assertEqual(step["usage"], result.usage)
+        self.assertFalse(step["stream_observation"]["usage_unknown"])
+        self.assertNotIn("withheld-call", repr(saved))
+        self.assertEqual(reopened.resume(self.call, self.events.append, self.guard).usage, result.usage)
+        self.assertEqual((len(model.requests), counter.dispatches, self.events), (1, [], []))
+
+    def test_observer_failure_does_not_erase_a_confirmed_tool_result(self):
+        from reef.brains import ModelRequestPolicy
+
+        counter = self.counter()
+
+        class Control:
+            identity = uuid4().hex
+
+            def check(self, *args):
+                return True
+
+            handoff = check
+
+            def observe(self, operation, status):
+                if operation in counter.operations:
+                    raise OSError("private observer detail")
+                return True
+
+        def add(request):
+            request["attempt"].handoff()
+            return choose("counter.add", {"amount": 2})(request)
+
+        def done(request):
+            request["attempt"].handoff()
+            return final("Done")
+
+        model = ScriptedModel(add, done)
+        settings = dict(dispatch_control=Control(), request_policy=ModelRequestPolicy())
+        backend = self.backend(model, **settings)
+        result = backend.submit(self.call, "Add.", self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("held", "dispatch_control_unavailable"))
+        saved = backend.inspect(self.call)
+        self.assertNotIn("private observer detail", repr(saved))
+        self.assertEqual(saved["calls"][0]["result"]["status"], "known")
+        self.assertEqual(len(model.requests), 1)
+        resumed = self.backend(model, **settings).resume(self.call, self.events.append, self.guard)
+        self.assertEqual(resumed.state, "completed")
+        self.assertEqual((counter.total, len(counter.dispatches), counter.lookups), (2, 1, []))
+
+    def test_lookup_observer_failure_keeps_the_confirmed_original_effect(self):
+        from reef.brains import ModelRequestPolicy
+        counter = self.counter()
+        counter.uncertain = True
+
+        class Control:
+            identity = uuid4().hex
+
+            def check(self, *args):
+                return True
+
+            handoff = check
+
+            def observe(self, operation, status):
+                if operation in counter.lookups:
+                    raise OSError("lookup diagnostic")
+                return True
+
+        def add(request):
+            request["attempt"].handoff()
+            return choose("counter.add", {"amount": 5})(request)
+
+        def done(request):
+            request["attempt"].handoff()
+            return final("Done")
+
+        model = ScriptedModel(add, done)
+        options = dict(dispatch_control=Control(), request_policy=ModelRequestPolicy())
+        self.assertEqual(self.backend(model, **options).submit(
+            self.call, "Add.", self.events.append, self.guard).state, "unknown")
+        backend = self.backend(model, **options)
+        result = backend.resume(self.call, self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("held", "dispatch_control_unavailable"))
+        self.assertEqual(backend.inspect(self.call)["calls"][0]["result"]["status"], "known")
+        self.assertEqual(backend.resume(self.call, self.events.append, self.guard).state, "completed")
+        self.assertEqual(counter.dispatches, counter.lookups)
+        self.assertEqual((counter.total, len(counter.dispatches)), (5, 1))
+
+    def test_verified_response_settles_before_local_rejection_or_observer_failure(self):
+        from reef.brains import ModelRequestPolicy
+
+        observed = []
+
+        class Control:
+            identity = uuid4().hex
+
+            def check(self, *args):
+                return True
+
+            handoff = check
+
+            def observe(self, operation, status):
+                observed.append(status)
+                raise OSError("private observer detail")
+
+        for size, reason in ((2048, "model_result_too_large"), (10, "dispatch_control_unavailable")):
+            def respond(request):
+                request["attempt"].handoff()
+                return final("x" * size)
+            with self.subTest(reason=reason):
+                ident = uuid4().hex
+                call = replace(self.call, operation_id=ident, turn_id=ident)
+                adapter = ScriptedModel(respond)
+                backend = self.backend(adapter, request_policy=ModelRequestPolicy(max_result_bytes=1024),
+                                       dispatch_control=Control())
+                reply = backend.submit(call, "Answer.", self.events.append, self.guard)
+                self.assertEqual((reply.state, reply.reason), ("failed", reason))
+                self.assertEqual(reply.usage, {"input_tokens": 4, "output_tokens": 2})
+                self.assertEqual(observed, ["known"])
+                observed.clear()
+                self.assertEqual((len(adapter.requests), self.events), (1, []))
 
     def test_opaque_guest_lookup_on_resume_closes_control_before_the_next_request(self):
         from reef.brains import ModelRequestPolicy
@@ -172,6 +368,39 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(result.state, "held")
         self.assertEqual(guest.lookups, guest.dispatches)
         self.assertEqual((len(model.requests), guest.total), (1, 1))
+
+    def test_only_a_proven_original_refusal_can_settle_a_guest_recovery(self):
+        class Guest(CounterAdapter):
+            name = "workspace"
+
+            def lookup(self, operation_id):
+                self.lookups.append(operation_id)
+                return Outcome("rejected", reason="invalid_workspace_path")
+
+            def operation_refused(self, operation_id, outcome):
+                return operation_id in self.dispatches and self.proven
+
+        def crash(event):
+            if event == "tool_returned":
+                raise SystemExit
+
+        for proven in (True, False):
+            with self.subTest(proven=proven):
+                guest = Guest(self.member_context)
+                guest.proven = proven
+                self.session = Session(self.member_context, [guest], authorize=lambda *_: True)
+                operation = uuid4().hex
+                call = replace(self.call, turn_id=operation, operation_id=operation)
+                model = ScriptedModel(choose("workspace.add", {"amount": -1}), final("Stopped."))
+                backend = self.backend(model, guest_workspace=True, checkpoint=crash)
+                with self.assertRaises(SystemExit):
+                    backend.submit(call, "One attempt.", self.events.append, self.guard)
+                backend = self.backend(model, guest_workspace=True)
+                backend.resume(replace(call, operation_id=uuid4().hex), self.events.append, self.guard)
+                item, = backend.inspect(call)["calls"]
+                self.assertEqual(guest.lookups, guest.dispatches)
+                self.assertEqual(len(guest.dispatches), 1)
+                self.assertEqual(item["result"]["status"], "rejected" if proven else "unknown")
 
     def test_timeout_after_a_real_tool_result_does_not_repeat_the_tool(self):
         from reef.brains import ModelRequestPolicy
@@ -670,6 +899,16 @@ class HarnessTests(unittest.TestCase):
         journal = backend.inspect(self.call)
         self.assertEqual(journal["model_steps"], 0)
         self.assertEqual(journal["steps"][0]["phase"], "not_sent")
+
+    def test_standalone_request_capacity_matches_the_managed_request_ceiling(self):
+        for size in (16, 32):
+            call = replace(self.call, turn_id=uuid4().hex, operation_id=uuid4().hex,
+                           connection=replace(self.connection, options={"max_context_bytes": size * 1024**2}))
+            backend = self.backend(ScriptedModel(final("ok")))
+            self.assertEqual(backend.submit(call, "Hello", self.events.append, self.guard).state, "completed")
+            self.assertEqual(backend.inspect(call)["settings"]["max_context_bytes"], size * 1024**2)
+        with self.assertRaises(ValueError):
+            backend.validate(replace(self.connection, options={"max_context_bytes": 32 * 1024**2 + 1}))
 
     def test_oversized_initial_context_fails_without_model_dispatch(self):
         model = ScriptedModel()

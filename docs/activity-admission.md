@@ -189,7 +189,14 @@ workers. One occupied worker leaves one available.
 
 By default the host keeps one CPU and 256 MiB for control and recovery.
 Laya and model estimates default to zero. Set them explicitly when running
-these services locally. The deployment preview covers at least the profile
+these services locally. For measured fractional CPU demand on a small host,
+`host_millicpus` can replace `host_cpus` and `worker_millicpus` can replace the
+one-core worker minimum. Each accepts 1–1000, with 1000 equal to one core.
+The local model peak still applies if higher. Only these explicit profiles
+report the CPU calculation in millicpus. For example, on a two-core host,
+500 for each leaves one full core for a single-vCPU guest. Test concurrent
+load and control responsiveness before authorizing that split.
+The deployment preview covers at least the profile
 defaults and the largest restartable RAM and vCPU values. The default
 permit ceiling is 128
 including one protected permit. A single visible CPU therefore yields zero
@@ -199,8 +206,12 @@ the host allowance.
 An authorized `measure-resources` uses live capacity to set the worker
 ceiling. It preserves explicit cost estimates. Live checks count each
 running or unresolved guest once at its configured peak or the explicit
-VM floor, whichever is higher. Charging that peak against currently
-available memory can be conservative for resident pages. Enrollment
+VM floor, whichever is higher. For running Linux guests, Core offsets the
+commitment by the proportional anonymous resident memory (`Pss_Anon`,
+rounded down to MiB) of the verified process. `resident_credit` never exceeds
+guest RAM, used host RAM or the gap below a visible cgroup availability
+ceiling. Unresolved guests, missing evidence and changed process identities
+receive zero credit. File cache receives no credit. Enrollment
 limits apply to the deployment preview. A pending allocation, ready
 guest or verified stop
 adds no live CPU or RAM charge. A new worker requires its model peak
@@ -227,8 +238,8 @@ reacquisition. Standalone foreground API-key and local runs check
 headroom before new work. They continue to use the brain journal without
 claiming a service worker. Starting a VM separately checks its CPU and RAM against
 current headroom. Neither path reserves hardware. Accounting for entire
-peaks against current availability can underestimate capacity when memory is
-already resident. Test real concurrent loads, including VM disk growth,
+peaks against current availability can underestimate capacity when resident
+memory cannot be verified. Test real concurrent loads, including VM disk growth,
 before choosing deployment values. See [Core Habitats](core-habitats.md) for
 disk allocation and snapshot requirements.
 

@@ -56,6 +56,36 @@ class AccountBrokerTests(unittest.TestCase):
         self.args = {"login_name": "alice", "operation_id": uuid4().hex}
         self.user = {**self.args, "linux_uid": 3001}
 
+    def test_broker_fragments_share_one_receive_budget(self):
+        from unittest.mock import MagicMock
+        from tools import reef_account_service as service
+        peer = MagicMock()
+        broker = MagicMock()
+        peer.recv.side_effect = [b'{"action":', b'"session",', b'"arguments":{}}\n']
+        with patch.object(service.time, "monotonic", side_effect=[0, 0, 1, 3]):
+            service._exchange(broker, peer, 1, 3001)
+        self.assertEqual(peer.recv.call_count, 2)
+        self.assertEqual([call.args[0] for call in peer.settimeout.call_args_list], [3, 2])
+        broker.handle.assert_not_called()
+
+    def test_password_rejection_preserves_first_change_for_a_fresh_session(self):
+        import subprocess
+        self.broker.call(1000, "prepare", **self.args)
+        self.broker.call(1000, "issue", **self.user)
+        old = self.broker.call(3001, "session")["result"]
+        with patch.object(self.linux, "password", side_effect=subprocess.CalledProcessError(1, "fixture")), \
+                patch("tools.reef_account_service._boundary", return_value=("boot", 140)):
+            reply = self.broker.call(3001, "change_password", password="Fixture password", epoch=old["epoch"])
+        self.assertEqual((reply["status"], reply["reason"]), ("rejected", "invalid_new_password"))
+        self.assertEqual(self.broker.handle(3001, "session", {}, ("boot", 110, "old"))["status"], "rejected")
+        fresh = self.broker.handle(3001, "session", {}, ("boot", 150, "fresh"))["result"]
+        self.assertNotEqual(fresh["epoch"], old["epoch"])
+        self.assertTrue(fresh["password_change_required"])
+        with patch.object(self.linux, "password", side_effect=subprocess.TimeoutExpired("fixture", 1)):
+            reply = self.broker.call(3001, "change_password", password="Another password", epoch=fresh["epoch"])
+        self.assertEqual(reply["status"], "unknown")
+        self.assertEqual(self.broker.call(3001, "session")["reason"], "session_revoked")
+
     def test_owner_only_new_account_one_time_credential_and_replay(self):
         for uid in (0, 1001, 2001):
             self.assertEqual(self.broker.call(uid, "prepare", **self.args)["status"], "rejected")

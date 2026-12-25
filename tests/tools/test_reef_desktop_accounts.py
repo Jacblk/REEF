@@ -14,6 +14,41 @@ URL = "http://127.0.0.1:43210/auth/start?state=" + "a" * 43
 
 
 class AccountActionTests(unittest.TestCase):
+    def test_readback_and_stop_have_capacity_while_an_account_waits(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class Client:
+            def request(self, name, **arguments):
+                if name == "account_refresh":
+                    entered.set()
+                    release.wait(5)
+                return {"status": "known"}
+
+        actions = desktop.AccountActions("unused", client_factory=lambda root: Client())
+        self.addCleanup(actions.close)
+        self.addCleanup(release.set)
+        self.assertTrue(actions.submit("account_refresh", operation_id="a" * 32))
+        self.assertTrue(entered.wait(2))
+        self.assertTrue(actions.submit("lookup", operation_id="b" * 32))
+        self.assertTrue(actions.submit("activity_stop", operation_id="c" * 32))
+        self.assertFalse(actions.submit("account_refresh", operation_id="d" * 32))
+        self.assertEqual({actions.results.get(timeout=2)["action"] for _ in range(2)}, {"lookup", "activity_stop"})
+
+    def test_missing_socket_is_a_safe_refusal_and_slow_actions_use_the_bridge_budget(self):
+        from tools import reef_desktop_bridge as bridge
+        with mock.patch("reef.core.CoreServiceClient") as factory:
+            factory.return_value.request.side_effect = FileNotFoundError("private socket name")
+            for action, bound in (("lookup", bridge.DEFAULT_TIMEOUT_SECONDS),
+                                  ("account_refresh", bridge.SLOW_TIMEOUT_SECONDS)):
+                actions = desktop.AccountActions("unused")
+                self.addCleanup(actions.close)
+                self.assertTrue(actions.submit(action, operation_id="a" * 32))
+                reply = actions.results.get(timeout=2)["reply"]
+                self.assertEqual(reply["status"], "rejected")
+                self.assertEqual(reply["reason"], "service_unavailable")
+                self.assertNotIn("private", str(reply))
+                self.assertAlmostEqual(factory.call_args.kwargs["timeout_seconds"], bound, delta=.5)
+
     def test_lost_reply_does_not_resubmit_and_close_does_not_cancel(self):
         calls = []
         entered, release = threading.Event(), threading.Event()

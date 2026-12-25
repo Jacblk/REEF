@@ -39,7 +39,6 @@ def receive(peer, limit, deadline):
             break
     if data[-1:] != b"\n" or b"\n" in data[:-1]:
         raise ValueError("Multiple service frames are not accepted")
-    value = json.loads(data, object_pairs_hook=_unique, parse_constant=_invalid_number)
-    if deadline is not None and time.monotonic() >= deadline:
-        raise TimeoutError("Local exchange deadline reached")
-    return value
+    # The wait ends on receipt of a full frame. Parsing bounded bytes must
+    # not turn an already received receipt or one-time secret into a timeout.
+    return json.loads(data, object_pairs_hook=_unique, parse_constant=_invalid_number)

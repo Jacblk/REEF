@@ -1,6 +1,8 @@
 """Member-initiated birth: capability, fail-closed review, and idempotent commit."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -138,6 +140,82 @@ class MemberInitiatedBirthTests(unittest.TestCase):
         after = {item["member_id"] for item in self.core.execute(
             "members", "list", {"cursor": "", "limit": 32})["result"]["members"]}
         self.assertEqual(after, before)
+
+    def test_member_review_cannot_block_or_undo_its_creators_withdrawal(self):
+        waiting, release = threading.Event(), threading.Event()
+
+        def choose(purpose, projection, candidates):
+            if purpose == "approve_member_birth":
+                waiting.set()
+                release.wait(8)
+            return approve_member_birth(purpose, projection, candidates)
+
+        core = self.open_with_backend(ScriptedDecisionBackend(choose))
+        parent = self.member()
+        request = dict(request_id=uuid4().hex, intent="create_member", display_name="Nova")
+        operation = uuid4().hex
+        with ThreadPoolExecutor(2) as pool:
+            review = pool.submit(core.submit_member_birth, parent, request, operation)
+            try:
+                self.assertTrue(waiting.wait(4))
+                precheck = pool.submit(core.precheck_birth_request, request["request_id"], uuid4().hex,
+                                       actor={"kind": "human"})
+                self.assertEqual(precheck.result(timeout=2)["reason"], "member_birth_backend_required")
+                cancel = pool.submit(core.withdraw_birth_request, request["request_id"], uuid4().hex,
+                                     actor={"kind": "human"})
+                self.assertEqual(cancel.result(timeout=2)["result"]["birth_state"], "withdrawn")
+            finally:
+                release.set()
+            result = review.result()
+        self.assertEqual(result["status"], "rejected")
+        self.assertEqual(core.lookup_member_birth(parent, operation), result)
+        row = core._decisions.births.member_request_row(request["request_id"])
+        self.assertEqual(row["state"], "withdrawn")
+        self.assertIsNone(row["approved_at_ns"])
+
+    def test_member_pipeline_allows_status_and_protects_an_active_registration(self):
+        core = self.open_with_backend(ScriptedDecisionBackend(approve_member_birth))
+        parent = self.member()
+        request = dict(request_id=uuid4().hex, intent="create_member", display_name="Nova")
+        waiting, release = threading.Event(), threading.Event()
+        complete = core._decisions._complete_member_birth
+
+        def paused(row):
+            waiting.set()
+            release.wait(8)
+            return complete(row)
+
+        with patch.object(core._decisions, "_complete_member_birth", paused), ThreadPoolExecutor(2) as pool:
+            registration = pool.submit(core.submit_member_birth, parent, request, uuid4().hex)
+            try:
+                self.assertTrue(waiting.wait(4))
+                status = pool.submit(core.member_birth_status, parent, request["request_id"])
+                self.assertEqual(status.result(timeout=2)["result"]["request"]["state"], "queued")
+                cancel = pool.submit(core.withdraw_birth_request, request["request_id"], uuid4().hex,
+                                     actor={"kind": "human"})
+                self.assertEqual(cancel.result(timeout=2)["reason"], "birth_commit_busy")
+            finally:
+                release.set()
+            self.assertEqual(registration.result()["result"]["birth_state"], "committed")
+
+    def test_process_loss_during_member_review_never_reissues_the_decision(self):
+        def lost(purpose, projection, candidates):
+            if purpose == "approve_member_birth":
+                raise SystemExit
+            return approve_member_birth(purpose, projection, candidates)
+
+        backend = ScriptedDecisionBackend(lost)
+        core = self.open_with_backend(backend)
+        parent = self.member()
+        request = dict(request_id=uuid4().hex, intent="create_member", display_name="Nova")
+        operation = uuid4().hex
+        with self.assertRaises(SystemExit):
+            core.submit_member_birth(parent, request, operation)
+        backend.choose = approve_member_birth
+        recovered = self.open_with_backend(backend)
+        replay = recovered.submit_member_birth(parent, request, operation)
+        self.assertEqual((replay["status"], replay["reason"]), ("unknown", "decision_unresolved"))
+        self.assertEqual([q["purpose"] for q in backend.calls].count("approve_member_birth"), 1)
 
     def test_explicit_laya_approval_runs_four_step_commit_without_nested_virt(self):
         backend = ScriptedDecisionBackend(approve_member_birth)

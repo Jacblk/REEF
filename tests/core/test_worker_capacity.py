@@ -35,6 +35,51 @@ class WorkerCapacityTests(unittest.TestCase):
     def reopen(self):
         return Core(self.root, principal="operator", host_boot=str(uuid4()))
 
+    def test_legacy_commitment_provider_keeps_its_full_memory_charge(self):
+        def commitments(context, *, status_stopped=None):
+            return [(2048, 1)]
+
+        with patch.object(self.core.habitats, "runtime_commitments", commitments):
+            report, _ = self.core._capacity({"worker_slots": 8}, 0)
+        self.assertNotIn("qemu_capacity_unknown", report["limiting_reasons"])
+        self.assertEqual(report["calculation"]["memory"]["runtime_commitments"], 2048)
+        self.assertEqual(report["calculation"]["memory"]["resident_credit"], 0)
+        self.assertGreater(report["available_slots"], 0)
+
+    def test_two_cpu_host_requires_measured_residency_and_explicit_cpu_sharing(self):
+        from reef.core._impl.worker_capacity import assess, validate_peaks
+
+        measured = host(cpus=2, free_mb=2048)
+        measured["memory"]["total_bytes"] = 4096 * 1048576
+        split = validate_peaks({"host_millicpus": 500, "worker_millicpus": 500})
+
+        def live(peaks, resident):
+            return assess(measured, self.core.profile, None, peaks=peaks, commitments=[(2048, 1, resident)])
+
+        self.assertEqual(live({}, 0)["limits"], {"cpu": 0, "memory": 0, "permits": 127})
+        self.assertEqual(live({}, 2048)["available_slots"], 0)
+        self.assertEqual(live(split, 383)["available_slots"], 0)
+        report = live(split, 384)
+        self.assertEqual(report["available_slots"], 1)
+        self.assertEqual(report["calculation"]["cpu"]["unit"], "millicpus")
+        self.assertEqual(report["calculation"]["memory"]["resident_credit"], 384)
+        self.assertEqual(live({**split, "model_cpus": 1}, 2048)["available_slots"], 0)
+        self.assertEqual(assess(measured, self.core.profile, (2048, 1), peaks=split,
+                                launching=True, occupied=1)["available_slots"], 0)
+        measured["memory"]["cgroup_available_bytes"] = 2048 * 1048576
+        self.assertEqual(live(split, 2048)["available_slots"], 0)
+        for invalid in ({"host_millicpus": True}, {"host_millicpus": 0}, {"worker_millicpus": 1001},
+                        {"host_cpus": 1, "host_millicpus": 500}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate_peaks(invalid)
+
+    def test_measurement_preserves_fractional_cpu_policy_and_charges_worker_floor(self):
+        self.sample.return_value = host(cpus=2, free_mb=4096)
+        peaks = {"host_millicpus": 500, "worker_millicpus": 500}
+        outcome = self.core.measure_resources(uuid4().hex, peaks=peaks)
+        self.assertEqual(outcome["capacity"]["usable_slots"], 3)
+        self.assertEqual(self.reopen().resource_snapshot()["capacity"]["usable_slots"], 3)
+
     def test_preflight_reports_cpu_and_memory_peaks_without_granting_workers(self):
         current = self.core.resource_snapshot()
         self.assertEqual(current["capacity"]["available_slots"], 0)

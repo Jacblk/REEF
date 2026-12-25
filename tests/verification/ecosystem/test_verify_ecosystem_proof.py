@@ -184,6 +184,37 @@ class EcosystemProofTests(ArchiveFixture):
             with self.subTest(invalid=invalid):
                 self.assertEqual(audit(self.archive([CLAIM, *invalid]))["status"], "fail")
 
+    def test_evidence_must_follow_its_claim_and_change_credit_requires_later_verification(self):
+        peer = {**CLAIM, "kind": "verification", "verifier": BOB, "operation_id": "4" * 32,
+                "confirmed": True}
+        transition = {**CLAIM, "kind": "transition", "operation_id": "5" * 32,
+                      "status": "known", "before": "pending", "after": "accepted"}
+        for evidence in (peer, transition):
+            self.assertEqual(audit(self.archive([evidence, CLAIM]))["status"], "fail")
+        for mode in ("trial", "production"):
+            for events, level in (([peer], "L0"), ([peer, transition], "L1"), ([transition, peer], "L2")):
+                with self.subTest(mode=mode, level=level):
+                    root = self.archive([CLAIM, *events], experimental_trial=True)
+                    normal = audit(root, mode=mode)
+                    self.assertEqual(normal["outcomes"]["L2"], [CLAIM["claim_id"]])
+                    self.assertEqual(normal["verified_changes"], [CLAIM["claim_id"]] if level == "L2" else [])
+                    strict = audit(root, mode=mode, require_change=True)
+                    self.assertEqual(strict["outcomes"][level], [CLAIM["claim_id"]])
+
+    def test_alternating_rejections_and_interleaved_ack_chains_are_not_dropped(self):
+        events = [action(ALICE, signature, "rejected") for signature in "dede"]
+        events.extend([ack(ALICE, BOB, "1", "0"), ack(ALICE, BOB, "4", "0"),
+                       ack(BOB, ALICE, "2", "1"), ack(BOB, ALICE, "5", "4"),
+                       ack(ALICE, BOB, "3", "2"), ack(ALICE, BOB, "6", "5")])
+        metrics = audit(self.archive(events))["metrics"]
+        self.assertEqual(metrics["refusal_loops"], 1)
+        self.assertEqual(metrics["refusal_loop_actions"], 4)
+        self.assertEqual(metrics["ack_ping_pong_loops"], 2)
+        self.assertEqual(metrics["ack_ping_pong_messages"], 6)
+        interrupted = [action(ALICE, "d", "rejected"), action(ALICE, "e"),
+                       action(ALICE, "d", "rejected")]
+        self.assertEqual(audit(self.archive(interrupted))["metrics"]["refusal_loops"], 0)
+
     def test_repeats_are_scoped_to_a_member_even_across_different_actions(self):
         result = audit(self.archive([
             action(ALICE, "d", count=2), action(BOB, "d"), action(ALICE, "e"), action(ALICE, "d"),
@@ -287,12 +318,16 @@ class EcosystemProofTests(ArchiveFixture):
         self.assertEqual(audit(self.archive(cycle))["status"], "fail")
 
     def test_an_independent_read_only_check_can_verify_an_existing_artifact(self):
-        result = audit(self.archive([
+        archive = self.archive([
             CLAIM,
             {**CLAIM, "kind": "artifact", "before_sha256": "d" * 64, "after_sha256": "d" * 64},
             {**CLAIM, "kind": "artifact_check", "observed_sha256": "d" * 64, "read_only": True},
-        ]))
+        ])
+        result = audit(archive)
         self.assertEqual(result["outcomes"], {"L0": [], "L1": [], "L2": ["1" * 32]})
+        self.assertEqual(result["verified_changes"], [])
+        strict = audit(archive, require_change=True)
+        self.assertEqual(strict["outcomes"], {"L0": ["1" * 32], "L1": [], "L2": []})
 
     def test_a_claim_cannot_use_contradictory_collaboration_histories(self):
         accepted = {**CLAIM, "kind": "transition", "operation_id": "4" * 32,

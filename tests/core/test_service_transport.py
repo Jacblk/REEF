@@ -140,6 +140,60 @@ class CoreServiceTransportTests(unittest.TestCase):
             pool.close()
         self.assertEqual(visits, [("shared", 2), ("owner", 1), ("next", 2)])
 
+    def test_complete_rpc_frame_survives_parse_deadline_but_partial_one_does_not(self):
+        from unittest.mock import Mock
+        from reef.core._impl import local_rpc
+
+        frame = b'{"answer":1}\n'
+        peer = Mock()
+        with patch.object(local_rpc, "time") as clock:
+            peer.recv.return_value = frame
+            clock.monotonic.side_effect = [1, 2]
+            self.assertEqual(local_rpc.receive(peer, len(frame), 2), {"answer": 1})
+            clock.monotonic.side_effect = [1, 2]
+            peer.recv.return_value = frame[:-1]
+            with self.assertRaises(TimeoutError):
+                local_rpc.receive(peer, len(frame), 2)
+            peer.recv.return_value = frame
+            with self.assertRaises(ValueError):
+                local_rpc.receive(peer, len(frame) - 1, None)
+
+    def test_missing_endpoint_and_oversized_frame_have_no_handoff(self):
+        from reef.core._impl import service
+        op = uuid4().hex
+        client = CoreServiceClient(self.root)
+        reply = client.request("run", operation_id=op)
+        self.assertEqual((reply["status"], reply["reason"]), ("rejected", "service_unavailable"))
+        self.assertEqual(reply["result"]["operation_id"], op)
+        with self.serving() as client, patch.object(service.socket, "socket") as connection:
+            reply = client.request("run", operation_id=op, objective="x" * service.FRAME_BYTES)
+            self.assertEqual((reply["status"], reply["reason"]), ("rejected", "service_frame_too_large"))
+            self.assertEqual(reply["result"]["operation_id"], op)
+            connection.assert_not_called()
+
+    def test_busy_mutation_declines_only_this_attempt_and_busy_read_remains_unknown(self):
+        from unittest.mock import MagicMock
+        from reef.core._impl import service
+        op = uuid4().hex
+        mock = MagicMock()
+        slot = MagicMock()
+        slot.acquire.return_value = False
+        self.addCleanup(setattr, threading.current_thread(), "name", threading.current_thread().name)
+        for action, status in (("human_remove", "rejected"), ("connection_configure", "rejected"),
+                               ("termination_stage_b", "rejected"), ("snapshot", "unknown"),
+                               ("human_departure_status", "unknown")):
+            with self.subTest(action=action):
+                peer = MagicMock()
+                request = dict(version=1, request_id=uuid4().hex, action=action, arguments={"operation_id": op})
+                peer.recv.return_value = (json.dumps(request) + "\n").encode()
+                service.CoreService._serve_peer(mock, peer, os.getuid(), {action: slot}, threading.Event(),
+                                                time.monotonic() + 3)
+                reply = json.loads(peer.sendall.call_args.args[0])
+                self.assertEqual(reply["status"], status)
+                if status == "rejected":
+                    self.assertEqual(reply["result"], {"operation_id": op, "dispatched": False})
+        mock._dispatch.assert_not_called()
+
     def test_received_fragments_do_not_restart_the_original_client_wait(self):
         from reef.core._impl import service as transport
 
@@ -209,6 +263,32 @@ class CoreServiceTransportTests(unittest.TestCase):
                 self.assertEqual(seen, ["conversation_stage"] * 2)
             finally:
                 worker.join(3)
+
+    def test_chat_and_habitat_reads_share_the_incoming_deadline_including_retries(self):
+        from reef._foundation import status_deadline
+        from reef.core._impl import chat, service as transport
+
+        with CoreService(self.core) as service:
+            human = self.core.humans.admin_id
+            for owner, method, action, arguments in (
+                    (chat, "handle", "conversation_lookup", {"operation_id": uuid4().hex}),
+                    (service, "_habitat_read", "habitat", {"member_id": uuid4().hex})):
+                with self.subTest(action=action):
+                    seen = []
+                    deadline = time.monotonic() + 1
+
+                    def load(*args, **kwargs):
+                        seen.append(status_deadline(10))
+                        if len(seen) == 1:
+                            busy = sqlite3.OperationalError("database is locked")
+                            busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                            raise busy
+                        return {"status": "known", "result": {}, "reason": None}
+
+                    with patch.object(owner, method, side_effect=load):
+                        result = service._dispatch(human, action, arguments, deadline)
+                    self.assertEqual(seen, [deadline - transport._MIN_CLIENT_WAIT_SECONDS] * 2)
+                    self.assertEqual(result["status"], "known", result)
 
     def test_waiting_for_a_slot_does_not_restart_the_lookup_budget(self):
         from reef.core._impl import service as transport

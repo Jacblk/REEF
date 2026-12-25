@@ -24,7 +24,6 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent.parent
 POLL_SECONDS = 2.0
-REQUEST_TIMEOUT_SECONDS = 3.0
 LOGIN_STATES = frozenset({"starting", "waiting", "succeeded", "cancelled", "timed_out", "failed", "unknown"})
 AUTONOMY_STATES = ("resting", "eligible", "blocked", "running", "recovery_needed", "unavailable")
 BIRTH_STATES = ("submitted", "queued", "committed", "withdrawn", "rejected")
@@ -41,11 +40,13 @@ _REASON_RE = re.compile(r"[a-z0-9_]{1,100}\Z")
 _SCOPE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 
 
-def core_client(root):
-    """Import the public service client only when a connection is requested."""
+def core_client(root, *, action="snapshot"):
+    """Share the bridge's action wait across all pages of one Tk request."""
     from reef.core import CoreServiceClient
+    from tools import reef_desktop_bridge as bridge
 
-    return CoreServiceClient(root, timeout_seconds=REQUEST_TIMEOUT_SECONDS)
+    timeout = bridge.SLOW_TIMEOUT_SECONDS if action in bridge.SLOW_ACTIONS else bridge.DEFAULT_TIMEOUT_SECONDS
+    return bridge._SnapshotReader(lambda seconds: CoreServiceClient(root, timeout_seconds=seconds), timeout)
 
 
 def _read_detail(client, action, arguments, closed):
@@ -89,52 +90,69 @@ def _read_detail(client, action, arguments, closed):
 
 
 class AccountActions:
-    """One bounded background action at a time, without implicit mutation retry."""
+    """One outstanding request per control, observation and ordinary lane."""
 
     def __init__(self, root, *, client_factory=core_client):
         self.root, self.client_factory = root, client_factory
-        self.results = queue.Queue(maxsize=1)
+        self.results = queue.Queue(maxsize=3)
         self._lock = threading.Lock()
-        self._busy = self._closed = False
+        self._busy = set()
+        self._closed = False
 
     def submit(self, action, /, **arguments):
+        from tools.reef_desktop_bridge import _lane
+        lane = _lane(action)
         with self._lock:
-            if self._closed or self._busy or not self.results.empty():
+            if self._closed or lane in self._busy:
                 return False
-            self._busy = True
-        threading.Thread(target=self._run, args=(action, arguments),
-                         name="reef-desktop-account", daemon=True).start()
+            self._busy.add(lane)
+        try:
+            threading.Thread(target=self._run, args=(action, arguments),
+                             name="reef-desktop-" + lane, daemon=True).start()
+        except RuntimeError:
+            with self._lock:
+                self._busy.discard(lane)
+            return False
         return True
 
     def _run(self, action, arguments):
+        from tools.reef_desktop_bridge import redact_arguments
         try:
-            client = self.client_factory(self.root)
+            client = (core_client(self.root, action=action) if self.client_factory is core_client
+                      else self.client_factory(self.root))
             if action in {"birth_status", "lifecycle_status", "private_state_inspect", "state_loss_disclosures"}:
                 reply = _read_detail(client, action, arguments, lambda: self._closed)
             else:
                 reply = client.request(action, **arguments)
+        except PermissionError:
+            reply = {"status": "rejected", "reason": "service_permission_denied", "result": None}
+        except (FileNotFoundError, ConnectionRefusedError):
+            reply = {"status": "rejected", "reason": "service_unavailable", "result": None}
         except Exception:
             reply = {"status": "unknown", "reason": "service_reply_unknown", "result": None}
-        # The worker consumes private notes and bodies. Only identifiers enter receipts.
-        result_arguments = {
-            key: value for key, value in arguments.items()
-            if key not in {"url", "body", "initial_note", "reviewer_note"}
-        }
         with self._lock:
-            self._busy = False
             if not self._closed:
-                self.results.put_nowait({"action": action, "arguments": result_arguments, "reply": reply})
+                self.results.put_nowait({"action": action, "arguments": redact_arguments(arguments), "reply": reply})
 
     def take_result(self):
-        try:
-            return self.results.get_nowait()
-        except queue.Empty:
-            return None
+        from tools.reef_desktop_bridge import _lane
+        with self._lock:
+            try:
+                result = self.results.get_nowait()
+            except queue.Empty:
+                return None
+            self._busy.discard(_lane(result["action"]))
+            return result
 
     def close(self):
         with self._lock:
             self._closed = True
-            self.take_result()
+            self._busy.clear()
+            while True:
+                try:
+                    self.results.get_nowait()
+                except queue.Empty:
+                    break
 
 
 def label(value, fallback="Unknown", limit=120):
@@ -2138,7 +2156,7 @@ class LifecycleController:
         if control_actions is None and isinstance(actions, AccountActions):
             control_actions = AccountActions(actions.root, client_factory=actions.client_factory)
         self._control_actions = control_actions
-        self._stage_b_pending = self._control_pending = False
+        self._regular_pending = self._control_pending = False
         self.connected = False
         self.closed = False
         self.inflight = False
@@ -2180,24 +2198,25 @@ class LifecycleController:
     @property
     def can_issue_control(self):
         return (self.connected and not self.closed and self.actions is not None and not self._control_pending
-                and (not self.inflight or (self._stage_b_pending and self._control_actions is not None)))
+                and (not self.inflight or (self._regular_pending and self._control_actions is not None)))
 
     def _submit(self, rpc_action, /, *, notice_attr="birth_notice", **arguments):
         if self.closed or not self.connected or self.actions is None:
             setattr(self, notice_attr, "Reconnect to Core before running lifecycle actions.")
             self.dirty = True
             return False
-        # A Stage B recheck can wait for the model. Keep one slot for human containment.
-        priority = rpc_action == "lifecycle_control" and self._stage_b_pending
+        # Keep one slot for human containment while a decision or status read waits.
+        priority = rpc_action == "lifecycle_control" and self._regular_pending
         worker = self._control_actions if priority else self.actions
-        if self._control_pending or worker is None or not worker.submit(rpc_action, **arguments):
+        busy = self._control_pending or (self.inflight and self._control_actions is not None and not priority)
+        if busy or worker is None or not worker.submit(rpc_action, **arguments):
             setattr(self, notice_attr, "A lifecycle request is already in progress. Please wait.")
             self.dirty = True
             return False
         if priority:
             self._control_pending = True
         else:
-            self._stage_b_pending = rpc_action == "termination_stage_b"
+            self._regular_pending = rpc_action != "lifecycle_control"
         self.inflight = True
         self.dirty = True
         return True
@@ -2459,8 +2478,8 @@ class LifecycleController:
         if self._control_pending and event.get("action") == "lifecycle_control":
             self._control_pending = False
         else:
-            self._stage_b_pending = False
-        self.inflight = self._stage_b_pending or self._control_pending
+            self._regular_pending = False
+        self.inflight = self._regular_pending or self._control_pending
         self.dirty = True
         action = event.get("action")
         arguments = event.get("arguments") or {}
@@ -2675,7 +2694,7 @@ class LifecycleController:
         self.member_inspection_by_id.clear()
         if self._control_actions is not None:
             self._control_actions.close()
-        self._stage_b_pending = self._control_pending = self.inflight = False
+        self._regular_pending = self._control_pending = self.inflight = False
         if self.actions is not None:
             self.actions.close()
 
@@ -3051,7 +3070,7 @@ class ReefDesktop:
         self.birth_items_by_id = {}
         self.hardware_consoles = {}
         self.connected = False
-        self.pending_lookup = None
+        self._account_lookup = self._stop_lookup = self._last_lookup = None
         self.next_login_poll = 0.0
         self.member_choices = {}
         self._chat_limits = {}
@@ -4354,10 +4373,9 @@ class ReefDesktop:
         import tkinter as tk
         if self.mention_popup is None:
             t = _THEME
-            self.mention_popup = tk.Toplevel(self.window)
-            self.mention_popup.overrideredirect(True)
-            self.mention_popup.transient(self.window)
-            self.mention_popup.configure(background=t["ink"], padx=1, pady=1)
+            # A separate X11 toplevel under the pointer can take focus while
+            # mapping. Keep this list in the composer's existing focus scope.
+            self.mention_popup = tk.Frame(self.window, background=t["ink"], padx=1, pady=1)
             self.mention_list = tk.Listbox(
                 self.mention_popup, exportselection=False, height=6, width=52, takefocus=0,
                 background=t["surface"], foreground=t["ink"],
@@ -4383,7 +4401,14 @@ class ReefDesktop:
             self.mention_list.activate(0)
         else:
             self.mention_list.insert("end", "No matching current members")
-        self.mention_popup.geometry(f"+{self.chat_composer.winfo_rootx()}+{self.chat_composer.winfo_rooty() - 135}")
+        x = self.chat_composer.winfo_rootx() - self.window.winfo_rootx()
+        y = self.chat_composer.winfo_rooty() - self.window.winfo_rooty()
+        width = self.mention_list.winfo_reqwidth() + 2
+        height = self.mention_list.winfo_reqheight() + 2
+        left = max(0, min(x, self.window.winfo_width() - width))
+        top = y - height - 4 if y >= height + 4 else y + self.chat_composer.winfo_height() + 4
+        self.mention_popup.place(x=left, y=max(0, min(top, self.window.winfo_height() - height)))
+        self.mention_popup.lift()
 
     def keep_composer_focus(self, event=None):
         """The mention list is a display. Typing and the IME stay in the composer."""
@@ -5060,7 +5085,7 @@ class ReefDesktop:
         else:
             self.activity_notice.set("No current activity is confirmed for this member." if resources else
                                      "Current activity is unavailable.")
-        enabled = (self.connected and self.actions is not None and self.pending_lookup is None
+        enabled = (self.connected and self.actions is not None and self.pending_stop is None
                    and self.activity_target is not None and self.activity_target["stop_state"] == "none")
         self.stop_button.configure(state="normal" if enabled else "disabled")
 
@@ -5795,11 +5820,16 @@ class ReefDesktop:
         self.lifecycle.continue_after_state_loss(member["member_id"], is_sealed=False)
         self.render_member_lifecycle()
 
+    @property
+    def pending_lookup(self):
+        if self._account_lookup and self._stop_lookup == self._last_lookup:
+            return self._account_lookup
+        return self._stop_lookup or self._account_lookup
+
     def stop_activity(self):
         # Use the activity already displayed. Do not replace it with a current
         # server-side "latest activity" if the selection or reply has gone stale.
-        if (not self.connected or self.actions is None or self.pending_stop
-                or self.pending_lookup or self.activity_target is None):
+        if not self.connected or self.actions is None or self.pending_stop or self.activity_target is None:
             return
         arguments = {"member_id": self.activity_target["member_id"],
                      "operation_id": new_activity_operation_id(self.last_snapshot),
@@ -5834,12 +5864,12 @@ class ReefDesktop:
                 self.activity_notice.set(message)
             else:
                 self.activity_notice.set("Original stop was refused: " + label(outcome.get("reason")))
-            self.pending_lookup = self.pending_stop = None
-        elif reply.get("status") == "rejected":
+            self._stop_lookup = self.pending_stop = None
+        elif action != "lookup" and reply.get("status") == "rejected":
             self.activity_notice.set("Stop refused: " + label(reply.get("reason")))
-            self.pending_lookup = self.pending_stop = None
+            self._stop_lookup = self.pending_stop = None
         else:
-            self.pending_lookup = pending["operation_id"]
+            self._stop_lookup = pending["operation_id"]
             self.activity_notice.set("Inspecting the original stop command; no replacement command will be sent.")
         self.update_account_controls()
         self.poller.refresh()
@@ -5939,12 +5969,14 @@ class ReefDesktop:
         if type(reply) is not dict or reply.get("status") not in {"known", "unknown", "rejected"}:
             reply = {"status": "unknown", "result": None}
         result = reply.get("result")
-        if action == "activity_stop" or action == "lookup" and self.pending_stop:
+        if action == "activity_stop" or action == "lookup" and arguments.get("operation_id") == self._stop_lookup:
             self.apply_stop_result(action, arguments, reply)
             return
         if action == "lookup":
+            if arguments.get("operation_id") != self._account_lookup:
+                return
             if reply["status"] == "known" and type(result) is dict and result.get("state") == "settled":
-                self.pending_lookup = None
+                self._account_lookup = None
                 outcome = result.get("outcome", {})
                 outcome_result = outcome.get("result")
                 authorization = outcome_result.get("authorization") if type(outcome_result) is dict else None
@@ -5963,12 +5995,12 @@ class ReefDesktop:
                         "account_refresh": "Session refresh accepted. Waiting for the original result."}
             self.account_notice.set(messages.get(action, "Account action confirmed."))
             if action in {"account_refresh", "account_verify"}:
-                self.pending_lookup = arguments["operation_id"]
+                self._account_lookup = arguments["operation_id"]
             if action == "account_register":
                 self.account_alias.set("")
         elif reply["status"] == "unknown":
-            self.pending_lookup = arguments["operation_id"]
-            self.account_notice.set("Account action result unknown. Inspecting original operation: " + self.pending_lookup)
+            self._account_lookup = arguments["operation_id"]
+            self.account_notice.set("Account action result unknown. Inspecting original operation " + self._account_lookup)
         else:
             self.account_notice.set("Account action rejected: " + label(reply.get("reason")))
         self.update_account_controls()
@@ -5986,8 +6018,9 @@ class ReefDesktop:
                 self.apply_account_result(event)
             if self.connected and time.monotonic() >= self.next_login_poll:
                 self.next_login_poll = time.monotonic() + POLL_SECONDS
-                if self.pending_lookup:
-                    self.actions.submit("lookup", operation_id=self.pending_lookup)
+                operation_id = self.pending_lookup
+                if operation_id and self.actions.submit("lookup", operation_id=operation_id):
+                    self._last_lookup = operation_id
         self.chat.tick()
         self.render_chat()
         if self.lifecycle.tick() or self.lifecycle.dirty:

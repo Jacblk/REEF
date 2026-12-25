@@ -122,6 +122,7 @@ class AccountBroker:
                 or info.st_nlink != 1 or info.st_mode & 0o077):
             raise PermissionError("Unsafe broker storage")
         with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS accounts(
                   login_name TEXT PRIMARY KEY, uid INTEGER UNIQUE, creation TEXT UNIQUE,
@@ -151,6 +152,7 @@ class AccountBroker:
         guard = nullcontext() if action in ("login_ready", "session") else self.lock
         with guard, closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA secure_delete=ON")
             try:
                 with db:
@@ -200,7 +202,17 @@ class AccountBroker:
             return _reply("rejected", "ssh_policy_mismatch")
         db.execute("UPDATE accounts SET epoch=NULL WHERE uid=?", (uid,))
         db.commit()
-        self.linux.password(user["login_name"], password)
+        try:
+            self.linux.password(user["login_name"], password)
+        except subprocess.CalledProcessError as error:
+            if error.returncode <= 0 or self.linux.uid(user["login_name"], user["marker"]) != uid:
+                raise
+            # Single-user helper reported a failure. Require fresh SSH
+            # authentication, even if PAM changed state before returning.
+            # Preserve the first-change requirement and fence every old login.
+            db.execute("UPDATE accounts SET epoch=?,boot=?,issued_tick=?,changing_process=NULL "
+                       "WHERE uid=?", (secrets.token_hex(16), *_boundary(), uid))
+            return _reply("rejected", "invalid_new_password")
         epoch = secrets.token_hex(16)
         db.execute("UPDATE accounts SET epoch=?,initial_digest=NULL,boot=?,issued_tick=?,changing_process=? "
                    "WHERE uid=?", (epoch, *_boundary(), origin[2] if origin else None, uid))
@@ -301,16 +313,27 @@ class AccountBroker:
 
 def _exchange(broker, peer, pid, uid):
     with peer:
-        peer.settimeout(3)
+        deadline = time.monotonic() + 3
         try:
-            with peer.makefile("rb") as stream:
-                line = stream.readline(4097)
-            if len(line) > 4096 or not line.endswith(b"\n"):
+            line = bytearray()
+            while b"\n" not in line and len(line) < 4096:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                peer.settimeout(remaining)
+                part = peer.recv(4096 - len(line))
+                if not part:
+                    return
+                line.extend(part)
+            if not line.endswith(b"\n") or b"\n" in line[:-1]:
                 return
             message = json.loads(line)
             action = message["action"]
             origin = _login_origin(pid) if action in ("session", "change_password") else None
+            if time.monotonic() >= deadline:
+                return
             answer = broker.handle(uid, action, message["arguments"], origin)
+            peer.settimeout(3)
             peer.sendall(json.dumps(answer).encode() + b"\n")
         except (OSError, TypeError, ValueError, KeyError, IndexError, RecursionError, sqlite3.Error):
             return

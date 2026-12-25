@@ -108,6 +108,31 @@ class DeepSeekResponsesTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 DeepSeekResponsesModel(self.broker, max_output_tokens=invalid, transport=self.transport)
 
+    def test_direct_step_sizes_the_stream_from_the_output_actually_requested(self):
+        mib = 1024**2
+        for tokens, options, body, event in (
+                (None, {}, 4, 2), (32768, {}, 16, 8), (65536, {}, 32, 8),
+                (8192, {"max_response_bytes": 64 * mib}, 64, 2),
+                (8192, {"max_response_bytes": 64 * mib, "max_event_bytes": 12 * mib}, 64, 12)):
+            with self.subTest(tokens=tokens, options=options):
+                self.step(max_output_tokens=tokens, **options)
+                request = self.requests[-1]
+                self.assertEqual(request["settings"]["max_response_bytes"], body * mib)
+                self.assertEqual(request["options"]["stop_body"].max_event_bytes, event * mib)
+                self.assertNotIn("attempt", request["settings"])
+
+    def test_direct_result_limit_retains_usage_and_invalid_limits_never_reach_transport(self):
+        for field in ("max_response_bytes", "max_event_bytes", "max_result_bytes"):
+            with self.subTest(field=field), self.assertRaisesRegex(ModelStepError, "model_request_invalid"):
+                self.step(**{field: True})
+        self.assertEqual(self.requests, [])
+        self.response["output"][0]["content"][0]["text"] = "a" * 1024
+        with self.assertRaisesRegex(ModelStepError, "model_result_too_large") as caught:
+            self.step(max_result_bytes=1024)
+        self.assertEqual(caught.exception.confirmed_usage, {"input_tokens": 9, "output_tokens": 3})
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.step(max_result_bytes=2048)["output"], self.response["output"])
+
     def test_context_metadata_uses_fixed_key_and_reserves_configured_output(self):
         self.data = json.dumps({"object": "list", "data": [{"id": "deepseek-flash",
             "context_window": 1048576, "max_output_tokens": 393216}]}).encode()

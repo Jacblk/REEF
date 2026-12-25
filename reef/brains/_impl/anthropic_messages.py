@@ -82,6 +82,7 @@ class _AnthropicStreamTerminal(EventStream):
         self.usage: dict[str, int] = {}
         self.blocks: dict[int, dict[str, Any]] = {}
         self.partial_json: dict[int, list[str]] = {}
+        self.text_parts: dict[int, list[str]] = {}
         self.closed: set[int] = set()
 
     def receive(self, event):
@@ -120,6 +121,8 @@ class _AnthropicStreamTerminal(EventStream):
             if cb.get("type") == "text" and type(cb.get("text", "")) is not str:
                 raise ValueError("Invalid initial text")
             self.blocks[idx] = dict(cb)
+            if cb.get("type") == "text":
+                self.text_parts[idx] = [cb.get("text", "")]
             if cb.get("type") == "tool_use":
                 self.partial_json[idx] = []
         elif kind == "content_block_delta":
@@ -132,7 +135,7 @@ class _AnthropicStreamTerminal(EventStream):
                 piece = delta.get("text")
                 if self.blocks[idx].get("type") != "text" or type(piece) is not str:
                     raise ValueError("invalid text_delta")
-                self.blocks[idx]["text"] = str(self.blocks[idx].get("text") or "") + piece
+                self.text_parts[idx].append(piece)
             elif dkind == "input_json_delta":
                 piece = delta.get("partial_json")
                 if idx not in self.partial_json or type(piece) is not str:
@@ -167,6 +170,8 @@ class _AnthropicStreamTerminal(EventStream):
         if self.stop_reason == "refusal":
             raise StreamTerminalFailure("refusal")
 
+        for idx, parts in self.text_parts.items():
+            self.blocks[idx]["text"] = "".join(parts)
         ordered_blocks = list(self.blocks.values())
         truncated = self.stop_reason in {"max_tokens", "model_context_window_exceeded", "pause_turn"}
         if truncated:
@@ -205,7 +210,7 @@ def parse_anthropic_sse(stream: bytes) -> dict[str, Any]:
     return _AnthropicStreamTerminal().parse(stream)
 
 
-class AnthropicMessagesModel:
+class AnthropicMessagesModel(inference.BuiltinAdapter):
     """One bounded API-key step over the Anthropic Messages SSE API (pure stdlib)."""
 
     endpoint = "https://api.anthropic.com/v1/messages"
@@ -214,7 +219,7 @@ class AnthropicMessagesModel:
 
     default_output_tokens = 8192
     catalog_suffix = "/messages"
-    supports_request_policy = True
+    supports_response_limits = True
     supports_controlled_handoff = True
     reasoning_efforts = ("low", "medium", "high", "max")
 
@@ -265,10 +270,12 @@ class AnthropicMessagesModel:
         credential_ref: str | None = None,
         guard: Any,
         timeout_seconds: float = 60,
-        max_response_bytes: int = 2097152,
+        max_response_bytes: int | None = None,
         interrupted: Any = lambda: False,
         max_output_tokens: int | None = None,
         attempt: inference.Attempt | None = None,
+        max_event_bytes: int | None = None,
+        max_result_bytes: int | None = None,
     ) -> dict[str, Any]:
         del credential_ref
         if (
@@ -276,7 +283,7 @@ class AnthropicMessagesModel:
             or not valid_model_name(model, allow_slash=True)
             or type(input_items) is not list
             or type(tools) is not list
-            or not inference.valid(timeout_seconds, max_response_bytes, attempt)
+            or not inference.valid(timeout_seconds, max_response_bytes, attempt, max_event_bytes, max_result_bytes)
             or not callable(guard)
             or not callable(interrupted)
             or (
@@ -354,4 +361,6 @@ class AnthropicMessagesModel:
         }
         return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
                               inference.settings(timeout_seconds, max_response_bytes, attempt),
-                              guard, model, interrupted, _AnthropicStreamTerminal(), lease.access_token)
+                              guard, model, interrupted, _AnthropicStreamTerminal(), lease.access_token,
+                              output_tokens=budget, max_event_bytes=max_event_bytes,
+                              max_result_bytes=max_result_bytes)

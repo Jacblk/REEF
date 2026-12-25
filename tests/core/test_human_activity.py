@@ -1,6 +1,9 @@
 """Human activity admission and original-operation recovery with offline transports."""
 
+from contextlib import closing
+from functools import partial
 import json
+import sqlite3
 import threading
 import unittest
 from unittest.mock import patch
@@ -447,6 +450,94 @@ class HumanActivityTests(unittest.TestCase):
             wake = service.request("conversation_lookup", operation_id=send)["result"]["wake"]
             self.assertEqual((wake["operation_id"], wake["state"]), (op, "ended"))
         self.assertEqual(len(self.model_requests), 2)
+
+    def collide_with_grant(self, grant, *args, **options):
+        with closing(sqlite3.connect(self.core._resources.path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            return grant(*args, **options)
+
+    def test_one_busy_grant_before_handoff_keeps_the_original_run(self):
+        with CoreService(self.core) as service:
+            member, op = self.member(), uuid4().hex
+            args = dict(member_id=member, operation_id=op, objective="One run")
+            grant = self.core._resources.admit
+            attempts = []
+
+            def collide_once(*values, **options):
+                attempts.append(values[2])
+                if len(attempts) == 1:
+                    return self.collide_with_grant(grant, *values, **options)
+                return grant(*values, **options)
+
+            self.steps.append(self.final("Done"))
+            with patch.object(self.core._resources, "admit", side_effect=collide_once):
+                accepted = service.request("run", **args)
+            self.assertEqual(accepted["result"]["state"], "accepted", accepted)
+            self.assertEqual(attempts, [op, op])
+            done = self.wait_receipt(service, op, "settled")
+            self.assertEqual(done["outcome"]["operation_state"], "completed", done)
+            self.assertEqual(service.request("run", **args)["result"], done)
+        self.assertEqual(len(self.model_requests), 1)
+        self.assertIsNone(self.core._resources.owner(member))
+
+    def test_persistent_busy_grant_keeps_the_intent_without_replaying_it(self):
+        with CoreService(self.core) as service:
+            op = uuid4().hex
+            args = dict(member_id=self.member(), operation_id=op, objective="Stay unresolved")
+            grant = self.core._resources.admit
+            with patch.object(self.core._resources, "admit", side_effect=partial(
+                    self.collide_with_grant, grant)) as attempts:
+                interrupted = service.request("run", **args)
+            self.assertEqual(interrupted["result"]["state"], "unknown", interrupted)
+            self.assertEqual(attempts.call_count, 2)
+            self.assertEqual(service.request("run", **args), interrupted)
+            self.assertEqual(self.core.resource_snapshot()["activities"], [])
+        with CoreService(self.reopen()) as service:
+            recovered = service.request("lookup", operation_id=op)["result"]
+            self.assertEqual(recovered["outcome"]["operation_state"], "not_started", recovered)
+        self.assertEqual(self.model_requests, [])
+
+    def test_busy_with_unconfirmed_resource_history_never_retries_the_grant(self):
+        with CoreService(self.core) as service:
+            member, op = self.member(), uuid4().hex
+            ledger = self.core._resources
+            grant, lookup = ledger.admit, ledger.lookup
+            collided = False
+
+            def fail(*args, **options):
+                nonlocal collided
+                collided = True
+                return self.collide_with_grant(grant, *args, **options)
+
+            def read(original):
+                if collided and original == op:
+                    return {"status": "unknown", "reason": "resource_archive_invalid"}
+                return lookup(original)
+
+            with patch.object(ledger, "lookup", side_effect=read), patch.object(
+                    ledger, "admit", side_effect=fail) as attempts:
+                result = service.request("run", member_id=member, operation_id=op, objective="Unconfirmed")
+            self.assertEqual(attempts.call_count, 1)
+            self.assertEqual(result["result"]["state"], "unknown", result)
+        self.assertEqual(self.model_requests, [])
+
+    def test_busy_after_grant_commit_never_retries_the_reservation(self):
+        with CoreService(self.core) as service:
+            member, op = self.member(), uuid4().hex
+            grant = self.core._resources.admit
+
+            def lost_ack(*values, **options):
+                grant(*values, **options)
+                error = sqlite3.OperationalError("Lost grant acknowledgement")
+                error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise error
+
+            with patch.object(self.core._resources, "admit", side_effect=lost_ack) as attempts:
+                result = service.request("run", member_id=member, operation_id=op, objective="No send")
+            self.assertEqual(attempts.call_count, 1)
+            self.assertEqual(result["result"]["outcome"]["operation_state"], "not_started", result)
+            self.assertIsNone(self.core._resources.owner(member))
+        self.assertEqual(self.model_requests, [])
 
     def test_late_thread_after_start_error_cannot_execute(self):
         member = self.member()

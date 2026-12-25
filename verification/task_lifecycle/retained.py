@@ -1,6 +1,6 @@
-"""Bounded byte ingestion for the two 64 MiB task proof formats."""
+"""Bounded byte ingestion for task proofs and frozen recovery source trees."""
 
-from hashlib import sha256
+from hashlib import file_digest, sha256
 
 
 LIMIT = 64 << 20
@@ -37,4 +37,22 @@ def seal(members, locate):
             digest.update(block)
             count += len(block)
         if expected != {"bytes": count, "sha256": digest.hexdigest()}:
+            raise ValueError("Proof member bytes differ from the sealed manifest")
+
+
+def seal_recovery(members, actual):
+    """Budget frozen sources together. Other recovery artifacts have separate formats."""
+    if any(path.is_symlink() or path.resolve() != path for path in actual.values()):
+        raise ValueError("Redirected recovery proof member")
+    sources = {name: item for name, item in members.items() if name.startswith("source/")}
+    seal(sources, actual.__getitem__)
+    for name, path in actual.items():
+        if name in sources:
+            continue
+        size = path.stat().st_size
+        if name == "source-manifest.json" and size > LIMIT:
+            raise ValueError("Source inventory exceeds its retained-byte ceiling")
+        with path.open("rb") as source:
+            digest = file_digest(source, "sha256").hexdigest()
+        if members[name] != {"bytes": size, "sha256": digest}:
             raise ValueError("Proof member bytes differ from the sealed manifest")

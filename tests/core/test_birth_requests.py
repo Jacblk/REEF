@@ -1,5 +1,6 @@
 """Complete D01/H7 (B56-B60) and D01/H8 (B61) birth-request contract tests."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.capabilities import Context
@@ -630,6 +632,136 @@ class BirthRequestTests(unittest.TestCase):
         self.assertIn(w_timeout["request_id"], timed["result"]["timed_out_request_ids"])
         self.assertFalse((self.root / "decisions" / "initial_notes" / f"{w_timeout['request_id']}.json").exists())
         self.assertFalse((self.root / "decisions" / "reviewer_notes" / f"{w_timeout['request_id']}.json").exists())
+
+    def test_submit_replays_the_operation_receipt_after_a_lost_consultation(self):
+        self.provision()
+        backend = ScriptedDecisionBackend(lambda *args: "queue")
+        core = self.open_core(decision_model=backend)
+        for action in ("submit_birth", "queue_birth"):
+            with self.subTest(action=action):
+                operation, request = self.op(), self.make_request()
+
+                def submit():
+                    return core.execute_decision(action, operation, actor=HUMAN, request=request)
+
+                with patch.object(core._decisions.births, "_run_precheck", side_effect=RuntimeError("lost")):
+                    with self.assertRaisesRegex(RuntimeError, "lost"):
+                        submit()
+                replay = submit()
+                self.assertEqual((replay["status"], replay["reason"]), ("unknown", "decision_unresolved"))
+                with closing(sqlite3.connect(core._decisions.births.path)) as db:
+                    self.assertEqual(db.execute("SELECT settled FROM birth_operations WHERE operation_id=?",
+                                                (operation,)).fetchone()[0], 0)
+                current = core.birth_request_status(request["request_id"])["result"]["request"]
+                self.assertEqual(current["state"], "submitted")
+        self.assertFalse(backend.calls)
+
+    def test_precheck_rechecks_the_queue_revision_and_preserves_the_receipt(self):
+        self.provision()
+        entered, release = threading.Event(), threading.Event()
+        first, other, operation = self.op(), self.op(), self.op()
+
+        def choose(purpose, projection, candidates):
+            if projection["request_id"] == first:
+                if len(backend.calls) == 1:
+                    return "defer"
+                entered.set()
+                release.wait(8)
+            return "queue"
+
+        backend = ScriptedDecisionBackend(choose)
+        core = self.open_core(decision_model=backend)
+        core.submit_birth_request(self.make_request(first), actor=HUMAN)
+        with ThreadPoolExecutor(2) as pool:
+            check = pool.submit(core.precheck_birth_request, first, operation, actor=HUMAN)
+            try:
+                self.assertTrue(entered.wait(3))
+                pending = pool.submit(core.submit_birth_request, self.make_request(other), actor=HUMAN)
+                self.assertEqual(pending.result(timeout=2)["result"]["birth_state"], "queued")
+            finally:
+                release.set()
+            stale = check.result()
+        self.assertEqual(stale["reason"], "decision_snapshot_changed")
+        self.assertEqual(stale["result"]["birth_state"], "submitted")
+        self.assertEqual(core.precheck_birth_request(first, operation, actor=HUMAN), stale)
+        self.assertEqual(core.birth_request_status()["result"]["queue"], [other])
+        self.assertEqual(len(backend.calls), 3)
+
+    def test_reorder_discards_a_selection_after_only_the_ledger_changes(self):
+        self.provision()
+        revision = 1
+
+        def choose(purpose, projection, candidates):
+            nonlocal revision
+            if purpose == "birth_queue_order":
+                revision += 1
+                return candidates[1]["id"]
+            return "queue"
+
+        backend = ScriptedDecisionBackend(choose)
+        core = self.open_core(decision_model=backend)
+        queue = [self.op(), self.op()]
+        for request in queue:
+            core.submit_birth_request(self.make_request(request), actor=HUMAN)
+        operation = self.op()
+        with patch.object(core._decisions.births, "_resource_revision", lambda: revision):
+            stale = core.reorder_birth_queue(operation, actor=HUMAN)
+            self.assertEqual(stale["reason"], "decision_snapshot_changed")
+            self.assertEqual(core.reorder_birth_queue(operation, actor=HUMAN), stale)
+        self.assertEqual(core.birth_request_status()["result"]["queue"], queue)
+        self.assertEqual(len(backend.calls), 3)
+
+    def test_slow_precheck_cannot_block_or_reverse_withdrawal(self):
+        self.provision()
+        entered, release = threading.Event(), threading.Event()
+        request = self.make_request(initial_note="Private")
+        rid = request["request_id"]
+
+        def choose(purpose, projection, candidates):
+            entered.set()
+            release.wait(8)
+            return "queue"
+
+        core = self.open_core(decision_model=ScriptedDecisionBackend(choose))
+        with ThreadPoolExecutor(2) as pool:
+            checking = pool.submit(core.submit_birth_request, request, actor=HUMAN)
+            try:
+                self.assertTrue(entered.wait(3))
+                withdrawn = pool.submit(core.withdraw_birth_request, rid, self.op(), actor=HUMAN)
+                self.assertEqual(withdrawn.result(timeout=2)["result"]["birth_state"], "withdrawn")
+            finally:
+                release.set()
+            self.assertEqual(checking.result()["reason"], "birth_already_withdrawn")
+        self.assertEqual(core.birth_request_status()["result"]["queue"], [])
+        self.assertEqual(self.members(core), [])
+
+    def test_an_unrelated_request_can_progress_during_review_without_committing_a_stale_selection(self):
+        self.provision()
+        entered, release = threading.Event(), threading.Event()
+
+        def choose(purpose, projection, candidates):
+            if purpose == "birth_recheck":
+                entered.set()
+                release.wait(8)
+            return candidates[0]["id"]
+
+        backend = ScriptedDecisionBackend(choose)
+        core = self.open_core(decision_model=backend)
+        rid, approval = self.op(), self.op()
+        core.submit_birth_request(self.make_request(rid), actor=HUMAN)
+        with ThreadPoolExecutor(2) as pool:
+            checking = pool.submit(core.approve_birth_request, rid, approval, actor=HUMAN)
+            try:
+                self.assertTrue(entered.wait(3))
+                other = pool.submit(core.submit_birth_request, self.make_request(), actor=HUMAN)
+                self.assertEqual(other.result(timeout=2)["result"]["birth_state"], "queued")
+            finally:
+                release.set()
+            stale = checking.result()
+        self.assertEqual(stale["reason"], "decision_snapshot_changed")
+        self.assertEqual(core.approve_birth_request(rid, approval, actor=HUMAN), stale)
+        self.assertEqual([q["purpose"] for q in backend.calls].count("birth_recheck"), 1)
+        self.assertEqual(self.members(core), [])
 
     def test_global_queue_ordering_and_concurrent_serial_commits(self):
         # Part A: FIFO order, Laya reorder, human selection, direct non-head approval

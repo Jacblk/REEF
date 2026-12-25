@@ -1,9 +1,11 @@
 """Connect original brain operations to durable account and execution grants."""
 
 import hashlib
+import sqlite3
 
 from reef.capabilities.contracts import COMMAND_BYTES, CommandSpec, Field, Outcome, json_copy
-from reef._foundation import digest
+from reef._foundation import control_waits, digest
+from reef._state_storage import failure_state
 from reef.brains import BrainsAdapter, ModelRequestPolicy, ModelStepError, RefreshUnknown
 
 from .accounts import identifier, reply
@@ -303,6 +305,25 @@ def operate(core, member_id, action, **options):
         _settle(core, original_id, reply("unknown", reason="activity_execution_interrupted"),
                 worker_command=operation_id)
         raise
+
+
+def reserve_new_run(core, member_id, operation_id, objective, *, require_habitat, deadline):
+    """Finish a just-written human intent before any worker can start."""
+    def attempt():
+        return reserve(core, member_id, operation_id, objective, request_kind="human",
+                       require_habitat=require_habitat)
+
+    try:
+        return attempt()
+    except sqlite3.OperationalError as error:
+        # Recheck once under the caller's existing control deadline. A grant,
+        # refusal or unreadable ledger cannot prove a clean first attempt.
+        if failure_state(error) != "busy":
+            raise
+        with control_waits(deadline):
+            if not _unrecorded(core._resources.lookup(operation_id)):
+                raise
+            return attempt()
 
 
 def reserve(core, member_id, operation_id, objective, *, recovering_turn=False, request_kind="human",

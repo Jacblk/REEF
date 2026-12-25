@@ -6,7 +6,9 @@ import json
 import os
 import re
 from pathlib import Path
+import select
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -15,7 +17,7 @@ import sys
 import time
 from uuid import UUID
 
-from reef._foundation import canonical, safe_directory, unix_socket_address
+from reef._foundation import canonical, safe_directory, status_deadline, unix_socket_address
 from .deployments import binary_digest
 from .network import check_descriptors, check_ports_free, validate_ports
 from .snapshots import check_disks, checked_file
@@ -176,9 +178,10 @@ class LinuxQemuDriver:
     socket_path_limit = 107  # Linux sockaddr_un.sun_path includes the trailing NUL.
 
     def __init__(self, *, qemu_binary="qemu-system-x86_64", timeout_seconds=5, managed_guests=False,
-                 graceful_stop_seconds=None):
-        if type(managed_guests) is not bool:
+                 graceful_stop_seconds=None, restrict_network=False):
+        if type(managed_guests) is not bool or type(restrict_network) is not bool:
             raise ValueError("Invalid guest management mode")
+        self.restrict_network = restrict_network
         if graceful_stop_seconds is not None and (
                 type(graceful_stop_seconds) not in (int, float) or graceful_stop_seconds <= 0):
             raise ValueError("Invalid graceful stop timeout")
@@ -231,12 +234,13 @@ class LinuxQemuDriver:
         if allocation.qemu_sha256 is not None and binary_digest(binary) != allocation.qemu_sha256:
             raise ValueError("qemu_binary_changed")
         cpu = "host" if allocation.nested_virtualization else "host,-vmx,-svm"
+        network = "user,id=reefnet," + ("restrict=on," if self.restrict_network else "")
         return [binary, "-no-user-config", "-nodefaults", "-display", "none",
                 "-machine", "q35,accel=kvm,dump-guest-core=off,mem-merge=off", "-cpu", cpu,
                 "-m", str(allocation.memory_mb), "-smp", str(allocation.vcpus),
                 "-name", "reef-" + allocation.member_id, "-uuid", allocation.vm_uuid,
                 "-fw_cfg", "name=opt/reef/member,file=" + option(binding),
-                "-netdev", "user,id=reefnet," + ",".join(rules),
+                "-netdev", network + ",".join(rules),
                 "-device", "virtio-net-pci,netdev=reefnet",
                 "-serial", "null", "-chardev", "socket,id=reefctl,path=" + option(allocation.control_path)
                     + ",server=on,wait=off", "-serial", "chardev:reefctl",
@@ -340,12 +344,32 @@ class LinuxQemuDriver:
         finally:
             connection.close()
 
+    @staticmethod
+    def resident_memory_mb(allocation):
+        """Count proportional anonymous pages only for the same observed QEMU process."""
+        pid = allocation.pid
+        expected = {"pid": pid, "process_start": allocation.process_start, "host_boot": allocation.host_boot}
+        try:
+            if pid is None or process_identity(pid) != expected:
+                return 0
+            rollup = (Path("/proc") / str(pid) / "smaps_rollup").read_text(encoding="ascii")
+            values = re.findall(r"^Pss_Anon:[ \t]+([0-9]+) kB$", rollup, re.MULTILINE)
+            if len(values) == 1 and process_identity(pid) == expected:
+                return min(allocation.memory_mb, int(values[0]) // 1024)
+        except (OSError, ValueError):
+            pass
+        return 0
+
     def observe(self, allocation, timeout=None):
         child = _CHILDREN.get(allocation.start_id)
         if child is not None and child.poll() is not None:
             del _CHILDREN[allocation.start_id]
         try:
-            with self._qmp(allocation, timeout=timeout) as qmp:
+            ceiling = self.timeout if timeout is None else min(self.timeout, timeout)
+            remaining = status_deadline(ceiling) - time.monotonic()
+            if remaining <= 0:
+                return {"state": "unknown", "reason": "original_qemu_unconfirmed"}
+            with self._qmp(allocation, timeout=remaining) as qmp:
                 status = qmp.command("query-status")
                 if status.get("running") is True and status.get("status") == "running":
                     return {"state": "running", **qmp.identity}
@@ -405,14 +429,81 @@ class LinuxQemuDriver:
                 return last
             time.sleep(.02)
 
-    def _send_qmp_stop(self, allocation, command, *, authorize):
-        with self._qmp(allocation) as qmp:
+    def _send_qmp_stop(self, allocation, command, *, authorize, timeout=None):
+        with self._qmp(allocation, timeout=timeout) as qmp:
             if authorize() is not True:
                 raise PermissionError("Current habitat stop authority unavailable")
             try:
                 qmp.command(command)
             except (OSError, ValueError):
                 pass
+
+    @staticmethod
+    def _pidfd_supported(pid):
+        return (type(pid) is int and pid > 1 and pid != os.getpid()
+                and callable(getattr(os, "pidfd_open", None))
+                and callable(getattr(signal, "pidfd_send_signal", None)))
+
+    def matches_process(self, allocation, *, proc=Path("/proc")):
+        """Rebind a lost QMP connection to the original executable and VM identity."""
+        pid = allocation.pid
+        if (not self._pidfd_supported(pid) or type(allocation.start_id) is not str
+                or not allocation.process_start or not allocation.host_boot):
+            return False
+        expected = {"pid": pid, "process_start": allocation.process_start, "host_boot": allocation.host_boot}
+        try:
+            if (process_identity(pid) != expected or str(UUID(allocation.start_id)) != allocation.vm_uuid):
+                return False
+            directory = proc / str(pid)
+            binary = self._binary(allocation.qemu_binary or self.qemu_binary)
+            if (directory.stat().st_uid != os.geteuid() or not (directory / "exe").samefile(binary)
+                    or allocation.qemu_sha256 is not None and binary_digest(binary) != allocation.qemu_sha256):
+                return False
+            with (directory / "cmdline").open("rb") as stream:
+                command = stream.read(131073)
+            if len(command) > 131072 or not command.endswith(b"\x00"):
+                return False
+            args = command.split(b"\x00")
+            for flag, value in ((b"-uuid", allocation.vm_uuid), (b"-name", "reef-" + allocation.member_id)):
+                if args.count(flag) != 1 or args[args.index(flag) + 1] != os.fsencode(value):
+                    return False
+            return process_identity(pid) == expected
+        except (OSError, ValueError, TypeError):
+            return False
+
+    @staticmethod
+    def _exited(pidfd, deadline):
+        watcher = select.poll()
+        watcher.register(pidfd, select.POLLIN)
+        events = watcher.poll(max(0, int(1000 * (deadline - time.monotonic()))))
+        return any(flags & select.POLLIN for _, flags in events)
+
+    def _contain_original(self, allocation, authorize, deadline):
+        """Never signal a numeric PID. An expired wait cannot establish process exit."""
+        if not self._pidfd_supported(allocation.pid) or time.monotonic() >= deadline:
+            return False
+        try:
+            pidfd = os.pidfd_open(allocation.pid)
+        except (OSError, ValueError, OverflowError):
+            return False
+        try:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                if time.monotonic() >= deadline or not self.matches_process(allocation):
+                    return False
+                if authorize() is not True:
+                    raise PermissionError("Current habitat stop authority unavailable")
+                now = time.monotonic()
+                if now >= deadline:
+                    return False
+                try:
+                    signal.pidfd_send_signal(pidfd, sig)
+                    if self._exited(pidfd, (deadline + now) / 2 if sig == signal.SIGTERM else deadline):
+                        return True
+                except OSError:
+                    return False
+            return False
+        finally:
+            os.close(pidfd)
 
     def _wait_running(self, allocation, duration):
         deadline = time.monotonic() + duration
@@ -448,21 +539,34 @@ class LinuxQemuDriver:
         if type(force) is not bool:
             raise ValueError("Invalid force stop flag")
         if not allocation.io_error:
-            self._send_qmp_stop(allocation, "system_powerdown", authorize=authorize)
-            result = self._wait_stopped(allocation, self.graceful_stop_seconds)
-            if result["state"] == "stopped":
-                return result
-            if not force:
-                return {"state": result["state"], "reason": "graceful_stop_timed_out"}
+            try:
+                self._send_qmp_stop(allocation, "system_powerdown", authorize=authorize)
+            except PermissionError:
+                raise
+            except (OSError, ValueError):
+                if not force:
+                    return {"state": "unknown", "reason": "original_stop_unconfirmed"}
+            else:
+                result = self._wait_stopped(allocation, self.graceful_stop_seconds)
+                if result["state"] == "stopped":
+                    return result
+                if not force:
+                    return {"state": result["state"], "reason": "graceful_stop_timed_out"}
         elif not force:
             return {"state": "unknown", "reason": "graceful_stop_timed_out"}
+        # Reserve part of the existing force wait for identity-bound containment.
+        started = time.monotonic()
+        deadline = started + self.timeout
+        qmp_deadline = started + self.timeout / 2
         try:
-            self._send_qmp_stop(allocation, "quit", authorize=authorize)
+            self._send_qmp_stop(allocation, "quit", authorize=authorize, timeout=self.timeout / 2)
         except PermissionError:
             raise
         except (OSError, ValueError):
             pass
-        result = self._wait_stopped(allocation, self.timeout)
+        result = self._wait_stopped(allocation, max(0, qmp_deadline - time.monotonic()))
         if result["state"] == "stopped":
             return result
+        if self._contain_original(allocation, authorize, deadline):
+            return {"state": "stopped"}
         return {"state": "unknown", "reason": "original_stop_unconfirmed"}

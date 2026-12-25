@@ -14,7 +14,7 @@ import stat
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, digest, safe_directory, sqlite_busy_timeout
 from reef.habitats.contracts import PORTS_PER_MEMBER
 from . import deployments, installation, network, snapshots
 
@@ -57,7 +57,8 @@ def _initialize(directory):
             pending.mkdir(mode=0o700)
             path = pending / "ports.sqlite"
             path.touch(mode=0o600, exist_ok=False)
-            with closing(sqlite3.connect(path)) as db, db:
+            with closing(sqlite3.connect(path, timeout=sqlite_busy_timeout(5))) as db, db:
+                db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("PRAGMA synchronous=EXTRA")
                 db.execute("CREATE TABLE catalog (identity TEXT PRIMARY KEY, checksum TEXT NOT NULL)")
                 db.execute("CREATE TABLE reservations (first INTEGER NOT NULL, owner TEXT PRIMARY KEY, width INTEGER)")

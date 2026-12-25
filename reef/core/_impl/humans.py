@@ -93,7 +93,12 @@ class HumanRegistry:
         self._admin_display_name = admin_display_name.strip()
         self._clock = clock
         self._lock = threading.RLock()
+        self._identity_lock = threading.RLock()
         self._ready = False
+
+    def identity_guard(self):
+        """Order member identity changes with local access transitions, never broker I/O."""
+        return status_lock(self._identity_lock)
 
     def _default_admin_record(self):
         return {
@@ -480,7 +485,7 @@ class HumanRegistry:
             return _reply("rejected", reason="admin_cannot_be_suspended")
         action = "human_suspend" if suspended else "human_resume"
         fingerprint = digest([action, human_id])
-        with status_lock(self._lock):
+        with self.identity_guard(), status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 prior = self._prior(db, operation_id, caller, action, fingerprint)

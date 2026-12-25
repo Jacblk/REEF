@@ -646,7 +646,7 @@ class DesktopBridge:
         except PermissionError:
             return {"status": "rejected", "result": None, "reason": "service_permission_denied"}
         except Exception as error:
-            if not handed_off and isinstance(error, OSError):
+            if not handed_off and isinstance(error, OSError) and not isinstance(error, TimeoutError):
                 return {"status": "rejected", "result": None, "reason": "service_unavailable"}
             # No private text or diagnostics. Preserve the original ID after a lost reply.
             op = arguments.get("operation_id")

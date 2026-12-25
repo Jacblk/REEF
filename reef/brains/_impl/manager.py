@@ -41,6 +41,7 @@ class BrainManager:
             pass
         path.chmod(0o600)
         with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.executescript("""
                 PRAGMA synchronous=FULL;
                 CREATE TABLE bindings (
@@ -775,7 +776,15 @@ class BrainManager:
         self.checkpoint("dispatch_intent")
         guard = lambda check_action, check_arguments: self._guard(context, action, arguments, operation_id,
                                                                 generation, check_action, check_arguments)
-        emit = lambda event: self._emit(context, key, generation, event)
+        def emit(event):
+            self._emit(context, key, generation, event)
+
+        def emit_outputs(events):
+            with self._connect(write=True) as db:
+                for event in events:
+                    self._emit(context, key, generation, event, transaction=db)
+
+        emit.outputs = emit_outputs
         try:
             if not guard(action, arguments):
                 result = BackendResult("failed", reason="not_authorized")
@@ -794,7 +803,7 @@ class BrainManager:
         self.checkpoint("backend_returned")
         self._finish(key, generation, result)
 
-    def _emit(self, context, key, generation, event):
+    def _emit(self, context, key, generation, event, *, transaction=None):
         event = json_copy(event, 8192)
         kind = event.get("kind")
         if kind == "output":
@@ -817,7 +826,7 @@ class BrainManager:
                     raise ValueError("Invalid permission option")
         else:
             raise ValueError("Unsupported event kind")
-        with self._connect(write=True) as db:
+        with self._connect(write=True) if transaction is None else nullcontext(transaction) as db:
             source = self._operation(db, key)
             operation = source
             if source["action"] in {"respond", "resume", "interrupt"}:

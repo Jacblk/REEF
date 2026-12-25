@@ -53,6 +53,10 @@ limit that affects control, guest, habitat, or model behavior.
 - Recovery: lookup the original `operation_id`
 - A caller that leaves cannot revoke a durable admission
 - Both local service and account broker clients share the wait across phases
+- A complete frame includes its final LF. Validate it even when local parsing crosses the wait deadline.
+  Servers recheck admission time before starting work.
+- Failure before a send is a rejection. A busy mutation slot reports `dispatched: false` for this attempt
+  only. Continue looking up any already uncertain original ID. A busy status read remains unknown.
 - Verification covers slow reply fragments, disconnect and original-ID lookup
 - Remaining risk: a slow reply still looks unknown to that client
 
@@ -66,6 +70,11 @@ observer. The owner revalidates before commit. A completed birth judgment
 can resume the local commit by the same ID. A lost consultation with
 `decision_unresolved` remains unresolved and cannot trigger a second
 consultation. Check the original operation after disconnect or restart.
+A member's birth submission also records its original ID before asking
+for approval. While the review waits, the creator may withdraw the draft.
+The owner checks the current draft and resource revision before acceptance.
+Registration holds an exclusive commit lock tied to the request ID. Status
+reads and unrelated drafts can proceed while the registry or guest starts.
 Keep the broker's durable reservation when an acknowledgement is lost.
 
 ### Server reply reserve, 0.1 s — C
@@ -128,10 +137,15 @@ Keep the broker's durable reservation when an acknowledgement is lost.
 - Uncertain side effect: the original mutation may already be accepted
 - Recovery: lookup the original operation
 - Suggested change: never wait for SQLite while holding the control lock
-- Actual change: `_submit` and `_locked_receipts`. A successful worker receipt
-  keeps the control lock until automatic isolation finishes, so lookup cannot
-  observe the intermediate unknown turn.
-- Verification: busy submit and busy worker regressions
+- Actual change: `_submit` and `_locked_receipts`. After a new run intent is
+  saved, a busy SQLite reservation can retry once without sleeping, under the
+  original admission deadline. The ledger must first confirm that there is no
+  entry for the same operation ID. A grant, refusal, retired ID or inconclusive
+  read prevents this retry. A repeated submission only reads the prior receipt.
+  A successful worker receipt keeps the control lock until automatic isolation
+  finishes, so lookup cannot observe the intermediate unknown turn.
+- Verification: busy submit and worker tests, single and persistent writer
+  collisions, missing grant acknowledgement and an interrupted API stream
 - Remaining risk: a 10 s worker persistence wait can still delay that worker
 
 ### Lifecycle and identity writes — A
@@ -214,11 +228,16 @@ Keep the broker's durable reservation when an acknowledgement is lost.
 - Location: `reef/habitats/_impl/qemu.py`
 - Purpose: bound one driver observation
 - Upper caller: start, stop, resume, reconcile
-- Lower dependency: QMP
+- Lower dependencies include QMP and, for forced stops only, a verified Linux pidfd.
 - Expiry: last observed state
 - Uncertain side effect: the VM may still be running
 - Recovery: re-observe the original start ID
-- Actual change: nested waits pass remaining time into each QMP session
+- Each QMP session receives its remaining time. The force phase reserves half
+  its existing wait for a verified process handle if QMP cannot confirm exit.
+  A TERM request uses half the remaining wait before a final identity and
+  authority check for KILL. Only a confirmed exit releases the original VM.
+- Offline tests cover a timed-out monitor, changed process, revoked authority,
+  and a simulated slow QMP observation. Native host timing remains unmeasured.
 - Remaining risk: a substitute driver that ignores timeout keeps the old slice
 
 ### Graceful stop, 5 s — C
@@ -245,11 +264,29 @@ Keep the broker's durable reservation when an acknowledgement is lost.
 
 - Stage 2 plan sets 90 s. This change does not alter that experiment rule.
 
-### Model response, 1 MiB for new Core policies — C
+### Model response, fixed 1 MiB default — A (high priority)
 
-The operator owns the HTTP body, optional SSE event and normalized result
-budgets. Existing turn snapshots and standalone adapter limits remain in
-force. The event budget covers the UTF-8 bytes of the joined SSE data
+In the offline Responses regression, 6,000 reasoning deltas and 2,192 answer
+deltas occupied 1,504,059 bytes with their terminal event. The previous
+1 MiB default stopped the request after handoff and before verified usage.
+The provider could have billed for work whose result the member never saw.
+The local peer reports 8,192 output tokens. This is a simulated framing
+case with no provider call or measured charge.
+
+Core now freezes [three response limits](model-authentication.md#automatic-response-budgets)
+before a new turn starts. At 8,192 tokens the automatic 4 MiB body budget
+admits that stream. The operator owns the limits. The body protects transport
+buffers, the event limit bounds the incremental parser and the result limit
+bounds the serialized observation retained by the harness. The offline
+regressions in `tests/brains/test_inference.py` keep these budgets separate
+from the first-response and idle timers. A slow stream with valid progress
+still consumes the same byte allowance.
+Existing turns keep their saved limits. A larger budget for future turns
+never authorizes a repeat of an unresolved dispatch.
+
+For Codex CLI the event budget covers a single JSON line, including
+its newline, within the total response. For HTTP the event budget
+covers the UTF-8 bytes of the joined SSE data
 values, including internal newlines. A partial data line counts as it
 arrives. Body or event overflow stops parsing with `model_response_too_large`
 or `model_event_too_large`. A verified result beyond its local budget
@@ -286,8 +323,11 @@ install a stale summary or release calls from withheld output.
   Read `busy`, `active_seconds` and `inference_state` on `/health`.
   `running_after_deadline` identifies a late forward. Wait for `idle`
   before new work. The reported option limit is 48 tokens per option.
-- ACP uses a single monotonic deadline per RPC through serialization of
-  access, permission checks, writing and reply. A timeout after dispatch
+- ACP uses a single monotonic budget per RPC through serialization of
+  access, permission checks, writing and reply. Only an outstanding human
+  decision after a permission event is published pauses the prompt clock.
+  Responding or cancelling resumes the remaining budget. Progress never
+  renews it. A received reply survives a delayed waiter. A timeout after dispatch
   returns `protocol_deadline_exceeded` with an unknown outcome. Preserve
   the session and original turn.
 - Policy-aware client adapters bound preflight and give the first output
@@ -299,7 +339,20 @@ install a stale summary or release calls from withheld output.
 
 ### RequestClock 50 ms interrupt poll — C
 
-- Notices cancel and closes the socket. A sent request stays unknown.
+The watchdog checks for cancellation every 50 ms. It has a separate
+read-only harness connection so a concurrent manager capacity check cannot
+block it. The model guard also reuses its own read-only connections for the
+active call. Each observation reads current state, checks file identity and
+releases its snapshot before the next poll.
+
+For a busy or locked SQLite observation, retry the read once. The two
+attempts split the ordinary five-second SQLite wait. A control deadline
+still selects zero SQLite wait. The response clock continues independently.
+In a local fixture, a 250 ms manager writer outlasted two 50 ms waits.
+The guard now completes after the writer releases its lock. A committed
+interrupt is visible on the next poll. Persistent contention or a failed
+check blocks further use of the response. An uncertain handoff remains
+lookup-only. No such retry can start a new model or tool operation.
 
 ### Core autonomy poll, 1 s — C
 

@@ -66,6 +66,9 @@ class _Peer:
         self.timeout = connection.options.get("timeout_seconds", 60)
         self.secret = secret
         self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)
+        self.permission_since = None
+        self.permission_elapsed = 0
         self.pending = {}
         self.permissions = {}
         self.outgoing = queue.Queue(maxsize=32)
@@ -110,8 +113,7 @@ class _Peer:
             if self.failed:
                 return
             self.failed = True
-            for waiting in self.pending.values():
-                waiting[0].set()
+            self.changed.notify_all()
         try:
             signal_client(self.process, force=not graceful)
         except OSError:
@@ -181,7 +183,7 @@ class _Peer:
         except queue.Full:
             self._fail()
             raise _Deadline() from None
-        if not done.wait(max(0, deadline - time.monotonic())) or time.monotonic() >= deadline:
+        if not done.wait(max(0, deadline - time.monotonic())):
             self._fail()
             raise _Deadline()
         if errors:
@@ -194,14 +196,22 @@ class _Peer:
                 raise _Unavailable()
             self.sequence += 1
             identifier = "reef-" + str(self.sequence)
-            waiting = [threading.Event(), None]
-            self.pending[identifier] = waiting
+            self.pending[identifier] = None
         try:
             self.send({"id": identifier, "method": method, "params": params}, guard, deadline=deadline)
-            if not waiting[0].wait(max(0, deadline - time.monotonic())) or time.monotonic() >= deadline:
-                self._fail()
-                raise _Deadline()
-            message = waiting[1]
+            with self.changed:
+                while self.pending[identifier] is None and not self.failed:
+                    # Only an outstanding human decision suspends the prompt.
+                    # Guard checks, writes and ordinary progress share one budget.
+                    paused = method == "session/prompt" and self.permission_since is not None
+                    elapsed = self.permission_elapsed if method == "session/prompt" else 0
+                    now = self.permission_since if paused else time.monotonic()
+                    remaining = deadline + elapsed - now
+                    if remaining <= 0:
+                        self._fail()
+                        raise _Deadline()
+                    self.changed.wait(None if paused else remaining)
+                message = self.pending[identifier]
             if message is None:
                 raise _Unavailable()
             if "error" in message:
@@ -238,10 +248,9 @@ class _Peer:
                     if ("result" in message) == ("error" in message):
                         raise _Unavailable()
                     with self.lock:
-                        waiting = self.pending.get(identifier)
-                        if waiting is not None:
-                            waiting[1] = message
-                            waiting[0].set()
+                        if identifier in self.pending and self.pending[identifier] is None:
+                            self.pending[identifier] = message
+                            self.changed.notify_all()
         except Exception:
             self._fail()
 
@@ -335,11 +344,22 @@ class _Peer:
             self.send({"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}})
             return
         active[1](event)
+        with self.lock:
+            if request_id in self.permissions and self.permission_since is None:
+                self.permission_since = time.monotonic()
+                self.changed.notify_all()
+
+    def _resume_prompt_clock(self):
+        if not self.permissions and self.permission_since is not None:
+            self.permission_elapsed += time.monotonic() - self.permission_since
+            self.permission_since = None
+            self.changed.notify_all()
 
     def cancel_permissions(self):
         with self.lock:
             pending = list(self.permissions.values())
             self.permissions.clear()
+            self._resume_prompt_clock()
         for identifier, *_ in pending:
             self.send({"id": identifier, "result": {"outcome": {"outcome": "cancelled"}}})
 
@@ -522,6 +542,7 @@ class ACPBackend:
             peer.turn_bindings[call.turn_id] = fingerprint
             active = (call, emit, guard, prompt)
             peer.active = active
+            peer.permission_elapsed = 0
             peer.updates, peer.output_bytes = 0, 0
             peer.output_tail = ""
             peer.cancel_requested = False
@@ -590,16 +611,16 @@ class ACPBackend:
         if peer is None or peer.session_id != call.session_id:
             return _result(call, "unknown", "session_unavailable")
         with peer.lock:
-            pending = peer.permissions.pop(request_id, None)
+            pending = peer.permissions.get(request_id)
             if pending is None or pending[3][0].turn_id != call.turn_id:
                 return _result(call, "failed", "permission_unavailable")
-        identifier, options, tool_call, active = pending
-        selected = next((option for option in options if response == {"option_id": option["public_id"]}), None)
-        cancelled = response == {"cancelled": True} and type(response.get("cancelled")) is bool
-        if selected is None and not cancelled:
-            with peer.lock:
-                peer.permissions[request_id] = pending
-            return _result(call, "failed", "invalid_permission_response")
+            identifier, options, tool_call, active = pending
+            selected = next((option for option in options if response == {"option_id": option["public_id"]}), None)
+            cancelled = response == {"cancelled": True} and type(response.get("cancelled")) is bool
+            if selected is None and not cancelled:
+                return _result(call, "failed", "invalid_permission_response")
+            del peer.permissions[request_id]
+            peer._resume_prompt_clock()
 
         def authorized():
             with peer.lock:

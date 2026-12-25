@@ -82,8 +82,9 @@ def _classify_corruption():
 
 
 def _quick_check(path, mode):
-    database = sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)
+    database = sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=sqlite_busy_timeout(5))
     try:
+        database.execute("PRAGMA trusted_schema=OFF")
         rows = database.execute("PRAGMA quick_check").fetchall()
     finally:
         database.close()
@@ -301,6 +302,7 @@ class ConversationStore:
         db = sqlite3.connect(self.path, timeout=sqlite_busy_timeout(timeout), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             if not snapshot:
                 db.execute("PRAGMA auto_vacuum=FULL")
             db.execute("PRAGMA secure_delete=ON")
@@ -446,9 +448,8 @@ class ConversationStore:
                    (canonical(response), receipt["operation_id"]))
 
     def _prune(self, db):
-        # Nested source checks use this same writer. Bound work per transaction
-        # even if multiple capabilities are checked together. Reads also enforce
-        # the exact deadline independently of how far cleanup has progressed.
+        # Writers and explicit maintenance perform bounded reclamation.
+        # Readers project the same deadlines without needing a writer.
         if self._local.pruned:
             return 0, False
         self._local.pruned = True
@@ -470,15 +471,9 @@ class ConversationStore:
             ORDER BY created_ns LIMIT ?""", (now - RECEIPT_NS, _BATCH)).fetchall()
         for row in old:
             original = json.loads(row["response"])["result"]
-            minimal = {key: original[key] for key in ("operation_id", "conversation_id", "message_id", "author_id",
-                       "accepted_ns", "expires_ns")}
-            minimal.update(expired=True, created=False)
+            minimal = self._expired_send(db, original)
             if original.get("kind") == "group":
-                minimal.update(kind="group", wake_count=original.get("wake_count", len(original.get("wakes", []))))
                 db.execute("DELETE FROM group_delivery WHERE send_operation_id=?", (row["operation_id"],))
-            else:
-                wake = db.execute("SELECT * FROM wakes WHERE send_operation_id=?", (row["operation_id"],)).fetchone()
-                minimal["wake"] = {**self._wake(wake), "reason": "receipt_details_expired"}
             db.execute("UPDATE receipts SET kind='send_tombstone',response=? WHERE operation_id=?",
                        (canonical(_reply("known", minimal)), row["operation_id"]))
             db.execute("UPDATE wakes SET reason='receipt_details_expired' WHERE message_id=?",
@@ -491,15 +486,36 @@ class ConversationStore:
                        (canonical(response), row["operation_id"]))
         return len(expired), more_offers or more_parts or any(len(rows) == _BATCH for rows in (expired, old, groups))
 
+    def _expired_send(self, db, original):
+        minimal = {key: original[key] for key in ("operation_id", "conversation_id", "message_id", "author_id",
+                   "accepted_ns", "expires_ns")}
+        minimal.update(expired=True, created=False)
+        if original.get("kind") == "group":
+            minimal.update(kind="group", wake_count=original.get("wake_count", len(original.get("wakes", []))))
+        else:
+            wake = db.execute("SELECT * FROM wakes WHERE send_operation_id=?", (original["operation_id"],)).fetchone()
+            minimal["wake"] = {**self._wake(wake), "reason": "receipt_details_expired"}
+        return minimal
+
     def _receipt_response(self, db, row, now=None, *, cursor=""):
         response = json.loads(row["response"])
         result = response.get("result") or {}
+        now = self.clock() if now is None else now
+        if row["kind"] == "send" and row["created_ns"] + RECEIPT_NS <= now:
+            due = db.execute(f"""SELECT 1 FROM wakes WHERE send_operation_id=? AND NOT EXISTS
+                (SELECT 1 FROM wakes WHERE send_operation_id=? AND {conversation_storage.UNSETTLED})
+                LIMIT 1""", (row["operation_id"], row["operation_id"])).fetchone()
+            if due:
+                result = self._expired_send(db, result)
+                response = _reply("known", result)
         if "wake_count" in result:
             if not conversation_transfer.delivery(db, result, cursor):
                 return _reply("unknown", reason="receipt_changed")
+            if result.get("expired"):
+                for wake in result["wakes"]:
+                    wake["reason"] = "receipt_details_expired"
         elif cursor:
             return _reply("unknown", reason="receipt_changed")
-        now = self.clock() if now is None else now
         if (row["kind"] not in _GROUP_RECEIPTS or row["created_ns"] + HISTORY_NS > now
                 or not isinstance(response.get("result"), dict)):
             return response
@@ -509,8 +525,9 @@ class ConversationStore:
             "state", "recipient_id", "membership_id", "membership_generation") if key in original}
         result.update(expired=True, created=False)
         if "invitation_id" in original:
-            invitation = db.execute("SELECT state FROM group_invitations WHERE invitation_id=?",
-                                    (original["invitation_id"],)).fetchone()
+            invitation = db.execute("SELECT CASE WHEN state='pending' AND expires_ns<=? THEN 'expired' ELSE state END AS state "
+                                    "FROM group_invitations WHERE invitation_id=?",
+                                    (now, original["invitation_id"])).fetchone()
             if invitation is not None:
                 result["state"] = invitation["state"]
         return {**response, "result": result}
@@ -571,8 +588,7 @@ class ConversationStore:
             raise ValueError("Invalid message part")
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_source_unavailable")
-        with self._database() as db:
-            self._prune(db)
+        with self._database(snapshot=True) as db:
             row = db.execute(f"""SELECT {_MESSAGE_HEAD} FROM messages m JOIN retention r ON r.message_id=m.message_id
                 WHERE r.member_id=? AND m.message_id=? AND m.expires_ns>?""",
                 (actor, message_id, self.clock())).fetchone()
@@ -672,9 +688,9 @@ class ConversationStore:
     def _group_view(self, db, actor, row, cursor=""):
         result = self._view(row)
         group = row["conversation_id"]
-        pending = (" FROM group_invitations WHERE conversation_id=? AND state='pending' "
+        pending = (" FROM group_invitations WHERE conversation_id=? AND state='pending' AND expires_ns>? "
                    "AND (?='owner' OR (?='admin' AND inviter_id=?))")
-        args = (group, row["role"], row["role"], actor)
+        args = (group, self.clock(), row["role"], row["role"], actor)
         count = db.execute("SELECT count(*)" + pending, args).fetchone()[0]
         members = " FROM group_members WHERE conversation_id=? AND left_ns IS NULL"
         size = db.execute("SELECT count(*)" + members, (group,)).fetchone()[0]
@@ -718,8 +734,7 @@ class ConversationStore:
     def group(self, actor, conversation_id, *, cursor=""):
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
-        with self._database() as db:
-            self._expire_invitations(db)
+        with self._database(snapshot=True) as db:
             row = self._conversation(db, actor, conversation_id)
             if row is None or self._view(row)["kind"] != "group":
                 return _reply("rejected", reason="conversation_access_unavailable")
@@ -733,11 +748,11 @@ class ConversationStore:
             _identifier(cursor)
         elif type(cursor) is not str:
             raise ValueError("Invalid invitation cursor")
-        with self._database() as db:
-            self._expire_invitations(db)
+        with self._database(snapshot=True) as db:
             rows = db.execute("SELECT i.*,g.title FROM group_invitations i JOIN groups g "
                 "ON g.conversation_id=i.conversation_id WHERE i.recipient_id=? AND i.state='pending' "
-                "AND i.invitation_id>? ORDER BY i.invitation_id LIMIT 33", (actor, cursor)).fetchall()
+                "AND i.expires_ns>? AND i.invitation_id>? ORDER BY i.invitation_id LIMIT 33",
+                (actor, self.clock(), cursor)).fetchall()
             return _reply("known", {"invitations": [{**self._invitation(row), "title": row["title"]}
                 for row in rows[:32]], "next_cursor": rows[31]["invitation_id"] if len(rows) > 32 else None})
 
@@ -760,7 +775,7 @@ class ConversationStore:
         _identifier(invitation_id)
         if not self._actor(actor) or type(expires_ns) is not int or expires_ns <= self.clock():
             return False
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             row = db.execute("SELECT expires_ns FROM group_invitations WHERE invitation_id=? AND recipient_id=?",
                              (invitation_id, actor)).fetchone()
             if row is None:
@@ -1301,7 +1316,7 @@ class ConversationStore:
         """Leave the writer before dispatch. Claim checks repeat the state test for every target."""
         cursor = ""
         while True:
-            with self._database() as db:
+            with self._database(snapshot=True) as db:
                 rows = db.execute("SELECT * FROM wakes WHERE message_id=? AND state='pending' "
                                   "AND target_id>? ORDER BY target_id LIMIT 32", (message_id, cursor)).fetchall()
             for row in rows:
@@ -1314,8 +1329,7 @@ class ConversationStore:
         _identifier(operation_id)
         if not self._actor(actor):
             return _reply("rejected", reason="conversation_access_unavailable")
-        with self._database() as db:
-            self._prune(db)
+        with self._database(snapshot=True) as db:
             row = db.execute("SELECT * FROM receipts WHERE operation_id=? AND actor=?", (operation_id, actor)).fetchone()
             if row is None:
                 return _reply("unknown", reason="operation_not_found")
@@ -1335,13 +1349,12 @@ class ConversationStore:
                 or before is not None and (type(before) is not int or before < 1)
                 or type(max_bytes) is not int or not 20000 <= max_bytes <= 100000):
             raise ValueError("Invalid history page")
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             conversation = self._conversation(db, actor, conversation_id)
             if conversation is None:
                 return _reply("rejected", reason="conversation_access_unavailable")
             is_group = self._view(conversation)["kind"] == "group"
             joined = conversation["joined_sequence"] if is_group else 0
-            self._prune(db)
             rows = db.execute(f"""SELECT {_MESSAGE_HEAD} FROM messages m JOIN retention r ON r.message_id=m.message_id
                 WHERE r.member_id=? AND m.conversation_id=? AND m.sequence>? AND m.expires_ns>?
                 AND (? IS NULL OR m.sequence<?) ORDER BY m.sequence DESC LIMIT ?""",
@@ -1438,7 +1451,7 @@ class ConversationStore:
 
     def unresolved_wakes(self):
         """Only original recipient identities, without any message content."""
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             return [self._wake(row) for row in db.execute(
                 "SELECT * FROM wakes WHERE state IN ('admitted','running','held','unknown')")]
 
@@ -1497,8 +1510,7 @@ class ConversationStore:
         _identifier(wake_operation_id)
         if self._is_human(member_id) or not self._actor(member_id):
             return _reply("rejected", reason="conversation_source_unavailable")
-        with self._database() as db:
-            self._prune(db)
+        with self._database(snapshot=True) as db:
             row = db.execute(f"""SELECT {_MESSAGE_HEAD} FROM messages m
                 JOIN wakes w ON w.message_id=m.message_id
                 JOIN retention r ON r.message_id=m.message_id AND r.member_id=w.target_id
@@ -1538,8 +1550,7 @@ class ConversationStore:
         """
         _identifier(member_id)
         _identifier(operation_id)
-        with self._database() as db:
-            self._prune(db)
+        with self._database(snapshot=True) as db:
             wake = db.execute("SELECT * FROM wakes WHERE operation_id=?", (operation_id,)).fetchone()
             if wake is None:
                 if db.execute("SELECT 1 FROM purged_wakes WHERE identity=?", (digest([operation_id]),)).fetchone():
@@ -1579,8 +1590,7 @@ class ConversationStore:
         """
         if self._is_human(member_id) or not self._actor(member_id):
             return {"messages": [], "invitations": []}
-        with self._database() as db:
-            self._prune(db)
+        with self._database(snapshot=True) as db:
             messages = db.execute("""SELECT m.message_id,m.conversation_id,m.sequence,m.expires_ns,
                 gm.membership_id FROM messages m JOIN retention r ON r.message_id=m.message_id
                 JOIN groups g ON g.conversation_id=m.conversation_id
@@ -1608,8 +1618,7 @@ class ConversationStore:
         if (self._is_human(member_id) or not self._actor(member_id) or type(source) is not dict
                 or source.get("kind") not in {"message", "invitation"}):
             return False
-        with self._database() as db:
-            self._prune(db)
+        with self._database(snapshot=True) as db:
             if source["kind"] == "message":
                 row = db.execute("""SELECT m.message_id,m.conversation_id,m.sequence,m.expires_ns,
                     gm.membership_id FROM messages m JOIN retention r ON r.message_id=m.message_id
@@ -1635,7 +1644,7 @@ class ConversationStore:
             return row is not None and self._autonomous_invitation(row) == source
 
     def published_contacts(self, members):
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             return {member for member in members if db.execute(
                 "SELECT 1 FROM published_contacts WHERE member_id=?", (member,)).fetchone()}
 

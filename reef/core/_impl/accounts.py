@@ -18,7 +18,7 @@ import zlib
 from uuid import uuid4
 
 from .routes import SUBSCRIPTION_PROVIDERS
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 from .control_storage import RESERVE, headroom
 
 
@@ -96,8 +96,9 @@ class AccountStore:
                 and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
             raise PermissionError("Invalid account history storage")
         check_sqlite_sidecars(self.archive)
-        db = sqlite3.connect(self.archive.as_uri() + "?mode=rw", uri=True, timeout=5)
+        db = sqlite3.connect(self.archive.as_uri() + "?mode=rw", uri=True, timeout=sqlite_busy_timeout(5))
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE" if create else "BEGIN")
             if create and expected is None:

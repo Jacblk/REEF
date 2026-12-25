@@ -367,7 +367,9 @@ class GuestDispatcher:
                     "capability": "workspace", "version": 1, "operation_id": command["operation_id"]}}
         reply = self.service.handle(request)
         result = reply["result"]
-        if (request.get("method") == "lookup" and result.get("reason") == "original_outcome_unconfirmed"
+        if (request.get("method") == "lookup" and result.get("status") == "unknown"
+                and result.get("reason") in {"original_outcome_unconfirmed", "original_operation_missing"}
+                and result.get("operation") == request.get("operation")
                 and request["operation"]["operation_id"] in self.workers.values()):
             result["reason"] = "guest_command_pending"
         return reply

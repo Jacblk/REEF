@@ -6,8 +6,8 @@ import threading
 import time
 
 from reef.brains import AuthRequired, CodexCLI, ModelStepError, RefreshUnknown
-from reef.brains.contracts import (INCOMPLETE_STOP_REASONS, MODEL_REQUEST_MAX_BYTES, ModelRequestBlocked,
-                                  ModelRequestPolicy, copy_model_result, valid_model_name)
+from reef.brains.contracts import (INCOMPLETE_STOP_REASONS, MODEL_REQUEST_MAX_BYTES, MODEL_RESPONSE_MAX_BYTES,
+                                  ModelRequestBlocked, ModelRequestPolicy, copy_model_result, valid_model_name)
 from reef.capabilities import Context
 from reef.capabilities.contracts import json_copy
 from reef.members import retention_allows_activity
@@ -17,7 +17,8 @@ class _MemberModelPolicy:
     """Shared core-side member binding, model allowlist, and request limits."""
 
     def __init__(self, *, members, context, models,
-                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
+                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=MODEL_RESPONSE_MAX_BYTES,
+                 max_event_bytes=None, max_result_bytes=None,
                  timeout_seconds=60, model_factory, clock=time.time_ns):
         # An empty allowlist authorizes account operations only. It must stay
         # empty: no caller may fill it with a placeholder model name.
@@ -33,8 +34,11 @@ class _MemberModelPolicy:
                 or not .05 <= timeout_seconds <= threading.TIMEOUT_MAX):
             raise ValueError("Invalid core model request limits")
         self._members, self._context, self._models = members, context, frozenset(models)
-        self._limits = {"max_context_bytes": max_context_bytes,
-                        "max_response_bytes": max_response_bytes, "timeout_seconds": timeout_seconds}
+        limits = ModelRequestPolicy(max_response_bytes=max_response_bytes, max_event_bytes=max_event_bytes,
+                                    max_result_bytes=max_result_bytes).resolved()
+        self._limits = {"max_context_bytes": max_context_bytes, "timeout_seconds": timeout_seconds,
+                        "max_response_bytes": max_response_bytes, "max_event_bytes": limits.max_event_bytes,
+                        "max_result_bytes": limits.max_result_bytes}
         self._clock, self._model_factory = clock, model_factory
 
     def _member_available(self, member_id, *, observe=False):
@@ -94,7 +98,8 @@ class CoreModelAccess(_MemberModelPolicy):
     endpoint = "codex-cli"
 
     def __init__(self, root, *, members, context, models,
-                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
+                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=MODEL_RESPONSE_MAX_BYTES,
+                 max_event_bytes=None, max_result_bytes=None,
                  timeout_seconds=60, reasoning_effort=None, clock=time.time_ns,
                  client=None, expected_ref=None, linked=lambda: False):
         if reasoning_effort is not None and (type(reasoning_effort) is not str or reasoning_effort not in {
@@ -103,6 +108,7 @@ class CoreModelAccess(_MemberModelPolicy):
         client = client or CodexCLI(root)
         super().__init__(members=members, context=context, models=models,
             max_context_bytes=max_context_bytes, max_response_bytes=max_response_bytes,
+            max_event_bytes=max_event_bytes, max_result_bytes=max_result_bytes,
             timeout_seconds=timeout_seconds, model_factory=client.model, clock=clock)
         self._expected_ref, self._linked, self._effort = expected_ref, linked, reasoning_effort
 
@@ -128,12 +134,15 @@ class _MemberModel:
             raise ModelStepError("core_model_request_rejected", delivery="local")
         return _MemberModel(self._owner, self._context, self._authorize, limits={
             "timeout_seconds": policy.first_response_seconds, "max_context_bytes": policy.max_request_bytes,
-            "max_response_bytes": policy.max_response_bytes, "max_result_bytes": policy.result_limit})
+            "max_response_bytes": policy.max_response_bytes, "max_event_bytes": policy.max_event_bytes,
+            "max_result_bytes": policy.result_limit})
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
-             timeout_seconds=60, max_response_bytes=1048576, interrupted=lambda: False,
+             timeout_seconds=60, max_response_bytes=None, interrupted=lambda: False,
              max_output_tokens=None, attempt=None):
         owner = self._owner
+        if max_response_bytes is None:
+            max_response_bytes = self._limits["max_response_bytes"]
         if (type(model) is not str or model not in owner._models
                 or type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                 or not .05 <= timeout_seconds <= threading.TIMEOUT_MAX
@@ -225,6 +234,9 @@ class _MemberModel:
             transport_options = dict(output_options)
             if attempt is not None and getattr(adapter, "supports_request_policy", False) is True:
                 transport_options["attempt"] = attempt
+            elif getattr(adapter, "supports_response_limits", False) is True:
+                transport_options.update(max_event_bytes=self._limits["max_event_bytes"],
+                                         max_result_bytes=self._limits["max_result_bytes"])
             result = adapter.step(model=model, input_items=copied["input_items"], tools=copied["tools"],
                 credential_ref=owner._credential_ref, guard=allowed, timeout_seconds=timeout_seconds,
                 max_response_bytes=max_response_bytes, interrupted=interrupted, **transport_options)
@@ -237,7 +249,7 @@ class _MemberModel:
                 fields.update(("status", "stop_reason"))
             if type(result) is not dict or set(result) - fields:
                 raise ValueError("Invalid core model observation")
-            return copy_model_result(result, self._limits.get("max_result_bytes", max_response_bytes + 4096))
+            return copy_model_result(result, self._limits["max_result_bytes"])
         except (AuthRequired, RefreshUnknown, ModelStepError):
             raise
         except Exception:

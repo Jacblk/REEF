@@ -4,7 +4,7 @@ Configuration comes from the embedding operator, never from a member command.
 Adapters must not retry uncertain effects or turn credentials into public events.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import re
 import sys
@@ -21,7 +21,9 @@ STATES = TERMINAL | {"ready", "running", "waiting_permission", "auth_required", 
 INCOMPLETE_STOP_REASONS = frozenset({"length", "max_tokens", "max_output_tokens", "model_context_window_exceeded",
                                      "pause_turn"})
 MODEL_REQUEST_MAX_BYTES = 32 * 1024 * 1024
-MODEL_RESPONSE_MAX_BYTES = 1024**2
+_DEFAULT_OUTPUT_TOKENS = 8192
+_WIRE_BYTES_PER_TOKEN = 512
+MODEL_RESPONSE_MAX_BYTES = _DEFAULT_OUTPUT_TOKENS * _WIRE_BYTES_PER_TOKEN
 
 
 def valid_model_name(model, *, allow_slash=False):
@@ -66,17 +68,35 @@ class ModelRequestPolicy:
     idle_seconds: float = 90
     total_seconds: float | None = None
     max_request_bytes: int = MODEL_REQUEST_MAX_BYTES
-    max_response_bytes: int = MODEL_RESPONSE_MAX_BYTES
+    max_response_bytes: int | None = None
     max_retries: int = 2
     backoff_seconds: float = 1
     max_event_bytes: int | None = None
     max_result_bytes: int | None = None
 
+    def resolved(self, output_tokens=None):
+        """Freeze independent byte budgets before sending any part of a new turn."""
+        if output_tokens is not None and (type(output_tokens) is not int or output_tokens < 1):
+            raise ValueError("Invalid output token allowance")
+        # Dense Responses SSE can spend about 184 bytes per reported token
+        # on deltas, repeated output and framing. Keep headroom, but never
+        # grow a limit from bytes or usage reported by the live stream.
+        tokens = min(65536, max(4096, output_tokens or _DEFAULT_OUTPUT_TOKENS))
+        body = self.max_response_bytes or tokens * _WIRE_BYTES_PER_TOKEN
+        payload = tokens * 256
+        event = self.max_event_bytes or min(payload, 8 * 1024**2)
+        result = self.max_result_bytes or min(body, payload) + 4096
+        return replace(self, max_response_bytes=body, max_event_bytes=min(body, event), max_result_bytes=result)
+
     @property
     def result_limit(self):
-        # A normalized message may add a response ID, roles, usage and
-        # content wrappers even when the entire HTTP body fit exactly.
-        return self.max_result_bytes or min(sys.maxsize - 1, self.max_response_bytes + 4096)
+        # Saved turns predating automatic budgets may have only a body limit.
+        # Keep their original allowance for ID, role and usage wrappers.
+        if self.max_result_bytes is not None:
+            return self.max_result_bytes
+        if self.max_response_bytes is None:
+            return self.resolved().max_result_bytes
+        return min(sys.maxsize - 1, self.max_response_bytes + 4096)
 
     def __post_init__(self):
         for duration in (self.first_response_seconds, self.idle_seconds, self.backoff_seconds,
@@ -84,8 +104,8 @@ class ModelRequestPolicy:
             if (type(duration) not in (int, float) or not .05 <= duration <= threading.TIMEOUT_MAX
                     or not math.isfinite(duration)):
                 raise ValueError("Invalid inference duration")
-        for size in (self.max_request_bytes, self.max_response_bytes,
-                     *(n for n in (self.max_event_bytes, self.max_result_bytes) if n is not None)):
+        for size in (self.max_request_bytes,
+                     *(n for n in (self.max_response_bytes, self.max_event_bytes, self.max_result_bytes) if n is not None)):
             if type(size) is not int or not 1024 <= size < sys.maxsize:
                 raise ValueError("Invalid inference byte limit")
         if type(self.max_retries) is not int or not 0 <= self.max_retries < sys.maxsize:
@@ -119,6 +139,7 @@ _STREAM_CODES = frozenset({
     "model_response_incomplete", "model_response_too_large", "model_response_encoding_unsupported",
     "model_event_too_large", "model_result_too_large", "model_result_storage_unavailable", "model_result_withheld",
     "model_interrupted", "model_http_error", "model_permission_revoked",
+    "dispatch_admission_denied", "dispatch_control_unavailable",
     "model_authority_unavailable", "model_interruption_check_unavailable"})
 _STREAM_DELIVERY = frozenset({"local", "not_sent", "possibly_sent", "response_received"})
 _ERROR_TYPES = frozenset({
@@ -140,6 +161,9 @@ def stream_diagnostic(value):
             or type(delivery) is not str or delivery not in _STREAM_DELIVERY):
         return None
     result = {"code": code, "phase": phase, "delivery": delivery}
+    prior = provider_diagnostic({"code": value.get("prior_refusal"), "phase": "response", "http_status": 200})
+    if prior is not None and code == "model_stream_unconfirmed":
+        result["prior_refusal"] = prior["code"]
     status = value.get("http_status")
     if type(status) is int and 100 <= status <= 599:
         result["http_status"] = status
@@ -229,8 +253,9 @@ class ClientPreflightInterrupted(ModelRequestBlocked):
 class InputBudgetPolicy:
     """Trusted request admission, separate from the compaction trigger.
 
-    Local counting conservatively charges UTF-8 bytes and explicit protocol
-    framing; it is not a provider tokenizer. The output allowance must also be
+    By default local counting conservatively charges UTF-8 bytes and explicit
+    protocol framing. A trusted caller can calibrate ASCII accounting without
+    changing the transport byte cap. The output allowance must also be
     enforced by the selected transport. Unknown provider capacity is never
     established by this operator-supplied policy.
     """
@@ -239,6 +264,7 @@ class InputBudgetPolicy:
     response_allowance_tokens: int
     max_input_tokens: int | None = None
     protocol_overhead_tokens: int = 256
+    ascii_bytes_per_token: int = 1
 
     def __post_init__(self):
         if (type(self.context_window_tokens) is not int
@@ -247,6 +273,7 @@ class InputBudgetPolicy:
                 or not 1 <= self.response_allowance_tokens < self.context_window_tokens
                 or type(self.protocol_overhead_tokens) is not int
                 or not 0 <= self.protocol_overhead_tokens <= self.context_window_tokens
+                or type(self.ascii_bytes_per_token) is not int or not 1 <= self.ascii_bytes_per_token <= 4
                 or self.max_input_tokens is not None and (type(self.max_input_tokens) is not int
                     or not 1 <= self.max_input_tokens <= self.context_window_tokens)):
             raise ValueError("Invalid trusted input budget")

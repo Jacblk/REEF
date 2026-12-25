@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from reef.capabilities import Context, Session, WorkspaceAdapter
@@ -91,6 +92,32 @@ class SlotTests(unittest.TestCase):
             with self.assertRaises(CaptureError):
                 observe_slot(self.session, member, case, ref, digest)
         self.assertNotIn("read", self.access)
+
+    def test_readback_hashes_contiguous_utf8_pages_and_rejects_changed_boundaries(self):
+        text = "a🌿" * 13
+        operation = self.write(text)
+        digest = sha256(text.encode()).hexdigest()
+        execute = self.session.execute
+        offsets = []
+
+        def page(capability, command):
+            arguments = command["arguments"]
+            offset = arguments.get("offset_bytes", 0)
+            offsets.append(offset)
+            reply = execute(capability, {**command, "arguments": {**arguments, "max_bytes": 6}})
+            if offset:
+                reply["result"].update(change)
+            return reply
+
+        with patch.object(self.session, "execute", side_effect=page):
+            change = {}
+            self.assertEqual(observe_slot(self.session, self.member, "A1", operation, digest)["digest"], digest)
+            self.assertGreater(len(offsets), 1)
+            for change in ({"file_bytes": 100}, {"offset_bytes": 0}, {"eof": True},
+                           {"next_offset_bytes": 1}, {"content": ""}, {"path": "other"}):
+                with self.subTest(change=change), self.assertRaises(CaptureError):
+                    observe_slot(self.session, self.member, "A1", operation, digest)
+        self.assertEqual(self.access.count("write"), 1)
 
     def test_same_size_replacement_cannot_stand_in_for_the_original(self):
         op = self.write(self.content)

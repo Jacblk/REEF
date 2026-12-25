@@ -327,6 +327,28 @@ class ACPTests(unittest.TestCase):
         thread.join(2)
         self.assertEqual(results[0].state, "cancelled")
 
+    def test_prompt_human_wait_preserves_remaining_rpc_time_without_resending(self):
+        call = self.call("permission")
+        call = replace(call, connection=replace(call.connection, options={**call.connection.options,
+                                                                         "timeout_seconds": .5}))
+        opened = self.backend.open(call, self.emit, self.allow)
+        self.assertEqual(opened.state, "ready")
+        call = replace(call, session_id=opened.session_id, turn_id="e" * 32)
+        thread, results = self.submit_in_thread(call)
+        self.assertTrue(self.permission.wait(2))
+        thread.join(.65)
+        try:
+            self.assertEqual(self.backend.resume(call, self.emit, self.allow).state, "waiting_permission")
+            event = self.events[0]
+            option = next(item for item in event["options"] if item["kind"] == "allow_once")
+            self.backend.respond(call, event["request_id"], {"option_id": option["option_id"]}, self.emit, self.allow)
+            thread.join(2)
+            self.assertEqual(results[0].state, "completed")
+            self.assertEqual([message["method"] for message in self.wire() if "method" in message].count("session/prompt"), 1)
+        finally:
+            if thread.is_alive():
+                self.backend.interrupt(call, self.emit, self.allow)
+
     def test_one_deadline_covers_guard_write_and_reply_and_keeps_the_original_turn(self):
         call = self.call("slow-reply")
         call = replace(call, connection=replace(call.connection, options={**call.connection.options,

@@ -162,7 +162,7 @@ def _activity_states(service, human, messages):
 
 
 def handle(service, action, arguments, *, actor_human_id=None):
-    """Called under the service lock, which orders send with activity admission."""
+    """Store transactions serialize sends. Each claimed wake uses normal activity admission."""
     core = service.core
     if not core.conversations_enabled:
         return {"status": "rejected", "result": None, "reason": "ordinary_chat_unavailable"}

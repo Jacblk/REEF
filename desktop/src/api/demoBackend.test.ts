@@ -3,6 +3,18 @@ import { DemoCoreBackend } from "./demoBackend";
 import { generateOperationId, normalizeSnapshot } from "../types/reef";
 
 describe("interactive preview of operator entry points", () => {
+  it("accepts the complete chat effort range on named presets", async () => {
+    const demo = new DemoCoreBackend();
+    for (const effort of ["minimal", "medium", "xhigh"]) {
+      const reply = await demo.request("connection_register", {
+        operation_id: generateOperationId(), connection_id: "demo-" + effort,
+        provider: "OpenRouter", model: "example", protocol: "openai-chat",
+        auth_method: "api_credentials", reasoning_effort: effort,
+      });
+      expect(reply.status).toBe("known");
+    }
+  });
+
   it("keeps preview assignments aligned, disjoint and the same width after a move", async () => {
     const demo = new DemoCoreBackend();
     const snapshot = normalizeSnapshot((await demo.request("snapshot_bundle")).result!)!;

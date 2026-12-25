@@ -16,15 +16,17 @@ import math
 import queue
 import socket
 import ssl
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
 
 from reef.brains._impl import inference
 from reef.brains._impl.input_budget import envelope_bytes
-from reef.brains._impl.request_clock import RequestClock
+from reef.brains._impl.request_clock import RequestClock, read_observer
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
-from reef.brains.contracts import BackendResult, MODEL_REQUEST_MAX_BYTES, ModelStepError, stream_diagnostic
+from reef.brains.contracts import (BackendResult, MODEL_REQUEST_MAX_BYTES, ModelRequestPolicy,
+                                  ModelStepError, stream_diagnostic)
 from reef.capabilities.contracts import json_copy
 
 
@@ -38,14 +40,14 @@ class _Unavailable(Exception):
 
 def _allowed(guard, arguments):
     try:
-        return guard("model_request", arguments) is True
+        return read_observer(guard, "model_request", arguments) is True
     except Exception:
         raise _Unavailable() from None
 
 
 def _check_cancellation(interrupted, delivery="local"):
     try:
-        cancelled = interrupted()
+        cancelled = read_observer(interrupted)
     except Exception:
         raise ModelStepError("model_interruption_check_unavailable",
                              uncertain=delivery != "local", delivery=delivery) from None
@@ -439,7 +441,7 @@ class ChatCompletionsBackend:
         self.broker = broker
 
     def _settings(self, connection):
-        settings = {"timeout_seconds": 30, "max_response_bytes": 1048576,
+        settings = {"timeout_seconds": 30, "max_response_bytes": None,
                     "max_input_bytes": 65536, "max_output_tokens": 512,
                     "output_limit_field": "max_completion_tokens"}
         if type(connection.options) is not dict or set(connection.options) - set(settings):
@@ -448,7 +450,10 @@ class ChatCompletionsBackend:
         timeout = settings["timeout_seconds"]
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not .05 <= timeout <= 120:
             raise ValueError("Invalid request timeout")
-        for key, maximum in (("max_response_bytes", 8388608), ("max_input_bytes", 1048576),
+        if "max_response_bytes" not in connection.options:
+            policy = ModelRequestPolicy().resolved(settings["max_output_tokens"])
+            settings["max_response_bytes"] = policy.max_response_bytes
+        for key, maximum in (("max_response_bytes", sys.maxsize - 1), ("max_input_bytes", 1048576),
                              ("max_output_tokens", 65536)):
             if type(settings[key]) is not int or not 1 <= settings[key] <= maximum:
                 raise ValueError("Invalid request budget")

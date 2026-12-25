@@ -18,8 +18,10 @@ if __package__ in (None, ""):
 
 
 try:
+    from . import retained
     from .source_layout import validate_source_layout
 except ImportError:
+    import retained
     from source_layout import validate_source_layout
 
 
@@ -84,23 +86,14 @@ def sealed(root, manifest):
     actual = {path.relative_to(root).as_posix(): path for path in root.rglob("*")
               if path.is_file() and path.name != "manifest.json"}
     require(set(actual) == set(members), "Proof file inventory differs")
-    for name, record in members.items():
-        path = actual[name]
-        require(not path.is_symlink() and record == {"bytes": path.stat().st_size,
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}, "Sealed member bytes differ")
-    inventory = load(root / "source-manifest.json")
     try:
-        validate_source_layout(root, manifest, inventory)
+        retained.seal_recovery(members, actual)
+        inventory = decoded(retained.read(root / "source-manifest.json", retained.LIMIT))
+        validate_source_layout(root, manifest, inventory, byte_limit=retained.LIMIT)
     except ValueError as error:
         require(False, str(error))
     require(type(inventory) is dict and inventory, "Frozen source inventory is missing")
-    for name, record in inventory.items():
-        path = root / "source" / name
-        require(path.is_file() and not path.is_symlink()
-                and record == {"bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
-                "Frozen source file bytes differ")
-    controller = root / "source/experiments/task_lifecycle/task_guest.sh"
-    require(hashlib.sha256(controller.read_bytes()).hexdigest() == manifest["controller_sha256"],
+    require(inventory["experiments/task_lifecycle/task_guest.sh"]["sha256"] == manifest["controller_sha256"],
             "Frozen controller bytes differ")
 
 

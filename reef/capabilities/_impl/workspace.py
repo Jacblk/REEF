@@ -37,10 +37,11 @@ def _private(path):
 
 
 @contextmanager
-def _parent(root, parent):
+def _parent(root, parent, *, create=True):
     """Pin each POSIX component and sync any new directory entry."""
     if os.name != "posix":
-        parent.mkdir(parents=True, exist_ok=True)
+        if create:
+            parent.mkdir(parents=True, exist_ok=True)
         _directory(parent)
         yield None
         return
@@ -52,6 +53,8 @@ def _parent(root, parent):
             try:
                 child = os.open(component, flags, dir_fd=fd)
             except FileNotFoundError:
+                if not create:
+                    raise
                 try:
                     os.mkdir(component, 0o700, dir_fd=fd)
                 except FileExistsError:
@@ -66,6 +69,47 @@ def _parent(root, parent):
 def _version(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size, info.st_mtime_ns,
             info.st_ctime_ns, info.st_uid, info.st_gid)
+
+
+@contextmanager
+def _regular_file(path, parent, flags, expected):
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path.name if parent is not None else path, flags, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or _version(info) != _version(expected):
+            raise ValueError("Workspace target changed")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _reader(root, path):
+    with _parent(root, path.parent, create=False) as parent:
+        expected = path.lstat()
+        if not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1:
+            raise ValueError("Workspace file unavailable")
+        with _regular_file(path, parent, os.O_RDONLY, expected) as fd:
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                yield stream
+
+
+class _MetadataRefused(ValueError):
+    """No replacement has been published."""
+
+
+def _check_replacement(path, parent, original):
+    # Rename alone checks directory access, not file write access.
+    with _regular_file(path, parent, os.O_WRONLY, original) as fd:
+        if hasattr(os, "listxattr"):
+            try:
+                attributes = os.listxattr(fd)
+            except OSError:
+                raise _MetadataRefused("workspace_metadata_unavailable") from None
+            if attributes:
+                # The adapter cannot discard or transfer ACLs, labels or capabilities.
+                raise _MetadataRefused("workspace_metadata_unsupported")
 
 
 def _publish(root, path, raw):
@@ -89,18 +133,7 @@ def _publish(root, path, raw):
 
         original = current(path.name)
         if original is not None:
-            # Rename alone checks directory access, not file write access.
-            flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            fd = os.open(relative(path.name), flags, dir_fd=parent)
-            try:
-                if _version(os.fstat(fd)) != _version(original):
-                    raise ValueError("Workspace target changed")
-                if hasattr(os, "listxattr") and os.listxattr(fd):
-                    # ACLs, labels and file capabilities are outside this
-                    # adapter's authority to drop or transfer to new content.
-                    raise ValueError("Workspace metadata cannot be replaced")
-            finally:
-                os.close(fd)
+            _check_replacement(path, parent, original)
         temporary = ".reef-write-" + uuid4().hex
         fd = os.open(relative(temporary), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
         created = os.fstat(fd)
@@ -161,16 +194,17 @@ def _fit_text(text, limit):
     return text[:low]
 
 
-def _page(path, arguments):
+def _page(stream, arguments, *, legacy=False):
     """Read a page of a live file. Offsets always refer to source bytes."""
     start = arguments.get("offset_bytes", 0)
     encoding = arguments.get("encoding", "utf-8")
     size = min(arguments.get("max_bytes", 22528), 16383 if encoding == "base64" else 22528)
-    with path.open("rb") as stream:
-        end = os.fstat(stream.fileno()).st_size
-        position = min(start, end) if start >= 0 else max(0, end + start)
-        stream.seek(position)
-        raw = stream.read(min(size, end - position))
+    end = os.fstat(stream.fileno()).st_size
+    if legacy and end > 8192:
+        return {"error": "file_exceeds_read_limit"}
+    position = min(start, end) if start >= 0 else max(0, end + start)
+    stream.seek(position)
+    raw = stream.read(min(size, end - position))
     if encoding == "base64":
         content = base64.b64encode(raw).decode("ascii")
         count = len(raw)
@@ -186,6 +220,8 @@ def _page(path, arguments):
         # Reserve space for the path, offsets and envelope, including escaping.
         content = _fit_text(text, 22528)
         count = len(content.encode("utf-8"))
+        if legacy and "offset_bytes" not in arguments and count == end:
+            return {"path": arguments["path"], "content": content}
     return {"path": arguments["path"], "content": content, "encoding": encoding,
             "offset_bytes": position, "next_offset_bytes": position + count,
             "file_bytes": end, "eof": position + count >= end}
@@ -265,8 +301,9 @@ class WorkspaceAdapter:
         self.commands = {
             "list": CommandSpec(self.list_description, self.list_fields(),
                 effects=("delegated_filesystem_read",)),
-            "read": CommandSpec("Read a UTF-8 file in the delegated workspace.",
-                {"path": Field(str, max_length=256)}, effects=("delegated_filesystem_read",)),
+            "read": CommandSpec("Read up to 8192 UTF-8 bytes. If eof is false, continue at next_offset_bytes.",
+                {"path": Field(str, max_length=256), "offset_bytes": Field(int, required=False, minimum=0)},
+                effects=("delegated_filesystem_read",)),
             "write": CommandSpec(self.write_description, self.write_fields(),
                 mutating=True, effects=("delegated_filesystem_write",)),
         }
@@ -315,11 +352,15 @@ class WorkspaceAdapter:
             if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
                 raise ValueError("Operation journal permissions differ")
         db = sqlite3.connect(self.database.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=5)
-        db.execute("PRAGMA trusted_schema=OFF")
-        # DELETE journals need their unlink synced as well: FULL alone can
-        # roll back the last acknowledged transaction after abrupt VM stop.
-        db.execute("PRAGMA synchronous=EXTRA")
-        return db
+        try:
+            db.execute("PRAGMA trusted_schema=OFF")
+            # DELETE journals need their unlink synced as well: FULL alone can
+            # roll back the last acknowledged transaction after abrupt VM stop.
+            db.execute("PRAGMA synchronous=EXTRA")
+            return db
+        except BaseException:
+            db.close()
+            raise
 
     def _path(self, value, *, directory=False):
         _directory(self.root)
@@ -363,12 +404,27 @@ class WorkspaceAdapter:
                 if row[0] != request:
                     return Outcome("rejected", reason="operation_conflict")
                 return self._outcome(row[1], row[2])
+            if action == "write":
+                path = self._path(arguments["path"])
+                try:
+                    original = path.lstat()
+                    with _parent(self.root, path.parent, create=False) as parent:
+                        _check_replacement(path, parent, original)
+                except FileNotFoundError:
+                    pass  # New files are checked again at publication.
+                except _MetadataRefused as error:
+                    db.execute("INSERT INTO operations VALUES (?,?,'rejected',?)",
+                               (operation_id, request, str(error)))
+                    db.commit()
+                    return Outcome("rejected", reason=str(error))
             db.execute("INSERT INTO operations VALUES (?,?,'pending',NULL)", (operation_id, request))
             db.execute("COMMIT")
         return None
 
     @staticmethod
     def _outcome(state, result):
+        if state == "rejected" and result in ("workspace_metadata_unsupported", "workspace_metadata_unavailable"):
+            return Outcome("rejected", reason=result)
         if state != "completed" or result is None:
             return Outcome("unknown", reason="original_outcome_unconfirmed")
         return Outcome("known", json.loads(result))
@@ -383,7 +439,13 @@ class WorkspaceAdapter:
             if saved.rowcount != 1:
                 raise ValueError("Original operation is no longer pending")
             if publish is not None:
-                publish()
+                try:
+                    publish()
+                except _MetadataRefused as error:
+                    db.execute("UPDATE operations SET state='rejected',result=? WHERE operation_id=?",
+                               (str(error), operation_id))
+                    db.commit()
+                    return Outcome("rejected", reason=str(error))
             db.commit()
         return Outcome("known", result)
 
@@ -438,14 +500,9 @@ class WorkspaceAdapter:
                 return Outcome("known", {"error": "directory_unavailable"})
         if action == "read":
             try:
-                if self.member_runner is not None:
-                    return Outcome("known", _page(path, arguments))
-                with path.open("rb") as stream:
-                    raw = stream.read(8193)
-                if len(raw) > 8192:
-                    return Outcome("known", {"error": "file_exceeds_read_limit"})
-                return Outcome("known", {"path": arguments["path"], "content": raw.decode("utf-8")})
-            except (OSError, UnicodeError):
+                with _reader(self.root, path) as stream:
+                    return Outcome("known", _page(stream, arguments, legacy=self.member_runner is None))
+            except (OSError, ValueError):
                 return Outcome("known", {"error": "file_unavailable_or_not_utf8"})
         existing = self._claim(operation_id, action, arguments)
         if existing is not None:

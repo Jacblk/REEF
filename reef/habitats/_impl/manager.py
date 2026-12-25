@@ -1,7 +1,7 @@
 """Core-authorized durable allocation, original launch, observation, and stop."""
 
 from contextlib import closing, contextmanager, ExitStack, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import inspect
 import json
 import os
@@ -43,6 +43,13 @@ class _ReservationExists(Exception):
         self.original = original
 
 
+@dataclass
+class _GuestDispatch:
+    action: str
+    refused: str | None = None
+    unsent: bool = False
+
+
 class QemuManager:
     _private_directory = staticmethod(_private)
     desktop_catalog_available = staticmethod(network.desktop_catalog_available)
@@ -68,6 +75,7 @@ class QemuManager:
             pass
         path.chmod(0o600)
         with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.executescript("""
                 PRAGMA synchronous=FULL;
                 CREATE TABLE allocations (
@@ -99,7 +107,7 @@ class QemuManager:
                  qemu_binary="qemu-system-x86_64",
                  memory_mb=1024, vcpus=1, disk_mb=20480, max_habitats=None,
                  driver=None, checkpoint=None, clock=time.time_ns, launch_check=None, disk_floor=None,
-                 managed_guests=False):
+                 managed_guests=False, restrict_network=False):
         if not callable(authorize):
             raise ValueError("An explicit habitat authorization policy is required")
         if type(disk_mb) is not int or not 32 <= disk_mb <= 1048576:
@@ -119,7 +127,10 @@ class QemuManager:
         if max_habitats is not None and (type(max_habitats) is not int or max_habitats < 1):
             raise ValueError("Invalid habitat resource budget")
         self.max_habitats, self.clock = max_habitats, clock
-        self.driver = driver or LinuxQemuDriver(qemu_binary=qemu_binary, managed_guests=managed_guests)
+        if driver is not None and restrict_network:
+            raise ValueError("Network restriction requires the native driver")
+        self.driver = driver or LinuxQemuDriver(qemu_binary=qemu_binary, managed_guests=managed_guests,
+                                                restrict_network=restrict_network)
         self.launch_check = launch_check
         self.disk_floor = disk_floor
         self.checkpoint = checkpoint or (lambda event: None)
@@ -552,7 +563,7 @@ class QemuManager:
                     raise ValueError("Unbound habitat runtime")
                 first = db.execute(query + " AND member_id>? ORDER BY member_id LIMIT 1", (first[0],)).fetchone()
 
-    def runtime_commitments(self, context, *, status_stopped=None):
+    def runtime_commitments(self, context, *, status_stopped=None, with_residency=False):
         """Charge every running or unresolved start once until its own stop is observed."""
         if not self._allowed(context, "read", None):
             raise PermissionError("Habitat inventory is not visible")
@@ -575,12 +586,22 @@ class QemuManager:
             if "deployment" in profile and deployments.signature(profile) != row["configuration"]:
                 raise ValueError("Habitat runtime configuration changed")
             current = self._object(row, instance)
-            stopped = status_stopped(current) if status_stopped else self._observe(current).state == "stopped"
-            if stopped is True:
+            if status_stopped:
+                stopped = status_stopped(current)
+                state = "stopped" if stopped is True else "running" if stopped is False else "unknown"
+            else:
+                current = self._observe(current)
+                state = current.state
+            if state == "stopped":
                 continue
             for field in ("memory_mb", "vcpus"):
                 HabitatsAdapter.commands["allocate"].fields[field].validate(getattr(current, field))
-            commitments.append((current.memory_mb, current.vcpus))
+            peak = (current.memory_mb, current.vcpus)
+            if with_residency:
+                probe = getattr(self.driver, "resident_memory_mb", None)
+                credit = probe(current) if state == "running" and callable(probe) else 0
+                peak += (credit,)
+            commitments.append(peak)
         with self._db() as db:
             if rows != db.execute(query, (context.scope,)).fetchall():
                 raise ValueError("Habitat inventory changed")
@@ -597,27 +618,46 @@ class QemuManager:
         except (OSError, ValueError, sqlite3.Error, KeyError, TypeError):
             return False
 
+    @staticmethod
+    def _guest_refusal(db, key):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guest_refusals'").fetchone():
+            return None
+        return db.execute("SELECT reason,unsent FROM guest_refusals WHERE member_id=? AND operation_id=?",
+                          key).fetchone()
+
+    def guest_refusal(self, context, allocation, operation_id):
+        """Read only a proven no-send or a terminal refusal, never a command payload."""
+        member = allocation.member_id
+        if (allocation.scope != context.scope or not self._allowed(context, "read", {"member_id": member})
+                or self._member(context, member, active=True) is None):
+            raise PermissionError("Guest lookup unavailable")
+        with self._db() as db:
+            row = self._guest_refusal(db, (member, operation_id))
+            return row["reason"] if row else None
+
     @contextmanager
-    def guest_dispatch(self, context, allocation, command):
+    def guest_dispatch(self, context, allocation, command, *, channel_verifies=False):
         """Fence concurrent disk replacement and survive rollback of the guest journal.
 
-        Core retains only the member, operation ID and request digest. A repeat
-        may ask the guest for its receipt, even if the original reply was lost.
+        Core retains the member, operation ID, digest and any bounded refusal.
+        A lost reply remains lookup-only across guest restores. Only a proven
+        pre-send refusal allows a new admission of the identical command.
         """
         member_id = allocation.member_id
         with snapshots.disk_lock(allocation.runtime_dir) as locked:
             if not locked:
-                yield "concurrent_habitat_operation"
+                yield _GuestDispatch("concurrent_habitat_operation")
                 return
             if (allocation.scope != context.scope
                     or not self._allowed(context, "read", {"member_id": member_id})
                     or self._member(context, member_id, active=True) is None
-                    or not self.verify(allocation)):
-                yield "guest_unavailable"
+                    or not channel_verifies and not self.verify(allocation)):
+                yield _GuestDispatch("guest_unavailable")
                 return
             operation_id = command.get("operation_id")
             action = "execute"
             if operation_id is not None:
+                key = (member_id, operation_id)
                 fingerprint = digest(command)
                 with self._db(write=True) as db:
                     previous = db.execute("SELECT request_hash FROM guest_dispatches "
@@ -625,9 +665,32 @@ class QemuManager:
                     if previous is None:
                         db.execute("INSERT INTO guest_dispatches VALUES (?,?,?)",
                                    (member_id, operation_id, fingerprint))
+                    elif previous["request_hash"] != fingerprint:
+                        action = "operation_conflict"
                     else:
-                        action = "lookup" if previous["request_hash"] == fingerprint else "operation_conflict"
-            yield action
+                        prior = self._guest_refusal(db, key)
+                        if prior is None:
+                            action = "lookup"
+                        elif prior["unsent"] == 1:
+                            db.execute("DELETE FROM guest_refusals WHERE member_id=? AND operation_id=?", key)
+                        else:
+                            action = prior["reason"]
+            dispatch = _GuestDispatch(action)
+            yield dispatch
+            if operation_id is not None and action == "execute" and dispatch.refused is not None:
+                # Never persist free-form guest text. A refusal from a guest
+                # cannot manufacture the separate host-only no-send bit.
+                reason = dispatch.refused
+                if reason not in ("dispatch_admission_denied", "guest_unavailable",
+                                  "invalid_workspace_path", "invalid_process_command",
+                                  "workspace_metadata_unavailable", "workspace_metadata_unsupported",
+                                  "operation_conflict", "invalid_command", "not_authorized", "command_too_large"):
+                    reason = "guest_operation_rejected"
+                with self._db(write=True) as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS guest_refusals ("
+                               "member_id TEXT, operation_id TEXT, reason TEXT NOT NULL, unsent INTEGER NOT NULL, "
+                               "PRIMARY KEY(member_id,operation_id))")
+                    db.execute("INSERT INTO guest_refusals VALUES (?,?,?,?)", (*key, reason, int(dispatch.unsent)))
 
     @staticmethod
     def _preparing_ports(member_id, profile):
@@ -1326,6 +1389,11 @@ class QemuManager:
         except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
             return Outcome("unknown", reason="original_habitat_unresolved")
 
+    def _force_target(self, allocation):
+        return (allocation.pid is not None and
+                (allocation.io_error or isinstance(self.driver, LinuxQemuDriver)
+                 and self.driver.matches_process(allocation)))
+
     def _call_stop(self, allocation, *, authorize, force):
         params = inspect.signature(self.driver.stop).parameters
         if "force" in params or any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()):
@@ -1381,7 +1449,7 @@ class QemuManager:
         self.checkpoint("stop_intent")
         if allocation.state == "stopped":
             return self._settle(key, self.lookup(context, operation_id))
-        if allocation.state != "running" and not (allocation.io_error and force):
+        if allocation.state != "running" and not (force and self._force_target(allocation)):
             return Outcome("unknown", reason="original_qemu_unconfirmed")
         try:
             def authorized():
@@ -1642,7 +1710,7 @@ class QemuManager:
                         if not locked or not authorized():
                             return uncertain
                         current = self._observe(self._object(row, instance))
-                        if current.state == "running" or (current.io_error and current.pid is not None):
+                        if current.state == "running" or current.state == "unknown" and self._force_target(current):
                             # A lost launch reply may leave QMP as the last
                             # live witness. Pin it before sending quit.
                             with self._db(write=True) as db:

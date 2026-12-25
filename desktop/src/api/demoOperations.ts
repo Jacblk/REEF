@@ -163,7 +163,7 @@ export class DemoOperations {
     if (action === "connection_models") return known({ models: [{ slug: model, display_name: model }] });
     const policy: Policy = this.policies.get(key) ?? {
       revision: generateOperationId(), context: null, request: { first_response_seconds: 60, idle_seconds: 60,
-        total_seconds: null, max_request_bytes: 32 * 2 ** 20, max_response_bytes: 2 ** 20,
+        total_seconds: null, max_request_bytes: 32 * 2 ** 20, max_response_bytes: null,
         max_event_bytes: null, max_result_bytes: null, max_retries: 2, backoff_seconds: 1 },
     };
     if (action === "connection_configure") {
@@ -179,7 +179,12 @@ export class DemoOperations {
       policy.revision = generateOperationId();
     }
     this.policies.set(key, policy);
-    return known({ ...structuredClone(policy) });
+    // This preview has no provider metadata. Show the fallback for an unknown allowance.
+    const body = policy.request.max_response_bytes ?? 4 * 2 ** 20;
+    return known({ ...structuredClone(policy), sources: { request: null, context: null, output: "provider" },
+      effective: { max_output_tokens: null, max_response_bytes: body,
+        max_event_bytes: Math.min(body, policy.request.max_event_bytes ?? 2 * 2 ** 20),
+        max_result_bytes: policy.request.max_result_bytes ?? Math.min(body, 2 * 2 ** 20) + 4096 } });
   }
 
   async collaborate(action: string, args: Row): Promise<ServiceReply> {

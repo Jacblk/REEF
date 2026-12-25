@@ -122,7 +122,7 @@ export const AppProvider: React.FC<{
   });
   const [snapshot, setSnapshot] = useState<SnapshotData | null>(null);
   const [loadingSnapshot, setLoadingSnapshot] = useState(false);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [toasts, setToasts] = useState<(ToastItem & { expiresAt: number })[]>([]);
   const hostKey = connectionHostKey(
     store.profiles.find((profile) => profile.id === connection.profileId) ?? null,
     connection.profileId ?? "",
@@ -179,15 +179,21 @@ export const AppProvider: React.FC<{
   const pushToast = useCallback((tone: ToastItem["tone"], message: string) => {
     if (connection.connected && !isCurrent()) return;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 4500);
+    const expiresAt = performance.now() + 4500;
+    setToasts((prev) => [...prev.slice(-3), { id, tone, message, expiresAt }]);
   }, [connection.connected, isCurrent]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const firstToast = toasts[0];
+  useEffect(() => {
+    if (!firstToast) return;
+    const remaining = Math.max(0, Math.ceil(firstToast.expiresAt - performance.now()));
+    const timer = setTimeout(() => dismissToast(firstToast.id), remaining);
+    return () => clearTimeout(timer);
+  }, [firstToast, dismissToast]);
 
   useEffect(() => { document.documentElement.lang = lang === "zh" ? "zh-CN" : "en"; }, [lang]);
 

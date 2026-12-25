@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-from reef._foundation import canonical, digest, safe_directory
+from reef._foundation import canonical, digest, safe_directory, sqlite_busy_timeout
 from reef._state_storage import database_files, inspect_database, publish, replace_after_loss, sync_directory
 from reef.capabilities import Context
 from reef.capabilities.contracts import Outcome, json_copy
@@ -55,7 +55,8 @@ def _check_schema(db, version):
 
 
 def _initialize_database(path, *, profile, scope):
-    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+    with closing(sqlite3.connect(path, isolation_level=None, timeout=sqlite_busy_timeout(5))) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA synchronous=EXTRA")
         db.executescript("""
             BEGIN IMMEDIATE;
@@ -227,7 +228,7 @@ class MemoryStore:
             raise ValueError("Memory store is unavailable or redirected")
         mode = "rw" if write else "ro"
         db = sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True,
-                             timeout=5 if write else 0.1, isolation_level=None)
+                             timeout=sqlite_busy_timeout(5 if write else 0.1), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA trusted_schema=OFF")

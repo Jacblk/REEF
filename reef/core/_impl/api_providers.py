@@ -71,7 +71,7 @@ class ApiKeyProvider:
     endpoint: str
     default_model: str | None = None
     models: tuple | None = None
-    reasoning_efforts: tuple = _DEEPSEEK_EFFORTS
+    reasoning_efforts: tuple = _OPENAI_EFFORTS
     service_id: str = ""
     protocol: str = ""
     auth_method: str = "api_credentials"
@@ -364,6 +364,7 @@ API_KEY_PROVIDERS = validate_catalog((
     ),
     ApiKeyProvider(
         "DeepSeek", "https://api.deepseek.com/responses", "deepseek-flash",
+        reasoning_efforts=_DEEPSEEK_EFFORTS,
         service_id="deepseek", protocol="deepseek-responses",
         api_key_env="DEEPSEEK_API_KEY", label="DeepSeek",
     ),

@@ -468,6 +468,15 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertNotIn("accounts", result["snapshot_truncated"])
         self.assertEqual(result["resources"]["workers"], {"active": 1, "limit": 2})
 
+    def test_bundle_timeout_does_not_report_service_loss(self):
+        def slow(*_):
+            raise TimeoutError()
+
+        svc = bridge.DesktopBridge(Path("/tmp/unused-core"), client_factory=lambda *_: _FakeClient(slow))
+        self.addCleanup(svc.close)
+        reply = svc.dispatch_one("snapshot_bundle", {})
+        self.assertEqual((reply["status"], reply["reason"]), ("unknown", "service_reply_unknown"))
+
     def test_private_exception_details_are_never_returned(self):
         secret = "TOP_SECRET_REVIEWER_NOTE_TEXT"
 

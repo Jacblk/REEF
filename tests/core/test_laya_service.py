@@ -4,6 +4,10 @@ from contextlib import contextmanager
 import hashlib
 import http.client
 import json
+import os
+from pathlib import Path
+import stat
+import tempfile
 import re
 import socket
 import threading
@@ -52,7 +56,19 @@ def request_body(**overrides):
 
 @contextmanager
 def service(engine=None, **configuration):
-    server = create_server(engine=engine or Engine(), **configuration)
+    if not hasattr(socket, "SO_PEERCRED") or not hasattr(socket, "AF_UNIX"):
+        raise unittest.SkipTest("Private Linux decision socket required")
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder).resolve() / "decision.sock"
+        with running_server(path, engine, configuration) as server:
+            yield server
+        if path.exists():
+            raise AssertionError("Decision socket was not released")
+
+
+@contextmanager
+def running_server(path, engine, configuration):
+    server = create_server(engine=engine or Engine(), socket_path=path, **configuration)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
@@ -64,7 +80,10 @@ def service(engine=None, **configuration):
 
 
 def send(server, body=None, *, path="/v1/decision", raw=None):
-    connection = http.client.HTTPConnection(*server.server_address, timeout=3)
+    connection = http.client.HTTPConnection("localhost", timeout=3)
+    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.sock.settimeout(3)
+    connection.sock.connect(server.server_address)
     try:
         if body is None and raw is None:
             connection.request("GET", path)
@@ -205,7 +224,7 @@ class LayaServiceTests(unittest.TestCase):
     def test_member_control_uses_its_own_question_and_preserves_unicode_facts(self):
         engine = Engine()
         with service(engine) as server:
-            adapter = LocalDecisionAdapter("http://127.0.0.1:%d" % server.server_address[1])
+            adapter = LocalDecisionAdapter("unix://" + server.server_address)
             facts = {"review": "a\u00a0b 👨\u200d💻", "scope": "member_execution"}
             result = adapter.evaluate(facts, request_body()["candidates"], purpose="member_control",
                                       snapshot_revision="1", policy_revision="1")
@@ -218,12 +237,12 @@ class LayaServiceTests(unittest.TestCase):
     def test_deployed_questions_use_the_actual_core_purposes(self):
         engine = Engine()
         with service(engine) as server:
-            adapter = LocalDecisionAdapter("http://127.0.0.1:%d" % server.server_address[1])
+            adapter = LocalDecisionAdapter("unix://" + server.server_address)
             for purpose, expected in (
                     ("birth_precheck", "queue"), ("birth_recheck", "Recheck"),
                     ("birth_queue_order", "order"), ("resume_interrupted_activity", "interrupted"),
                     ("termination_recheck", "human"), ("deletion_schedule", "deletion"),
-                    ("order_work", "work"), ("resource_admission", "allocation")):
+                    ("order_work", "work"), ("resource_admission", "available capacity")):
                 result = adapter.evaluate({}, request_body()["candidates"], purpose=purpose,
                                           snapshot_revision="1", policy_revision="1")
                 self.assertEqual(result["status"], "selected", result)
@@ -244,7 +263,7 @@ class LayaServiceTests(unittest.TestCase):
 
         engine = FirstOption()
         with service(engine) as server:
-            report = evaluate(LocalDecisionAdapter("http://127.0.0.1:%d" % server.server_address[1]))
+            report = evaluate(LocalDecisionAdapter("unix://" + server.server_address))
         self.assertEqual({row["purpose"] for row in report["cases"]}, {
             "member_control", "termination_recheck", "deletion_schedule", "order_work", "birth_precheck",
             "birth_recheck", "birth_queue_order", "resource_admission", "resume_interrupted_activity",
@@ -286,7 +305,7 @@ class LayaServiceTests(unittest.TestCase):
     def test_core_adapter_can_use_the_public_service_without_translation(self):
         body = request_body()
         with service() as server:
-            adapter = LocalDecisionAdapter("http://127.0.0.1:%d" % server.server_address[1])
+            adapter = LocalDecisionAdapter("unix://" + server.server_address)
             result = adapter.evaluate(body["projection"], body["candidates"],
                 purpose=body["binding"]["purpose"],
                 snapshot_revision=body["binding"]["snapshot_revision"],
@@ -355,14 +374,64 @@ class LayaServiceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "abstained")
                 self.assertIsNone(result["candidate_id"])
 
-    def test_bind_address_must_be_numeric_loopback(self):
-        for host in ("0.0.0.0", "192.0.2.1", "localhost"):
-            with self.subTest(host=host), self.assertRaises(ValueError):
-                create_server(engine=Engine(), host=host)
+    def test_health_and_decisions_use_a_private_same_owner_socket_only(self):
+        from tools.benchmark_laya import read_health
+        from unittest.mock import Mock
+        import struct
+
+        with service() as server:
+            path = Path(server.server_address)
+            self.assertEqual(server.socket.family, socket.AF_UNIX)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(read_health("unix://" + str(path), 1)["pid"], os.getpid())
+            peer = Mock()
+            peer.getsockopt.return_value = struct.pack("3i", 1, os.geteuid() + 1, 1)
+            self.assertFalse(server.verify_request(peer, ""))
+            with self.assertRaises(OSError):
+                create_server(engine=Engine(), socket_path=path)
+            self.assertTrue(path.exists())
+            path.chmod(0o660)
+            with self.assertRaises(OSError):
+                read_health("unix://" + str(path), 1)
+            path.chmod(0o600)
+            path.parent.chmod(0o755)
+            with self.assertRaises(PermissionError):
+                create_server(engine=Engine(), socket_path=path.parent / "other.sock")
+            path.parent.chmod(0o700)
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "Linux decision socket required")
+    def test_private_stale_socket_can_restart_and_expired_health_never_connects(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "decision.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
+                stale.bind(str(path))
+                path.chmod(0o600)
+            with running_server(path, Engine(), {}):
+                adapter = LocalDecisionAdapter("unix://" + str(path))
+                self.assertTrue(adapter.health()["ready"])
+                with patch.object(adapter, "_connect", wraps=adapter._connect) as connect:
+                    with self.assertRaises(TimeoutError):
+                        adapter.health(deadline=0)
+                    connect.assert_not_called()
+            self.assertFalse(path.exists())
+
+    def test_socket_refuses_existing_files_and_relative_paths(self):
+        with self.assertRaises(ValueError):
+            create_server(engine=Engine(), socket_path=Path("decision.sock"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "existing"
+            path.write_text("original")
+            with self.assertRaises(OSError):
+                create_server(engine=Engine(), socket_path=path)
+            self.assertEqual(path.read_text(), "original")
 
     def test_slow_body_cannot_hold_the_inference_slot_indefinitely(self):
         with service() as server:
-            connection = socket.create_connection(server.server_address, timeout=5)
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connection.settimeout(5)
+            connection.connect(server.server_address)
             try:
                 connection.sendall(b"POST /v1/decision HTTP/1.1\r\nHost: local\r\n"
                     b"Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{")

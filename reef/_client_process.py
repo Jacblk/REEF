@@ -15,6 +15,10 @@ from reef._foundation import safe_directory, trusted_ancestors
 _observer = ContextVar("client_group_observer", default=None)
 
 
+class ClientLineTooLarge(ValueError):
+    """The next line cannot fit in the caller's remaining byte budget."""
+
+
 @contextmanager
 def observe_client_groups(record):
     """Bind process evidence to just this synchronous model inference."""
@@ -114,9 +118,16 @@ def close_client(process, *, immediate=False):
         except subprocess.TimeoutExpired:
             raise TimeoutError("Client shutdown unconfirmed") from None
     finally:
+        close_error = None
         for stream in (process.stdin, process.stdout, process.stderr):
             if stream is not None:
-                stream.close()
+                try:
+                    stream.close()
+                except (OSError, ValueError) as error:
+                    close_error = close_error or error
+    # Keep a shutdown failure primary even if a stream also failed.
+    if close_error is not None:
+        raise close_error
 
 
 def trusted_client(path):
@@ -200,16 +211,17 @@ class ClientProcess:
             events.register(self.stream, selectors.EVENT_READ)
             while b"\n" not in self.buffer:
                 if len(self.buffer) >= limit:
-                    raise ValueError("Client response exceeds limit")
+                    raise ClientLineTooLarge("Client response exceeds limit")
                 if events.select(min(.1, self.remaining())):
                     part = self.stream.read(min(65536, limit - len(self.buffer)))
                     if not part:
                         raise ConnectionError("Client closed its pipe")
                     self.buffer.extend(part)
-        self.remaining()
+        if self.interrupted():
+            raise InterruptedError()
         stop = self.buffer.index(b"\n") + 1
         if stop > limit:
-            raise ValueError("Client response exceeds limit")
+            raise ClientLineTooLarge("Client response exceeds limit")
         value = bytes(self.buffer[:stop])
         del self.buffer[:stop]
         return value
@@ -235,5 +247,7 @@ class ClientProcess:
         proc, self.process = self.process, None
         if proc is None:
             return
-        close_client(proc)
-        self.clear_history()
+        try:
+            close_client(proc)
+        finally:
+            self.clear_history()

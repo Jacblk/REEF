@@ -763,6 +763,26 @@ class LifecycleControllerAndPrivacyTests(unittest.TestCase):
         self.assertFalse(ctrl.tick())
         self.assertFalse(ctrl.inflight)
 
+    def test_containment_remains_available_during_birth_approval(self):
+        regular, priority = RecordingActions(), RecordingActions()
+        ctrl = desktop.LifecycleController(regular, control_actions=priority)
+        self.addCleanup(ctrl.close)
+        ctrl.set_connected(True)
+        self.assertTrue(ctrl.approve_birth(REQ_A))
+        self.assertTrue(ctrl.can_issue_control)
+        stop = dict(control_action="suspend", reason="stop", scope="host",
+                    expires_at_ns=time.time_ns() + 60_000_000_000)
+        self.assertTrue(ctrl.issue_control(MEMBER_A, **stop))
+        self.assertEqual([name for name, _ in priority.calls], ["lifecycle_control"])
+        self.assertFalse(ctrl.issue_control(MEMBER_A, **stop))
+        ctrl.apply_result({"action": "lifecycle_control", "arguments": priority.calls[0][1],
+                           "reply": {"status": "known", "result": {"state": "executed"}}})
+        self.assertTrue(ctrl.inflight)
+        self.assertTrue(ctrl.can_issue_control)
+        ctrl.apply_result({"action": "birth_approve", "arguments": regular.calls[0][1],
+                           "reply": {"status": "rejected", "reason": "decision_snapshot_changed"}})
+        self.assertFalse(ctrl.inflight)
+
     def test_human_stop_can_finish_while_stage_b_is_pending_on_the_same_desktop(self):
         started, release = threading.Event(), threading.Event()
         received = []

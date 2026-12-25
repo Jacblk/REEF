@@ -148,11 +148,13 @@ def run(options):
                 if options.reminder_mailbox_config else None)
             managed = None
             core_options, service_options = {}, {}
+            if options.managed_systemd or options.restrict_guest_network:
+                from reef.habitats import QemuManager
+                core_options["habitat_factory"] = partial(QemuManager, managed_guests=options.managed_systemd,
+                                                           restrict_network=options.restrict_guest_network)
             if options.managed_systemd:
                 from reef.core._impl.managed_start import ManagedStart
-                from reef.habitats import QemuManager
                 managed = ManagedStart(os.environ.get("RUNTIME_DIRECTORY"))
-                core_options["habitat_factory"] = partial(QemuManager, managed_guests=True)
                 service_options["startup_group"] = managed.group
             if options.subscription_evidence_dir is not None:
                 service_options["subscription_evidence_dir"] = options.subscription_evidence_dir
@@ -238,7 +240,7 @@ def run(options):
         changes = {name: getattr(options, name) for name in fields if getattr(options, name) is not None}
         if options.no_total_timeout:
             changes["total_seconds"] = None
-        for name in ("max_event_bytes", "max_result_bytes"):
+        for name in ("max_response_bytes", "max_event_bytes", "max_result_bytes"):
             if getattr(options, "clear_" + name):
                 changes[name] = None
         return {"status": "known", "result": core.configure_request(options.connection, **changes)}

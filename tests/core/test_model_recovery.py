@@ -559,6 +559,32 @@ class DeepSeekRecoveryTests(unittest.TestCase):
         self.assertEqual(first["result"]["operation_state"], "held", first)
         return op
 
+    def test_brief_api_grant_collision_does_not_repeat_an_interrupted_stream(self):
+        op = uuid4().hex
+        args = dict(member_id=self.target, operation_id=op, objective="One API request")
+        ledger = self.core._resources
+        grant = ledger.admit_api_key
+        attempts = []
+
+        def collide_once(member, original, **options):
+            if original == op:
+                attempts.append(original)
+                if len(attempts) == 1:
+                    with closing(sqlite3.connect(ledger.path)) as writer:
+                        writer.execute("BEGIN IMMEDIATE")
+                        return grant(member, original, **options)
+            return grant(member, original, **options)
+
+        with CoreService(self.core) as service:
+            with patch.object(ledger, "admit_api_key", side_effect=collide_once):
+                result = service.request("run", **args)
+            self.assertEqual(result["result"]["state"], "accepted", result)
+            self.assertEqual(attempts, [op, op])
+            receipt = self.completed(service, op)["result"]
+            self.assertEqual(receipt["outcome"]["operation_state"], "unknown", receipt)
+            self.assertEqual(service.request("run", **args)["result"], receipt)
+        self.assertEqual(len(self.sent), 1)
+
     def test_service_can_resume_an_exact_foreground_api_turn_after_key_restoration(self):
         access = self.core.model_access("deepseek-flash")
         access.remove_key()

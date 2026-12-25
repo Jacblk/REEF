@@ -118,6 +118,18 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(set(rules), {f"hostfwd={protocol}:0.0.0.0:{port}-:{port}"
             for protocol in ("tcp", "udp") for port in range(65408, 65536)})
 
+    def test_restricted_network_blocks_guest_routing_and_keeps_explicit_forwards(self):
+        allocation = _allocation(Path("/private/fixture"))
+        with patch("shutil.which", return_value="qemu-system-x86_64"), \
+                patch.object(Path, "read_text", return_value="32768 60999"):
+            for managed in (True, False):
+                command = LinuxQemuDriver(managed_guests=managed, restrict_network=True).command(allocation)
+                network = command[command.index("-netdev") + 1]
+                self.assertTrue(network.startswith("user,id=reefnet,restrict=on,"))
+                self.assertEqual(network.count("hostfwd="), 256)
+        with self.assertRaises(ValueError):
+            LinuxQemuDriver(restrict_network="off")
+
     def test_changed_ephemeral_range_and_option_injection_refuse_command(self):
         allocation = _allocation(Path("/private/fixture"))
         with patch("shutil.which", return_value="qemu-system-x86_64"), \

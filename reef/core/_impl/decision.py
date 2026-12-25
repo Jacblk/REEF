@@ -9,15 +9,19 @@ import http.client
 import ipaddress
 import json
 import math
+import os
+from pathlib import Path
 import re
 import socket
+import stat
+import struct
 import threading
 import time
 import unicodedata
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from reef._foundation import digest
+from reef._foundation import digest, safe_directory, trusted_ancestors
 from reef.capabilities.contracts import json_copy
 
 
@@ -135,7 +139,7 @@ def _truncated(value):
 
 
 class LocalDecisionAdapter(DecisionModel):
-    """Local Laya judgment over one explicit numeric loopback endpoint.
+    """Local judgment over a private Unix socket or an explicit legacy loopback endpoint.
 
     This is one ``DecisionModel`` backend. The caller supplies an already
     authorized projection. The adapter neither discovers member data nor
@@ -149,12 +153,22 @@ class LocalDecisionAdapter(DecisionModel):
                     or any(ord(char) <= 32 or ord(char) == 127 for char in endpoint)):
                 raise ValueError()
             parsed = urlsplit(endpoint)
-            address = ipaddress.ip_address(parsed.hostname or "")
-            if (parsed.scheme != "http" or not address.is_loopback
-                    or parsed.username is not None or parsed.password is not None
-                    or parsed.query or parsed.fragment or parsed.path not in ("", "/", "/v1/decision")
-                    or parsed.port is not None and not 1 <= parsed.port <= 65535):
-                raise ValueError()
+            self._path = None
+            if parsed.scheme == "unix":
+                path = Path(parsed.path)
+                if (not hasattr(socket, "SO_PEERCRED") or not path.is_absolute() or not path.name
+                        or ".." in path.parts or endpoint != "unix://" + str(path)
+                        or len(os.fsencode(path)) >= 108):
+                    raise ValueError()
+                self._path = path
+                address = None
+            else:
+                address = ipaddress.ip_address(parsed.hostname or "")
+                if (parsed.scheme != "http" or not address.is_loopback
+                        or parsed.username is not None or parsed.password is not None
+                        or parsed.query or parsed.fragment or parsed.path not in ("", "/", "/v1/decision")
+                        or parsed.port is not None and not 1 <= parsed.port <= 65535):
+                    raise ValueError()
             if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
                     or not .1 <= timeout_seconds <= 120):
                 raise ValueError()
@@ -196,10 +210,30 @@ class LocalDecisionAdapter(DecisionModel):
         except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
             raise ValueError("Invalid or oversized decision request") from None
 
+    def _connect(self, transport):
+        if self._path is None:
+            transport.connect((str(self._address), self._port))
+            return
+        try:
+            parent = safe_directory(self._path.parent)
+            trusted_ancestors(parent)
+        except ValueError:
+            raise PermissionError("Invalid local decision directory") from None
+        directory = parent.lstat()
+        info = self._path.lstat()
+        if (directory.st_uid != os.geteuid() or directory.st_mode & 0o077
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077
+                or not stat.S_ISSOCK(info.st_mode) or info.st_nlink != 1):
+            raise PermissionError("Invalid local decision socket")
+        transport.connect(str(self._path))
+        _, uid, _ = struct.unpack("3i", transport.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.geteuid() or not os.path.samestat(info, self._path.lstat()):
+            raise PermissionError("Invalid local decision peer")
+
     def _exchange(self, body, deadline):
-        family = socket.AF_INET6 if self._address.version == 6 else socket.AF_INET
+        family = socket.AF_UNIX if self._path else socket.AF_INET6 if self._address.version == 6 else socket.AF_INET
         transport = socket.socket(family, socket.SOCK_STREAM)
-        connection = http.client.HTTPConnection(str(self._address), self._port)
+        connection = http.client.HTTPConnection("localhost" if self._path else str(self._address), self._port)
         response = None
 
         def expire():
@@ -214,7 +248,7 @@ class LocalDecisionAdapter(DecisionModel):
         watchdog.start()
         try:
             transport.settimeout(max(.001, deadline - time.monotonic()))
-            transport.connect((str(self._address), self._port))
+            self._connect(transport)
             connection.sock = transport
             if body is None:
                 connection.request("GET", "/health", headers={"Accept": "application/json"})
@@ -241,14 +275,27 @@ class LocalDecisionAdapter(DecisionModel):
             connection.close()
             transport.close()
 
+    def health(self, *, deadline=None):
+        """Read bounded deployment information through the configured transport."""
+        now = time.monotonic()
+        deadline = now + self.timeout_seconds if deadline is None else min(deadline, now + self.timeout_seconds)
+        if not now < deadline:
+            raise TimeoutError("Decision health deadline expired")
+        try:
+            status, raw = self._exchange(None, deadline)
+            if status != 200 or len(raw) > 8192:
+                raise OSError("Decision health unavailable")
+            return json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_number)
+        except (_Fault, RecursionError, ValueError):
+            raise OSError("Invalid decision health") from None
+
     def wait_until_idle(self, *, deadline, stop):
         """Poll only health after a proven refusal. Never send a projection."""
         delay = .05
         while not stop.is_set() and time.monotonic() < deadline:
             try:
-                status, raw = self._exchange(None, min(deadline, time.monotonic() + 1))
-                health = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_number)
-                if (status != 200 or type(health) is not dict or health.get("model") != self.expected_model
+                health = self.health(deadline=min(deadline, time.monotonic() + 1))
+                if (type(health) is not dict or health.get("model") != self.expected_model
                         or type(health.get("busy")) is not bool or type(health.get("ready")) is not bool):
                     return "local_service_unavailable"
                 if not health["ready"]:

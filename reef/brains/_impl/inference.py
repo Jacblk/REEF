@@ -3,10 +3,18 @@
 from dataclasses import dataclass
 from collections.abc import Callable
 import math
+import sys
 import time
 
 from reef.brains.contracts import (MODEL_REQUEST_MAX_BYTES, ClientPreflightInterrupted,
                                    ModelRequestPolicy, ModelStepError)
+from .request_clock import read_observer
+
+
+class BuiltinAdapter:
+    """Model adapters that share the limits checked by valid() on each request."""
+
+    supports_request_policy = True
 
 
 @dataclass(frozen=True)
@@ -32,13 +40,30 @@ class Transient(ModelStepError):
         self.sent = sent
 
 
-def valid(timeout, response, attempt):
+def valid(timeout, response, attempt, event=None, result=None):
     if attempt is not None and type(attempt) is not Attempt:
         return False
     first = attempt.policy.first_response_seconds if attempt is not None else 120
-    limit = attempt.policy.max_response_bytes if attempt is not None else 8388608
-    return (type(timeout) in (int, float) and .05 <= timeout <= first and math.isfinite(timeout)
-            and type(response) is int and 1024 <= response <= limit)
+    if type(timeout) not in (int, float) or not .05 <= timeout <= first or not math.isfinite(timeout):
+        return False
+    if attempt is None:
+        return all(n is None or type(n) is int and 1024 <= n < sys.maxsize for n in (response, event, result))
+    limit = attempt.policy.max_response_bytes or sys.maxsize - 1
+    return (event is None and result is None
+            and (response is None or type(response) is int and 1024 <= response <= limit))
+
+
+def response_limits(attempt, response, event, result, output_tokens=None):
+    """Resolve bare adapter calls and keep numeric turn snapshots, including legacy ones, intact."""
+    if attempt is None:
+        limits = ModelRequestPolicy(max_response_bytes=response, max_event_bytes=event,
+                                    max_result_bytes=result).resolved(output_tokens)
+    else:
+        limits = attempt.policy
+        if limits.max_response_bytes is None:
+            limits = limits.resolved(output_tokens)
+    body = limits.max_response_bytes
+    return min(body, response) if response is not None else body, limits
 
 
 class StreamProgress:
@@ -95,7 +120,7 @@ def infer(adapter, policy, *, remaining, record, handoff=None, **request):
 
     def stop_reason():
         try:
-            if request["interrupted"]():
+            if read_observer(request["interrupted"]):
                 return "model_interrupted"
         except Exception:
             raise ModelStepError("model_interruption_check_unavailable", delivery="local") from None
@@ -106,7 +131,7 @@ def infer(adapter, policy, *, remaining, record, handoff=None, **request):
         if stop_reason():
             return False
         try:
-            return request["guard"]("model_request", {"model": request["model"]}) is True
+            return read_observer(request["guard"], "model_request", {"model": request["model"]}) is True
         except Exception:
             raise ModelStepError("model_authority_unavailable", delivery="local") from None
 

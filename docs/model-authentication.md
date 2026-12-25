@@ -87,7 +87,9 @@ routes are listed separately in `unavailable_connections` and cannot be used.
 For Chat Completions and Anthropic Messages, leaving the reasoning effort
 unset uses the provider default. An explicit choice sends `reasoning_effort`
 or `output_config.effort`, respectively. The service catalog lists the
-encodings supported by each adapter. Check the chosen model's documentation
+encodings supported by each adapter. Chat presets include `minimal`, `medium`
+and `xhigh` alongside `none`, `low`, `high` and `max`. An explicit preset
+restriction takes precedence. Check the chosen model's documentation
 before setting one. Some compatible services support only a subset. Existing
 Chat and Messages profiles that stored an unused default continue to omit it,
 and the connection list marks them with `legacy_effort_ignored`. Create a
@@ -245,11 +247,9 @@ python -m reef.core --root "$CORE_ROOT" configure-request --connection local-oll
 Omitted fields retain their values. `Core.request_policy(connection_id)`
 and `Core.configure_request(connection_id, **changes)` expose the same fields
 using underscores. Set `total_seconds=None` to clear the optional deadline.
-Set `--max-event-bytes` and `--max-result-bytes` independently. Restore
-their automatic values with `--clear-max-event-bytes` and
-`--clear-max-result-bytes`, or pass `None` for those Python fields.
-The legacy standalone option validator accepts at most 8 MiB for a reply.
-Core's versioned request policy supports larger configured values.
+Set `--max-response-bytes`, `--max-event-bytes` and `--max-result-bytes`
+independently. Each unset field is `null` in the configured request.
+Read `policy.effective` to see the byte counts for the next turn.
 
 | Setting | Initial value | Meaning |
 | --- | --- | --- |
@@ -257,19 +257,71 @@ Core's versioned request policy supports larger configured values.
 | Idle | Profile timeout, normally 90 s | Renewed by response data. A progressing stream can outlive the initial wait. |
 | Total | Unset | One monotonic deadline for an inference across attempts and backoff. Existing turn deadlines still apply. |
 | Request | 32 MiB | Enforced on the input envelope and serialized body. |
-| Response | 1 MiB | Counts the full HTTP response body including stream framing. Previously saved explicit limits are preserved. |
-| Event | Unset | Optional UTF-8 byte limit on one SSE data payload including newlines between successive data fields. The body limit still applies. |
-| Result | Response limit plus 4096 bytes | Maximum serialized model observation after protocol conversion. A result-size refusal retains verified usage and authorizes no tools. |
+| Response | Automatic, 2–32 MiB | Counts the full HTTP response body including stream framing. |
+| Event | Automatic, up to 8 MiB | Counts UTF-8 bytes in one SSE data payload, including newlines between data fields, or a Codex CLI JSON line including its newline. The body limit still applies. |
+| Result | Automatic, up to 16 MiB plus 4,096 bytes | Bounds the serialized observation after protocol conversion. A result-size refusal retains verified usage and authorizes no tools. |
 | Retries | 2 | Up to three attempts including the first. Zero disables automatic retries. |
 | Initial backoff | 1 s | Doubles after each retry, to 60 s or the selected starting delay if greater. |
 
-These are operator settings. Higher byte budgets need real memory and
-journal space. They cannot enlarge a provider's window or output allowance.
-For example, a route qualified with a dense 1.5 MiB event stream can use
-`configure-request --connection local-ollama --max-response-bytes 2097152`
-for new turns. Check the final connection with `request-status` first.
-Laya has its own request budgets. Catalog queries, authentication operations
-and standalone adapters do not acquire this inference retry policy.
+### Automatic response budgets
+
+Core sizes a new turn from the trusted output allowance, then the adapter's
+default. If neither sets an output limit, Core uses the saved catalog
+maximum when available, otherwise 8,192 tokens. A catalog hint alone never
+sets a provider token limit. When synthetic memory uses a window override
+or the catalog maximum would leave fewer than 512 tokens for input, reserve
+the smallest of the catalog maximum, 4,096 tokens and one quarter of the
+window. Without a known maximum, use the smaller of the latter two values.
+
+For sizing only, clamp the token count `T` to 4,096–65,536. Dense SSE
+framing can repeat the output in a final event. Reserve 512 bytes per token
+for the whole body and 256 per token for each payload budget. A single event
+can use up to the smaller of the body limit and 8 MiB automatically.
+The automatic result limit is `min(body_bytes, 256 × T) + 4096`. The extra
+bytes cover wrappers, identifiers and usage. Limits stay fixed during a
+stream and across restarts. Incoming content and usage cannot enlarge them.
+
+| Output allowance or sizing hint | HTTP body | One SSE event | Normalized result |
+| ---: | ---: | ---: | ---: |
+| 4,096 tokens or fewer | 2 MiB | 1 MiB | 1 MiB + 4 KiB |
+| 8,192 tokens | 4 MiB | 2 MiB | 2 MiB + 4 KiB |
+| 16,384 tokens | 8 MiB | 4 MiB | 4 MiB + 4 KiB |
+| 65,536 tokens or more | 32 MiB | 8 MiB | 16 MiB + 4 KiB |
+
+Explicit values can exceed the automatic ranges. The body always bounds
+event data. A manual result limit can be larger than the body to accommodate
+protocol conversion. Raising only the body leaves the separate payload
+protections in place. Higher budgets require memory and journal space
+for every concurrent request. They cannot enlarge a provider window or
+output allowance. For example, to allow a 64 MiB body, 12 MiB events and a
+24 MiB result on a qualified route, run
+
+```sh
+python -m reef.core --root "$CORE_ROOT" configure-request --connection local-ollama \
+  --max-response-bytes 67108864 --max-event-bytes 12582912 --max-result-bytes 25165824
+```
+
+A previously saved numeric body limit, including 1,048,576 bytes, stays
+in force until cleared. Older profiles could save this number even when the
+operator changed only a timeout. Check the route with `request-status`.
+Clear just the body limit with `--clear-max-response-bytes`
+or use the following command to return all three layers to automatic sizing.
+In Python pass `None` for each field you want to reset. In Desktop clear the
+corresponding field and save. These changes apply to future turns.
+
+```sh
+python -m reef.core --root "$CORE_ROOT" configure-request --connection local-ollama \
+  --clear-max-response-bytes --clear-max-event-bytes --clear-max-result-bytes
+python -m reef.core --root "$CORE_ROOT" request-status --connection local-ollama
+```
+
+Direct HTTP adapter calls to `step()` use the same sizing rules from the
+requested or default output tokens. They accept `max_response_bytes`,
+`max_event_bytes` and `max_result_bytes` independently and keep a single
+attempt. Laya, catalog lookups and authentication operations have separate
+budgets.
+
+### Transport progress
 
 A direct attempt can try more than one resolved address before the first
 TCP connection succeeds. They share the same time budget and loopback
@@ -328,7 +380,9 @@ billing paths automatically.
 
 - **Local loopback** connections with `auth_method="none"` have no provider
   allowance or key requirement. Host capacity, tool permissions and the local
-  server's own availability still apply.
+  server's own availability still apply. Loopback alone does not isolate a
+  host service from QEMU user networking. Use an authenticated service or
+  isolate the network before running untrusted guests.
 - **API keys** require a valid key for the selected connection. An operator
   replaces a rejected key or restores provider access.
 - **OpenAI via Codex CLI** checks the signed-in user, workspace,

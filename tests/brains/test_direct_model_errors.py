@@ -74,6 +74,21 @@ class DirectModelErrorTests(unittest.TestCase):
             self.check_response(200, b"data: " + body + b"\n\n", reason)
             self.check_response(400, body, reason)
 
+    def test_conflicting_frames_retain_safe_first_refusal_evidence_without_confirming_it(self):
+        self.status = 200
+        frame = b'data: {"type":"error","error":{"code":"insufficient_quota","message":"private detail"}}\n\n'
+        self.data = frame + b'data: {"type":"error","error":{"code":"invalid_api_key"}}\n\n'
+        for model in self.models:
+            with self.subTest(model=type(model).__name__), self.assertRaises(ModelStepError) as caught:
+                model.step(model="fixture", tools=[], credential_ref="key", guard=lambda *args: True,
+                           input_items=[{"role": "user", "content": "Hello"}])
+            failure = caught.exception
+            self.assertTrue(failure.uncertain)
+            self.assertEqual(failure.reason, "model_stream_unconfirmed")
+            self.assertEqual(failure.stream_observation["prior_refusal"], "model_quota_exhausted")
+            self.assertFalse(hasattr(failure, "provider_observation"))
+            self.assertNotIn("private detail", repr(vars(failure)))
+
     def test_broken_frames_and_partial_events_do_not_confirm_refusals(self):
         frame = b'data: {"type":"error","error":{"code":"insufficient_quota"}}'
         self.check_response(200, frame, "model_stream_unconfirmed", uncertain=True)
