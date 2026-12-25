@@ -272,6 +272,17 @@ def _evaluate(engine, body, started, limits):
         return _response(body, started, reason="model_unavailable")
 
 
+def _socket_path(address):
+    # Laya can be installed separately from Core. The same path must be
+    # usable verbatim as the path component of Core's unix:// endpoint.
+    text = os.fspath(address)
+    path = Path(text)
+    if (str(path) != text or path.anchor != "/" or not path.name or ".." in path.parts or not text.isprintable()
+            or any(char in text for char in " ?#") or len(os.fsencode(path)) >= 108):
+        raise ValueError("Use a canonical short absolute socket path without whitespace, ? or #")
+    return path
+
+
 class DecisionServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     """Serve HTTP over a private Unix socket. Authenticate before worker admission."""
 
@@ -285,7 +296,7 @@ class DecisionServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         self._slot = threading.Lock()
         self._active = None
         self.connections = threading.BoundedSemaphore(4)
-        self.path = Path(address)
+        self.path = _socket_path(address)
         self._bound = None
         super().__init__(str(address), DecisionHandler)
 
@@ -293,7 +304,7 @@ class DecisionServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         import fcntl
         path = self.path
         parent = path.parent
-        if not path.is_absolute() or parent.resolve(strict=True) != parent or len(os.fsencode(path)) >= 108:
+        if parent.resolve(strict=True) != parent:
             raise ValueError("Use a short absolute socket path in a canonical directory")
         for directory in (parent, *parent.parents):
             info = directory.lstat()
@@ -338,14 +349,16 @@ class DecisionServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         pass  # Already listening under the directory lock.
 
     def server_close(self):
-        super().server_close()
-        if self._bound is not None:
-            try:
-                if os.path.samestat(self._bound, self.path.lstat()):
-                    self.path.unlink()
-            except FileNotFoundError:
-                pass
+        # A listening socket cannot be reclaimed as stale during cleanup.
+        # Once the name is free a successor may bind it immediately.
+        try:
+            if self._bound is not None and os.path.samestat(self._bound, self.path.lstat()):
+                self.path.unlink()
+        except FileNotFoundError:
+            pass
+        finally:
             self._bound = None
+            super().server_close()
 
     def verify_request(self, request, client_address):
         try:
@@ -590,17 +603,18 @@ class LayaEngine:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-path", type=Path, required=True)
-    parser.add_argument("--socket", type=Path, required=True, help="Absolute path under a private directory")
+    parser.add_argument("--socket", required=True, help="Absolute path under a private directory")
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--max-len", type=int, default=MAX_LEN, help="Measured total encoder token budget")
     parser.add_argument("--head-max-len", type=int, default=HEAD_MAX_LEN, help="Question and option token budget")
     args = parser.parse_args(argv)
     try:
         InputLimits(args.max_len, args.head_max_len)
+        socket_path = _socket_path(args.socket)
     except ValueError as error:
         parser.error(str(error))
     engine = LayaEngine(args.model_path, threads=args.threads)
-    server = create_server(engine=engine, socket_path=args.socket,
+    server = create_server(engine=engine, socket_path=socket_path,
                            max_len=args.max_len, head_max_len=args.head_max_len)
     try:
         server.serve_forever()

@@ -417,6 +417,42 @@ class LayaServiceTests(unittest.TestCase):
                     connect.assert_not_called()
             self.assertFalse(path.exists())
 
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "Linux decision socket required")
+    def test_overlapping_restart_never_detaches_the_successor_listener(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "decision.sock"
+            old = create_server(engine=Engine(), socket_path=path)
+            successor = None
+            unlink = Path.unlink
+            restarting = False
+
+            def restart_at_cleanup(target):
+                nonlocal restarting, successor
+                if target == path and not restarting:
+                    restarting = True
+                    try:
+                        successor = create_server(engine=Engine(), socket_path=path)
+                    except (FileExistsError, BlockingIOError):
+                        # The previous instance still owns the address.
+                        pass
+                unlink(target)
+
+            try:
+                with patch.object(Path, "unlink", restart_at_cleanup):
+                    old.server_close()
+                if successor is None:
+                    successor = create_server(engine=Engine(), socket_path=path)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                    peer.settimeout(1)
+                    peer.connect(str(path))
+            finally:
+                old.server_close()
+                if successor is not None:
+                    successor.server_close()
+            self.assertFalse(path.exists())
+
     def test_socket_refuses_existing_files_and_relative_paths(self):
         with self.assertRaises(ValueError):
             create_server(engine=Engine(), socket_path=Path("decision.sock"))
@@ -426,6 +462,54 @@ class LayaServiceTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 create_server(engine=Engine(), socket_path=path)
             self.assertEqual(path.read_text(), "original")
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "Linux decision socket required")
+    def test_core_and_health_tools_accept_the_same_short_utf8_socket_path(self):
+        from tools.benchmark_laya import read_health
+
+        body = request_body()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "決策.sock"
+            endpoint = "unix://" + str(path)
+            with running_server(path, Engine(), {}):
+                self.assertEqual(read_health(endpoint, 1)["pid"], os.getpid())
+                result = LocalDecisionAdapter(endpoint).evaluate(body["projection"], body["candidates"],
+                    purpose=body["binding"]["purpose"], snapshot_revision=body["binding"]["snapshot_revision"],
+                    policy_revision=body["binding"]["policy_revision"])
+                self.assertEqual((result["status"], result["candidate_id"]), ("selected", "run_a"))
+            self.assertFalse(path.exists())
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "Linux decision socket required")
+    def test_laya_rejects_paths_that_cannot_be_used_as_core_endpoints(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("a b", "a\tb", "a?b", "a#b", "a\u200bb", "決" * 36):
+                path = Path(folder).resolve() / name
+                with self.subTest(name=name):
+                    with self.assertRaises(ValueError):
+                        LocalDecisionAdapter("unix://" + str(path))
+                    with self.assertRaises(ValueError), create_server(engine=Engine(), socket_path=path):
+                        pass
+                    self.assertFalse(path.exists())
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "Linux decision socket required")
+    def test_laya_rejects_noncanonical_socket_spelling_before_loading_the_model(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        from tools.laya_service import main
+
+        with tempfile.TemporaryDirectory() as folder:
+            for suffix in ("/./decision.sock", "//decision.sock", "/decision.sock/"):
+                path = str(Path(folder).resolve()) + suffix
+                with self.subTest(path=path):
+                    with self.assertRaises(ValueError):
+                        LocalDecisionAdapter("unix://" + path)
+                    with patch("tools.laya_service.LayaEngine", side_effect=AssertionError("Unexpected model load")), \
+                            redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+                        main(["--socket", path, "--model-path", folder])
+                    self.assertEqual(error.exception.code, 2)
+                    with self.assertRaises(ValueError), create_server(engine=Engine(), socket_path=path):
+                        pass
 
     def test_slow_body_cannot_hold_the_inference_slot_indefinitely(self):
         with service() as server:

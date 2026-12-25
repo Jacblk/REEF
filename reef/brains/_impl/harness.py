@@ -33,8 +33,8 @@ from reef.brains._impl import inference, journal_capacity, journal_evidence, tra
 from reef.brains._impl.tool_syntax import unparsed_tool_syntax
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, INCOMPLETE_STOP_REASONS,
                                   MODEL_REQUEST_MAX_BYTES, MODEL_RESPONSE_MAX_BYTES, InputBudgetPolicy,
-                                  ModelRequestBlocked, ModelRequestPolicy, ModelStepError, copy_model_result,
-                                  provider_diagnostic, result_failure, stream_diagnostic)
+                                  LegacyRequestLimits, ModelRequestBlocked, ModelRequestPolicy, ModelStepError,
+                                  copy_model_result, provider_diagnostic, result_failure, stream_diagnostic)
 from reef.capabilities import Session
 from reef.capabilities.contracts import COMMAND_BYTES, FrameTooLarge, json_copy, response
 
@@ -469,11 +469,13 @@ class ReefAgentBackend:
             if name == "max_elapsed_seconds" and settings[name] is None:
                 continue
             if (type(settings[name]) not in (int, float) or not math.isfinite(settings[name])
-                    or not (.05 if name == "timeout_seconds" else .01) <= settings[name] <= 86400):
+                    or not .01 <= settings[name] <= 86400):
                 raise ValueError("Invalid harness time budget")
-        if (self.request_policy is None and isinstance(self.model, inference.BuiltinAdapter)
+        if not legacy and settings["timeout_seconds"] < .05:
+            raise LegacyRequestLimits("Invalid harness time budget")
+        if (not legacy and self.request_policy is None and isinstance(self.model, inference.BuiltinAdapter)
                 and not inference.valid(settings["timeout_seconds"], settings["max_response_bytes"], None)):
-            raise ValueError("Invalid standalone model limits")
+            raise LegacyRequestLimits("Invalid standalone model limits")
         return settings
 
     def _can_write(self, growth=0, *, reader=None):
@@ -541,8 +543,11 @@ class ReefAgentBackend:
         if remaining is not None:
             remaining -= self.clock() - document["created"]
             timeout = min(timeout, remaining)
-        # Never extend the turn to manufacture a valid transport interval.
-        if timeout < .05:
+        # Preserve a short interval accepted by an older custom model. A
+        # shrinking elapsed budget never authorizes a shorter transport wait.
+        legacy_custom = (policy is None and not isinstance(self.model, inference.BuiltinAdapter)
+                         and .01 <= settings["timeout_seconds"] < .05)
+        if (remaining is not None and remaining < .05) or (timeout < .05 and not legacy_custom):
             raise ModelStepError("elapsed_budget_exceeded", delivery="local")
 
         def client_group(group):
@@ -688,6 +693,34 @@ class ReefAgentBackend:
             raise ValueError("Invalid harness model or capabilities")
         self._settings(connection)
 
+    def _legacy_hash(self, connection):
+        try:
+            self.validate(connection)
+        except LegacyRequestLimits:
+            return digest(asdict(connection))
+
+    @staticmethod
+    def _turn_snapshot(db, key, required_hash=None):
+        row = db.execute("SELECT document FROM turns WHERE turn_key=?", (key,)).fetchone()
+        document = json.loads(row[0]) if row else None
+        if required_hash is not None and (document is None or document.get("connection_hash") != required_hash):
+            raise LegacyRequestLimits("Original turn with matching limits required")
+        return document
+
+    @contextmanager
+    def _locked_turn(self, call):
+        required_hash = self._legacy_hash(call.connection)
+        key = self._turn_key(call)
+        with self._lock(key) as acquired:
+            if not acquired:
+                # A busy lock alone cannot confirm a retired connection.
+                if required_hash is not None:
+                    with self._db() as db:
+                        self._turn_snapshot(db, key, required_hash)
+                yield None, None
+                return
+            yield key, self._read(key, required_hash=required_hash)
+
     @staticmethod
     def _identity(call):
         if call.context is None:
@@ -712,12 +745,11 @@ class ReefAgentBackend:
         except Exception:
             return False
 
-    def _read(self, key, *, audit=False, metadata=False, reader=None):
+    def _read(self, key, *, audit=False, metadata=False, reader=None, required_hash=None):
         with (reader or self._db)() as db:
             if not metadata:
                 db.execute("BEGIN")
-            row = db.execute("SELECT document FROM turns WHERE turn_key=?", (key,)).fetchone()
-            document = json.loads(row[0]) if row else None
+            document = self._turn_snapshot(db, key, required_hash)
             if audit and document is not None:
                 journal_evidence.restore(db, key, document)
             if document is not None and not metadata:
@@ -1203,17 +1235,14 @@ class ReefAgentBackend:
         return replace(call, memory_topics=extract(prompt))
 
     def submit(self, call, prompt, emit, guard):
-        self.validate(call.connection)
         if type(prompt) is not str or not prompt:
             return BackendResult("failed", reason="invalid_agent_input")
-        call = self._with_topics(call, prompt)
-        identity = self._identity(call)
-        key = self._turn_key(call)
-        with self._lock(key) as acquired:
-            if not acquired:
+        with self._locked_turn(call) as (key, document):
+            if key is None:
                 return BackendResult("running", reason="original_turn_running")
-            document = self._read(key)
+            call = self._with_topics(call, prompt)
             if document is None:
+                identity = self._identity(call)
                 try:
                     settings = self._settings(call.connection)
                     if self.execution_limits is not None:
@@ -1289,12 +1318,9 @@ class ReefAgentBackend:
             return self._run(call, key, document, emit, guard)
 
     def resume(self, call, emit, guard):
-        self.validate(call.connection)
-        key = self._turn_key(call)
-        with self._lock(key) as acquired:
-            if not acquired:
+        with self._locked_turn(call) as (key, document):
+            if key is None:
                 return BackendResult("running", reason="original_turn_running", confirms_turn=True)
-            document = self._read(key)
             if document is None:
                 return BackendResult("unknown", reason="original_turn_unavailable")
             if document.get("transcript_expired"):
@@ -1433,8 +1459,11 @@ class ReefAgentBackend:
                 return self._result(call, document, confirms=confirms)
             if document["phase"] in {"model_pending", "model_unknown", "compaction_pending", "compaction_unknown"}:
                 self._observe_dispatch(document["steps"][-1]["dispatch_id"], "unknown")
-                kind = document["phase"].split("_", 1)[0]
-                self._stop(key, document, "unknown", kind + "_outcome_unknown")
+                # Only an intent without an outcome needs a generic reason.
+                # A later lookup cannot refine a classified transport failure.
+                if document["state"] != "unknown" or not document.get("reason"):
+                    kind = document["phase"].split("_", 1)[0]
+                    self._stop(key, document, "unknown", kind + "_outcome_unknown")
                 return self._result(call, document, confirms=confirms)
             # Resolve outstanding side effects before honouring interruption or a budget.
             unresolved = next((item for item in document["calls"] if item["phase"] == "dispatched"), None)
@@ -2338,8 +2367,11 @@ class ReefAgentBackend:
     def interrupt(self, call, emit, guard):
         if not self._allowed(guard, "interrupt", {}):
             return BackendResult("failed", reason="not_authorized")
+        required_hash = self._legacy_hash(call.connection)
         key = self._turn_key(call)
         with self._db(write=True) as db:
+            if required_hash is not None:
+                self._turn_snapshot(db, key, required_hash)
             # The control can arrive after manager dispatch but before submit has
             # created its first turn row. Record its intent independently, so a
             # later submit or a new process cannot miss that cancellation.

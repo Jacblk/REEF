@@ -547,7 +547,9 @@ PY
 Model download is a provisioning step. Normal startup and inference run offline.
 When upgrading, stop the old TCP listener and replace `--port` with `--socket`.
 Run both processes under the same account. Use a canonical, owner-only
-directory and a short absolute socket path (under 108 bytes, without spaces).
+directory and a short absolute socket path (under 108 encoded bytes).
+Printable UTF-8 names work directly. Avoid whitespace, control characters,
+`?` and `#`. Use the literal path after `unix://` without URL encoding.
 Pass the exported endpoint to Core when it starts.
 
 ```sh

@@ -13,7 +13,7 @@ from uuid import uuid4
 from reef.capabilities.contracts import Outcome, json_copy
 from reef._foundation import canonical, digest, safe_directory, sqlite_busy_timeout, status_deadline
 from reef.members import retention_allows_activity
-from reef.brains.contracts import BackendCall, BackendResult, BrainConnection, TERMINAL
+from reef.brains.contracts import BackendCall, BackendResult, BrainConnection, LegacyRequestLimits, TERMINAL
 from reef.brains._impl import operation_receipts, transcripts
 from reef.brains._impl.event_capacity import can_admit
 
@@ -87,14 +87,26 @@ class BrainManager:
         self.clear_terminal_content = clear_terminal_content
         self.instance = uuid4().hex
         self.connections = {}
+        self._recovery_only = {}
         for connection in connections:
             if not isinstance(connection, BrainConnection):
                 raise ValueError("Invalid connection")
             key = (connection.connection_id, connection.revision)
-            if key in self.connections:
+            if key in self.connections or key in self._recovery_only:
                 raise ValueError("Duplicate connection revision")
-            protocols.resolve(connection)
-            self.connections[key] = connection
+            try:
+                protocols.resolve(connection)
+            except LegacyRequestLimits:
+                # A pinned pre-upgrade route must not block opening the whole
+                # store. Exclude it from new bindings, rotations and repairs.
+                with self._connect(opening=True) as db:
+                    if not db.execute("SELECT 1 FROM bindings WHERE connection_id=? AND revision=? "
+                                      "AND fingerprint=? LIMIT 1", (*key, digest(asdict(connection)))).fetchone():
+                        raise
+                protocols.resolve(connection, recovery=True)
+                self._recovery_only[key] = connection
+            else:
+                self.connections[key] = connection
         self._ensure_schema()
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="reef-brain")
         # Permission replies and cancellation must not queue behind blocked prompts.
@@ -247,10 +259,20 @@ class BrainManager:
         return db.execute("SELECT * FROM operations WHERE operation_key=?", (key,)).fetchone()
 
     def _profile(self, binding):
-        connection = self.connections.get((binding["connection_id"], binding["revision"]))
+        key = (binding["connection_id"], binding["revision"])
+        connection = self.connections.get(key) or self._recovery_only.get(key)
         if connection is None or digest(asdict(connection)) != binding["fingerprint"]:
             raise ValueError("Pinned connection configuration unavailable")
         return connection
+
+    def _original_backend(self, connection):
+        if (connection.connection_id, connection.revision) in self._recovery_only:
+            return self.protocols.resolve(connection, recovery=True)
+        return self.protocols.resolve(connection)
+
+    def _can_dispatch(self, binding, action):
+        return (action in {"interrupt", "resume"}
+                or (binding["connection_id"], binding["revision"]) not in self._recovery_only)
 
     def _dispatch_lost(self, operation):
         if operation["phase"] != "dispatched":
@@ -334,6 +356,8 @@ class BrainManager:
                 or binding["state"] != "unknown" or binding["reason"] != "backend_outcome_unavailable"
                 or binding["turn_id"] is not None or binding["session_id"] is not None):
             return False
+        if not self._can_dispatch(binding, "open"):
+            return False
         backend = self.protocols.resolve(self._profile(binding))
         if getattr(backend, "local_open_check", False) is not True:
             return False
@@ -388,9 +412,11 @@ class BrainManager:
                 return Outcome("rejected", reason="brain_unbound")
             if binding["generation"] != arguments["generation"]:
                 return Outcome("rejected", reason="stale_generation")
+            if not self._can_dispatch(binding, action):
+                return Outcome("rejected", reason="connection_unavailable")
             try:
                 connection = self._profile(binding)
-                self.protocols.resolve(connection)
+                self._original_backend(connection)
             except ValueError:
                 return Outcome("rejected", reason="connection_unavailable")
             capability = {"interrupt": "interrupt", "respond": "permissions", "resume": "resume"}.get(action)
@@ -511,7 +537,7 @@ class BrainManager:
             connection = self._profile(binding)
             args = {"member_id": member_id, "connection_id": connection.connection_id,
                     "revision": connection.revision, "expected_generation": generation}
-            recover = getattr(self.protocols.resolve(connection), "recover_inference", None)
+            recover = getattr(self._original_backend(connection), "recover_inference", None)
             if not callable(recover) or not self._allowed(context, "rotate", args, worker["operation_id"]):
                 return False
             call = BackendCall(connection, member_id, generation, binding["session_id"], original,
@@ -546,7 +572,7 @@ class BrainManager:
         connection = self.connections.get((arguments["connection_id"], arguments["revision"]))
         try:
             original_connection = self._profile(binding)
-            backend = self.protocols.resolve(original_connection)
+            backend = self._original_backend(original_connection)
             if connection is None:
                 raise ValueError("Missing target connection")
             self.protocols.resolve(connection)
@@ -613,7 +639,7 @@ class BrainManager:
         connection = self.connections.get((arguments["connection_id"], arguments["revision"]))
         try:
             original_connection = self._profile(binding)
-            backend = self.protocols.resolve(original_connection)
+            backend = self._original_backend(original_connection)
             if connection is None:
                 raise ValueError("Missing target connection")
             if self.protocols.resolve(connection) is not backend:
@@ -748,6 +774,12 @@ class BrainManager:
             if generation != binding["generation"]:
                 return
             target = self._operation(db, operation["target_key"]) if operation["target_key"] else None
+            if not self._can_dispatch(binding, action):
+                # A pre-upgrade reservation can outlive its process. It is
+                # still queued, so no adapter has received this operation.
+                return self._finish(key, generation, BackendResult("failed",
+                    session_id=binding["session_id"], turn_id=binding["turn_id"],
+                    reason="connection_unavailable"), transaction=db)
             if not self._output_fits(db, action, key, target):
                 # Space can disappear after queuing, including during credential
                 # recovery. Record a known failure before any dispatch intent.
@@ -789,7 +821,7 @@ class BrainManager:
             if not guard(action, arguments):
                 result = BackendResult("failed", reason="not_authorized")
             else:
-                backend = self.protocols.resolve(connection)
+                backend = self._original_backend(connection)
                 if action == "submit":
                     result = backend.submit(call, arguments["prompt"], emit, guard)
                 elif action == "respond":
@@ -879,7 +911,11 @@ class BrainManager:
             target = operation["target_key"]
             controls = operation["action"] in {"respond", "interrupt", "resume"}
             original = self._operation(db, target) if target else None
-            if (transcripts.manager_expired(db, target or key)
+            # Expiry scrubs the prompt, but cannot make an undelivered
+            # reservation uncertain. There is no harness turn to resume.
+            unsent_failure = (operation["action"] == "submit" and operation["phase"] == "queued"
+                              and result.state == "failed")
+            if (not unsent_failure and transcripts.manager_expired(db, target or key)
                     and not (operation["action"] == "interrupt" and result.state == "cancelled" and result.confirms_turn)):
                 retained = original or operation
                 result = BackendResult(retained["state"] if retained["state"] in TERMINAL else "held",

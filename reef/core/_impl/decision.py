@@ -149,14 +149,14 @@ class LocalDecisionAdapter(DecisionModel):
 
     def __init__(self, endpoint, *, timeout_seconds=30, expected_model=None):
         try:
-            if (type(endpoint) is not str or not endpoint.isascii() or len(endpoint) > 256
-                    or any(ord(char) <= 32 or ord(char) == 127 for char in endpoint)):
+            if (type(endpoint) is not str or len(endpoint) > 256
+                    or not endpoint.isprintable() or " " in endpoint):
                 raise ValueError()
             parsed = urlsplit(endpoint)
             self._path = None
             if parsed.scheme == "unix":
                 path = Path(parsed.path)
-                if (not hasattr(socket, "SO_PEERCRED") or not path.is_absolute() or not path.name
+                if (not hasattr(socket, "SO_PEERCRED") or path.anchor != "/" or not path.name
                         or ".." in path.parts or endpoint != "unix://" + str(path)
                         or len(os.fsencode(path)) >= 108):
                     raise ValueError()
@@ -164,7 +164,7 @@ class LocalDecisionAdapter(DecisionModel):
                 address = None
             else:
                 address = ipaddress.ip_address(parsed.hostname or "")
-                if (parsed.scheme != "http" or not address.is_loopback
+                if (not endpoint.isascii() or parsed.scheme != "http" or not address.is_loopback
                         or parsed.username is not None or parsed.password is not None
                         or parsed.query or parsed.fragment or parsed.path not in ("", "/", "/v1/decision")
                         or parsed.port is not None and not 1 <= parsed.port <= 65535):

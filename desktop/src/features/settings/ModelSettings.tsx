@@ -5,14 +5,22 @@ import { translateReason } from "../../i18n/translations";
 import { useApp } from "../../state/AppContext";
 import type { ConnectionEntry } from "../../types/reef";
 
-const limits = [
+const automaticLimits = [
+  ["max_response_bytes", "Response body (bytes), blank for automatic", "响应体上限（字节），留空自动计算"],
+  ["max_event_bytes", "SSE event or Codex line (bytes), blank for automatic", "单个 SSE 事件或 Codex 行（字节），留空自动计算"],
+  ["max_result_bytes", "Normalized result (bytes), blank for automatic", "解析结果上限（字节），留空自动计算"],
+] as const;
+const legacyLimits = [
+  ["max_response_bytes", "Response body (bytes)", "响应体上限（字节）"],
+  ["max_event_bytes", "SSE data per event (bytes), blank for body limit", "单个 SSE 事件数据（字节），留空使用响应体上限"],
+  ["max_result_bytes", "Normalized result (bytes), blank for body limit + 4096", "解析结果上限（字节），留空使用响应体上限加 4096"],
+] as const;
+const limits = (automaticBody: boolean) => [
   ["first_response_seconds", "First response (s)", "首次响应（秒）"],
   ["idle_seconds", "Idle timeout (s)", "空闲超时（秒）"],
   ["total_seconds", "Total timeout (s), blank for none", "总超时（秒），留空无限制"],
   ["max_request_bytes", "Request limit (bytes)", "请求上限（字节）"],
-  ["max_response_bytes", "Response body (bytes), blank for automatic", "响应体上限（字节），留空自动计算"],
-  ["max_event_bytes", "SSE event or Codex line (bytes), blank for automatic", "单个 SSE 事件或 Codex 行（字节），留空自动计算"],
-  ["max_result_bytes", "Normalized result (bytes), blank for automatic", "解析结果上限（字节），留空自动计算"],
+  ...(automaticBody ? automaticLimits : legacyLimits),
   ["max_retries", "Max retries", "重试次数上限"],
   ["backoff_seconds", "Retry delay (s)", "重试间隔（秒）"],
 ] as const;
@@ -148,8 +156,8 @@ function PolicyForm({ entry }: { entry: ConnectionEntry }) {
               "Legacy step and duration limits apply only to saved legacy turns."}</p>}
         </div>}
         <div className="grid grid-cols-2 gap-3">
-          {limits.map(([field, en, cn]) => <Field key={field} type="number" step={field.endsWith("_seconds") ? "any" : "1"}
-            label={field === "max_response_bytes" && !automaticBody ? (zh ? "响应体上限（字节）" : "Response body (bytes)") : (zh ? cn : en)}
+          {limits(automaticBody).map(([field, en, cn]) => <Field key={field} type="number" step={field.endsWith("_seconds") ? "any" : "1"}
+            label={zh ? cn : en}
             value={draft[field] ?? String(policy.request[field] ?? "")}
             onValue={value => setDraft(old => ({ ...old, [field]: value }))} />)}
         </div>

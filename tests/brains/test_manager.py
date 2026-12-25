@@ -585,6 +585,88 @@ class BrainManagerTests(unittest.TestCase):
         self.assertEqual(rejected["reason"], "connection_unavailable", rejected)
         self.assertEqual([call[0] for call in self.backend.calls], ["open"])
 
+    def _legacy_binding(self):
+        # Write the original binding through a pre-upgrade protocol.
+        class EarlierAgent(ControlledProtocol):
+            def validate(self, connection):
+                pass
+
+        route = BrainConnection("primary", 1, "fixture", "none", None, "reef_agent", "1",
+                                "reef_loop", "local", model="example", options={"timeout_seconds": .04},
+                                capabilities=("resume", "interrupt"))
+        self.protocols.register("reef_agent", "1", "reef_loop", EarlierAgent())
+        previous = self.open_session(connections=[route])
+        self.open_brain(previous)
+        return route, previous
+
+    def _upgrade_binding(self, route):
+        from tests.brains.test_harness import ScriptedModel
+
+        model = ScriptedModel()
+        root = ReefAgentBackend.provision(self.folder / "harness")
+        backend = ReefAgentBackend(root, model=model, sessions=lambda _: self.fail("No fresh dispatch"))
+        self.protocols = ProtocolRegistry()
+        self.protocols.register("reef_agent", "1", "reef_loop", backend)
+        updated = replace(route, revision=2, options={"timeout_seconds": 5})
+        return self.open_session(connections=[route, updated]), model
+
+    def test_a_pinned_legacy_timeout_keeps_receipts_but_cannot_admit_new_work(self):
+        route, previous = self._legacy_binding()
+        command = self.command("submit", {"member_id": self.member_id, "generation": 1, "prompt": "Original"})
+        reference = previous.execute("brains", command)["operation"]
+        self.wait_state(previous, {"completed"})
+        original = previous.lookup(reference)
+        self.managers[-1].close()
+
+        current, model = self._upgrade_binding(route)
+        self.assertEqual(current.lookup(reference), original)
+        self.assertEqual(current.execute("brains", command), original)
+        other = {**command, "operation_id": uuid4().hex}
+        self.assertEqual(current.execute("brains", other)["reason"], "connection_unavailable")
+        self.assertEqual(self.bind(current, expected_generation=1)["reason"], "connection_unavailable")
+        with self.assertRaises(ValueError):
+            self.open_session(connections=[replace(route, options={"timeout_seconds": .03})])
+        self.assertEqual(self.bind(current, expected_generation=1, revision=2)["status"], "known")
+        self.assertEqual(current.lookup(reference), original)
+        self.assertEqual(model.requests, [])
+
+    def test_queued_turn_on_a_retired_policy_is_known_unsent_and_can_be_rebound(self):
+        self._check_retired_reservation(expired=False)
+
+    def test_expiry_cannot_strand_an_unsent_reservation_on_a_retired_policy(self):
+        self._check_retired_reservation(expired=True)
+
+    def _check_retired_reservation(self, *, expired):
+        route, _ = self._legacy_binding()
+
+        def lose_process(phase):
+            if phase == "reserved":
+                raise RuntimeError("Process stopped before scheduling")
+
+        previous = self.open_session(connections=[route], checkpoint=lose_process)
+        command = self.command("submit", {"member_id": self.member_id, "generation": 1, "prompt": "Queued"})
+        previous.execute("brains", command)
+        self.wait_state(previous, {"queued"})
+        self.managers[-1].close()
+        if expired:
+            BrainManager.expire_transcripts(self.brain_root, operations=[
+                {"member_id": self.member_id, "operation_id": command["operation_id"]}])
+
+        current, model = self._upgrade_binding(route)
+        reference = current.execute("brains", command)["operation"]
+        self.managers[-1].close()
+        result = current.lookup(reference)["result"]
+        self.assertEqual((result["operation_state"], result["brain"]["reason"]), ("failed", "connection_unavailable"))
+        self.assertEqual(model.requests, [])
+        fresh = self.open_session(connections=[route, replace(route, revision=2, options={"timeout_seconds": 5})])
+        self.assertEqual(self.bind(fresh, expected_generation=1, revision=2)["status"], "known")
+        self.assertEqual(fresh.lookup(reference)["result"], result)
+        if expired:
+            with sqlite3.connect(self.brain_root / "brains.sqlite") as db:
+                self.addCleanup(db.close)
+                retained = db.execute("SELECT prompt,answer FROM operations WHERE action='submit'").fetchone()
+                self.assertEqual(retained, (None, None))
+
     def test_stale_binding_generation_and_foreign_member_cannot_dispatch(self):
         self.assertEqual(self.bind()["status"], "known")
         self.assertEqual(self.bind()["status"], "rejected")
