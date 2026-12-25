@@ -91,36 +91,57 @@ def _sync_directory(path):
             os.close(descriptor)
 
 
-def _rollback_header(path, journal):
-    """Admit only a plausible DELETE journal for this nonempty main file.
+def _rollback_header(path, journal, prior, *, readonly):
+    """Admit committed reads of cold journals and writable recovery of hot ones.
 
     SQLite owns writer exclusion, recovery and removal. Never unlink a sidecar
     to make a read succeed. No WAL or attached database is used by this runtime.
     """
-    with path.open("rb") as source:
-        main = source.read(100)
-    with journal.open("rb") as source:
+    main_size = path.lstat().st_size
+    if not main_size:
+        return False
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(journal, flags), "rb") as source:
+        info = os.fstat(source.fileno())
+        if not os.path.samestat(prior, info) or not os.path.samestat(info, journal.lstat()):
+            return False
+        size = info.st_size
+        if size == 0:
+            return True
         header = source.read(28)
-        size = os.fstat(source.fileno()).st_size
-    if (len(main) != 100 or main[:16] != b"SQLite format 3\x00" or main[18:20] != b"\x01\x01"
-            or len(header) != 28 or header[:8] != bytes.fromhex("d9d505f920a163d7")):
+        if header == bytes(28):
+            return (512 <= size <= 65536 and not size & (size - 1)
+                    and source.read(size - 28) == bytes(size - 28))
+    if len(header) != 28:
         return False
     count = int.from_bytes(header[8:12], "big")
     pages = int.from_bytes(header[16:20], "big")
     sector = int.from_bytes(header[20:24], "big")
     page = int.from_bytes(header[24:28], "big")
+    if not (512 <= sector <= 65536 and not sector & (sector - 1) and size >= sector
+            and 512 <= page <= 65536 and not page & (page - 1) and pages > 0):
+        return False
+    if header[:12] == bytes(12):
+        # No synced header. Never open the main file outside SQLite while
+        # another connection may hold a writer lock in this process.
+        return pages * page == main_size
+    if readonly or header[:8] != bytes.fromhex("d9d505f920a163d7"):
+        return False
+    with path.open("rb") as source:
+        main = source.read(100)
+    if len(main) != 100 or main[:16] != b"SQLite format 3\x00" or main[18:20] != b"\x01\x01":
+        return False
     declared = int.from_bytes(main[16:18], "big")
-    return (page == (65536 if declared == 1 else declared)
-            and 512 <= sector <= 65536 and not sector & (sector - 1)
-            and 512 <= page <= 65536 and not page & (page - 1) and pages > 0
-            and count > 0 and size >= sector + (1 if count == 0xffffffff else count) * (page + 8))
+    if page != (65536 if declared == 1 else declared):
+        return False
+    if size == sector and count in (0, 0xffffffff):
+        return pages * page == main_size
+    return count > 0 and size >= sector + (1 if count == 0xffffffff else count) * (page + 8)
 
 
-def _connect(path, *, readonly=False):
-    path = Path(path).absolute()
-    _directory(path.parent)
+def _sidecars(path, readonly):
     journal = path.with_name(path.name + "-journal")
-    recover = False
+    recovery = None
     for candidate in (path, journal, path.with_name(path.name + "-wal"),
                       path.with_name(path.name + "-shm")):
         try:
@@ -129,7 +150,7 @@ def _connect(path, *, readonly=False):
             if candidate == path:
                 raise ValueError("Private member database is missing") from None
             continue
-        if candidate != path and (readonly or candidate != journal) or readonly and info.st_size == 0:
+        if candidate not in (path, journal) or candidate == path and readonly and info.st_size == 0:
             raise ValueError("Private member database is unavailable")
         if (candidate.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                 or candidate.resolve(strict=True) != candidate):
@@ -137,9 +158,24 @@ def _connect(path, *, readonly=False):
         if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
             raise ValueError("Private database permissions differ")
         if candidate == journal:
-            recover = True
-    if recover and not _rollback_header(path, journal):
+            recovery = info
+    if recovery and not _rollback_header(path, journal, recovery, readonly=readonly):
         raise ValueError("Private rollback evidence is unavailable")
+    return recovery is not None
+
+
+def _connect(path, *, readonly=False):
+    path = Path(path).absolute()
+    _directory(path.parent)
+    for attempt in range(2):
+        try:
+            recover = _sidecars(path, readonly)
+            break
+        except FileNotFoundError:
+            # A writer may retire the journal after lstat. Repeat the full
+            # evidence check once. Never infer a missing database from this.
+            if attempt:
+                raise ValueError("Private rollback evidence changed") from None
     mode = "ro" if readonly else "rw"
     db = sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=0.1 if readonly else 5,
                          isolation_level=None)

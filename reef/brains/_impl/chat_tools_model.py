@@ -39,7 +39,7 @@ def _merge_tool_calls(acc: dict[int, dict[str, Any]], incoming: list[Any]) -> No
         idx = item.get("index")
         if type(idx) is not int or idx < 0:
             raise ValueError("invalid tool_call index")
-        entry = acc.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+        entry = acc.setdefault(idx, {"id": "", "type": "function", "function": {"name": [], "arguments": []}})
         if item.get("type", "function") != "function":
             raise ValueError("Unsupported tool call type")
         if item.get("id") is not None:
@@ -52,9 +52,9 @@ def _merge_tool_calls(acc: dict[int, dict[str, Any]], incoming: list[Any]) -> No
                                            for k in ("name", "arguments")):
                 raise ValueError("Invalid tool delta")
             if isinstance(fn.get("name"), str):
-                entry["function"]["name"] += fn["name"]
+                entry["function"]["name"].append(fn["name"])
             if isinstance(fn.get("arguments"), str):
-                entry["function"]["arguments"] += fn["arguments"]
+                entry["function"]["arguments"].append(fn["arguments"])
 
 
 class _ChatStreamTerminal(EventStream):
@@ -136,7 +136,8 @@ class _ChatStreamTerminal(EventStream):
         if self.tool_calls:
             if sorted(self.tool_calls) != list(range(len(self.tool_calls))):
                 raise ValueError("Missing tool call")
-            ordered_calls = [self.tool_calls[i] for i in range(len(self.tool_calls))]
+            ordered_calls = [{**call, "function": {key: "".join(parts) for key, parts in call["function"].items()}}
+                             for _, call in sorted(self.tool_calls.items())]
             for call in ordered_calls:
                 if not call["id"] or not _TOOL_NAME.fullmatch(call["function"]["name"]):
                     raise ValueError("incomplete tool_call in chat stream")
@@ -152,14 +153,14 @@ def parse_chat_sse(stream: bytes) -> dict[str, Any]:
     return _ChatStreamTerminal().parse(stream)
 
 
-class ChatToolsModel:
+class ChatToolsModel(inference.BuiltinAdapter):
     """One bounded step over an OpenAI-compatible Chat Completions SSE route."""
 
     default_credential_ref = "reef-core-chat-api-key"
     _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
     catalog_suffix = "/chat/completions"
-    supports_request_policy = True
+    supports_response_limits = True
     supports_controlled_handoff = True
     reasoning_efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
@@ -215,10 +216,12 @@ class ChatToolsModel:
         credential_ref: str | None = None,
         guard: Any,
         timeout_seconds: float = 60,
-        max_response_bytes: int = 2097152,
+        max_response_bytes: int | None = None,
         interrupted: Any = lambda: False,
         max_output_tokens: int | None = None,
         attempt: inference.Attempt | None = None,
+        max_event_bytes: int | None = None,
+        max_result_bytes: int | None = None,
     ) -> dict[str, Any]:
         del credential_ref
         if (
@@ -226,7 +229,7 @@ class ChatToolsModel:
             or not valid_model_name(model, allow_slash=True)
             or type(input_items) is not list
             or type(tools) is not list
-            or not inference.valid(timeout_seconds, max_response_bytes, attempt)
+            or not inference.valid(timeout_seconds, max_response_bytes, attempt, max_event_bytes, max_result_bytes)
             or not callable(guard)
             or not callable(interrupted)
             or (
@@ -311,4 +314,6 @@ class ChatToolsModel:
             headers["Authorization"] = "Bearer " + secret
         return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
                               inference.settings(timeout_seconds, max_response_bytes, attempt),
-                              guard, model, interrupted, _ChatStreamTerminal(), secret)
+                              guard, model, interrupted, _ChatStreamTerminal(), secret,
+                              output_tokens=budget, max_event_bytes=max_event_bytes,
+                              max_result_bytes=max_result_bytes)

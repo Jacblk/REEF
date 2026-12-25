@@ -122,6 +122,17 @@ A missing acknowledgement is a separate unconfirmed outcome. Use the
 original ID in both cases. Legacy inline previews also count JSON escaping
 when truncating output.
 
+Core records a correlated guest refusal by original ID. It never sends
+that command again. A proven host denial before any send permits a fresh,
+authorized submission of the exact same ID and arguments. A lost reply,
+restart or guest disk restore grants no such permission.
+
+An overwrite that cannot preserve or check extended attributes returns a
+durable refusal and leaves the target untouched. The standalone legacy
+workspace reader keeps its 8,192-byte file limit. Escape-heavy UTF-8
+responses can span pages. Continue with `offset_bytes=next_offset_bytes`
+until `eof`, preserving source byte positions.
+
 `workspace.status` observes the original ID through guest lookup, including
 on legacy channels. It needs both the status and original lookup grants
 and can run while another Core facade owns execution. Missing terminal
@@ -214,12 +225,28 @@ graceful timeout reports `graceful_stop_timed_out` and leaves the guest
 running. An explicit follow-up with `force=true` may send QMP `quit`.
 Emergency `HostPressure` stops and confirmed `snapshot`/`restore` operations
 pass `force=true` themselves and may fall back to `quit` after the graceful
-timeout.
+timeout. If QMP cannot confirm exit, the force phase can use a Linux pidfd
+for the original QEMU process. Core checks the recorded boot, process start,
+owner, executable, VM UUID and member name. It rechecks identity and stop
+authority before each signal. An unverified identity, unavailable pidfd or
+unconfirmed exit leaves the stop unresolved. Look up the original operation
+before releasing resources. A forced shutdown can lose guest writes.
 
 ### Network and ports
 
-QEMU user-mode NAT shares the outer host network without a REEF firewall,
-bandwidth cap or destination filter. A new allocation takes one whole
+By default QEMU user-mode NAT shares the outer host network without a REEF
+firewall, bandwidth cap or destination filter. Host loopback can be reachable
+from a guest. The bundled [decision service](local-decisions.md) uses a private
+Unix socket. Authenticate other host services independently.
+
+For guests that do not need outbound traffic, start Core with
+`serve --restrict-guest-network`. New QEMU launches use `restrict=on` to
+block guest-initiated access to the host and external networks. Explicit
+incoming port forwards still work and remain public. This option does not
+reconfigure live guests. Apply the same setting to every launcher and restart
+guests under the new policy before relying on it.
+
+A new allocation takes one whole
 128-port block inside 1,024–49,151. Those blocks start on multiples of
 128 from 1,024 through 49,024, so the highest is 49,024–49,151. Core walks
 that list from high to low and keeps the first block that is free, clear of
@@ -721,8 +748,10 @@ python -m reef.core --root "$CORE_ROOT" configure-compaction --connection my-gat
 ```
 
 - `refresh-compaction` attempts each registered catalog independently.
-  `refreshed` lists successful choices. `retained` marks a failed lookup
-  with a saved policy. `unavailable` marks a failed lookup without one.
+  The report describes the final effective policy. `refreshed` includes
+  same-model variants that inherit a successfully refreshed parent.
+  `retained` marks a previously saved choice still in use. `unavailable`
+  means no verified choice applies after discovery.
   A missing catalog does not authorize a model-name fallback.
 - `configure-compaction --connection ID` refreshes just that connection.
   A failed refresh leaves the old choice intact. Add

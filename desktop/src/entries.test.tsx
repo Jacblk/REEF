@@ -243,7 +243,11 @@ it("does not manufacture release evidence and submits a reviewed storage envelop
 
 it("shows a model catalog on demand and patches only changed request limits at the displayed revision", async () => {
   const user = userEvent.setup();
-  const policy = { revision: "a".repeat(64), request: { max_retries: 2, total_seconds: null }, context: null };
+  const policy = {
+    revision: "a".repeat(64), request: { max_retries: 2, total_seconds: null, max_response_bytes: 1048576 }, context: null,
+    sources: { request: null, context: null, output: "adapter" },
+    effective: { max_output_tokens: 8192, max_response_bytes: 1048576, max_event_bytes: 65536, max_result_bytes: 1048576 },
+  };
   const request = workspace((action) => {
     if (action === "connection_policy" || action === "connection_configure") return known(policy);
     if (action === "connection_models") return known({ models: [{ slug: "aspen", display_name: "Aspen" }] });
@@ -254,14 +258,58 @@ it("shows a model catalog on demand and patches only changed request limits at t
   await user.click(within(article).getByRole("button", { name: "Model settings" }));
   expect(await screen.findByText(/Total time is optional/)).toBeInTheDocument();
   expect(screen.getByLabelText("Total timeout (s), blank for none")).toHaveValue(null);
+  expect(screen.getByText(/Body limit 1048576 bytes/)).toBeInTheDocument();
+  expect(screen.getByText(/Event limit 65536 bytes/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save request limits" })).toBeDisabled();
   expect(request.mock.calls.some(c => c[0] === "connection_models")).toBe(false);
   await user.click(await screen.findByRole("button", { name: "Load available models" }));
   expect(await screen.findByText("aspen")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Max retries"), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText(/Response body .*blank for automatic/), { target: { value: "" } });
   await user.click(screen.getByRole("button", { name: "Save request limits" }));
   expect(request).toHaveBeenCalledWith("connection_configure", { connection_id: "anthropic-main", kind: "request",
-    expected_revision: policy.revision, changes: { max_retries: 0 } }, "normal");
+    expected_revision: policy.revision, changes: { max_retries: 0, max_response_bytes: null } }, "normal");
+});
+
+it("saves response limits above the automatic range and resets each layer independently", async () => {
+  const user = userEvent.setup();
+  const request = workspace(() => undefined);
+  await user.click(await screen.findByRole("button", { name: "Settings" }));
+  await user.click(screen.getByText(t.settings.navProviders));
+  const article = await screen.findByRole("article", { name: "anthropic-main" });
+  await user.click(within(article).getByRole("button", { name: "Model settings" }));
+  expect(await screen.findByText(/Body limit 4194304 bytes/)).toBeInTheDocument();
+  const save = screen.getByRole("button", { name: "Save request limits" });
+  const body = screen.getByLabelText(/Response body .*blank for automatic/);
+  const event = screen.getByLabelText(/SSE event or Codex line .*blank for automatic/);
+  const result = screen.getByLabelText(/Normalized result .*blank for automatic/);
+  for (const input of [body, event, result]) expect(input).toHaveValue(null);
+  const change = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
+  change(body, "1023");
+  expect(save).toBeDisabled();
+  change(body, "67108864");
+  change(event, "12582912");
+  change(result, "25165824");
+  await user.click(save);
+  expect(await screen.findByText(/Body limit 67108864 bytes/)).toBeInTheDocument();
+  expect(screen.getByText(/Event limit 12582912 bytes .*Result limit 25165824 bytes/)).toBeInTheDocument();
+
+  change(body, "");
+  await user.click(save);
+  expect(await screen.findByText(/Body limit 4194304 bytes/)).toBeInTheDocument();
+  expect(screen.getByText(/Event limit 4194304 bytes .*Result limit 25165824 bytes/)).toBeInTheDocument();
+  expect(event).toHaveValue(12582912);
+  change(event, "");
+  await user.click(save);
+  expect(await screen.findByText(/Event limit 2097152 bytes .*Result limit 25165824 bytes/)).toBeInTheDocument();
+  change(result, "");
+  await user.click(save);
+  expect(await screen.findByText(/Event limit 2097152 bytes .*Result limit 2101248 bytes/)).toBeInTheDocument();
+  const updates = request.mock.calls.filter(([action]) => action === "connection_configure");
+  expect(updates.map(([, args]) => args?.changes)).toEqual([
+    { max_response_bytes: 67108864, max_event_bytes: 12582912, max_result_bytes: 25165824 },
+    { max_response_bytes: null }, { max_event_bytes: null }, { max_result_bytes: null },
+  ]);
 });
 
 it("uses the selected member for identity changes and requires its ID before permanent retirement", async () => {

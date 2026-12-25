@@ -181,6 +181,7 @@ class CoreResources:
         db = sqlite3.connect(self.path, timeout=sqlite_busy_timeout(timeout))
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -609,10 +610,14 @@ class CoreResources:
         db.execute("INSERT OR REPLACE INTO rotation(member_id,last_granted) VALUES (?,?)", (member_id, revision))
         return self._record(db, operation_id, request, _reply("known", grant))
 
-    def request_birth_admission(self, request_id):
+    def request_birth_admission(self, request_id, *, retained_bytes=None):
         """Publish final human approval before model re-check or queue waiting."""
         _identifier(request_id)
+        if retained_bytes is not None and not _integer(retained_bytes):
+            raise ValueError("Invalid birth storage occupancy")
         with self._database(write=True) as db:
+            if retained_bytes is not None:
+                self._charge(db, "birth_record", request_id, retained_bytes)
             pending = db.execute("SELECT state FROM birth_intents WHERE request_id=?", (request_id,)).fetchone()
             if pending is None or pending[0] == "released":
                 db.execute("INSERT OR REPLACE INTO birth_intents VALUES (?,?,?)", (request_id, "pending", self._clock()))

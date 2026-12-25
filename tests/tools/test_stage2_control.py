@@ -19,6 +19,27 @@ class PilotGateTests(unittest.TestCase):
         self.profile, seats = self.profiles[0]
         self.member = seats["A"]
 
+    def test_monotonic_plan_exposes_exact_windows_and_missed_handover_without_reanchoring(self):
+        self.now = 123
+        self.assertTrue(self.gate.open(self.profile))
+        pair = self.profiles[1][0]
+        plan = self.gate.schedule(pair)
+        self.assertEqual(plan["open_ns"], 123 + 8100 * 10**9)
+        self.assertEqual(plan["freeze_ns"], plan["open_ns"] + 7200 * 10**9)
+        for n, when in enumerate(self.gate.schedule(self.profile)["offers_ns"], 1):
+            self.now = when
+            operation = uuid4().hex
+            self.assertTrue(self.gate.offer(self.profile, self.member, f"A{n}", operation))
+            self.assertTrue(self.gate.settle(operation, "known"))
+        self.now = self.gate.schedule(self.profile)["freeze_ns"]
+        self.assertTrue(self.gate.freeze(self.profile))
+        self.assertTrue(self.gate.release(self.profile))
+        self.assertFalse(self.gate.open(pair))
+        self.assertIsNone(self.gate.status()["stop_reason"])
+        self.now = plan["open_ns"] + 10**9
+        self.assertFalse(self.gate.open(pair))
+        self.assertEqual(self.gate.status()["stop_reason"], "handover_window_missed")
+
     def test_controlled_core_stops_at_unconfirmed_write_before_sibling_or_next_post(self):
         from tests.core import test_provider_routing as fixture
 
@@ -132,9 +153,12 @@ class PilotGateTests(unittest.TestCase):
         op = uuid4().hex
         self.assertTrue(self.gate.admit(self.profile, self.member, "model", op))
         self.assertTrue(self.gate.settle(op, "unknown"))
+        self.assertEqual(self.gate.status()["unresolved"], 1)
         self.assertFalse(self.gate.settle(uuid4().hex, "known"))
         self.assertFalse(self.gate.settle(op, "rejected"))
         self.assertTrue(self.gate.settle(op, "known"))
+        self.assertEqual(self.gate.status()["unresolved"], 0)
+        self.assertEqual(self.gate.status()["stop_reason"], "operation_unconfirmed")
         self.assertFalse(self.gate.admit(self.profile, self.member, "model", uuid4().hex))
         self.now = 8100 * 10**9
         self.assertFalse(self.gate.open(self.profiles[1][0]))

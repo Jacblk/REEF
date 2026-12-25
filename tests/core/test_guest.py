@@ -392,6 +392,27 @@ class GuestProxyTests(unittest.TestCase):
         self.assertTrue(fresh.operation_complete(original["operation"], original))
         self.assertEqual(self.executions, [["create-result"]])
 
+    def test_tracked_worker_is_pending_before_claim_only_for_the_bound_reference(self):
+        dispatcher = guest_runtime.GuestDispatcher(self.service)
+        operation = uuid4().hex
+        dispatcher.workers[101] = operation
+        reference = {"principal": self.context.principal, "scope": self.context.scope,
+                     "capability": "workspace", "version": 1, "operation_id": operation}
+        request = {"method": "lookup", "request_id": uuid4().hex, "operation": reference,
+                   "context": {**vars(self.context)}}
+        with patch.object(dispatcher, "reap"):
+            self.assertEqual(dispatcher.handle(request)["result"]["reason"], "guest_command_pending")
+            wrong = {**request, "context": {**request["context"], "guest_boot": str(uuid4())}}
+            self.assertEqual(dispatcher.handle(wrong)["result"]["reason"], "guest_binding_mismatch")
+            dispatcher.workers.clear()
+            self.assertEqual(dispatcher.handle(request)["result"]["reason"], "original_operation_missing")
+
+    def test_run_status_preserves_safe_missing_receipt_and_channel_causes(self):
+        command = {"version": 1, "action": "status", "arguments": {"run_id": uuid4().hex}}
+        self.assertEqual(self.session.execute("workspace", command)["result"]["cause"], "original_operation_missing")
+        self.channel.lost = True
+        self.assertEqual(self.session.execute("workspace", command)["result"]["cause"], "guest_channel_timeout")
+
     def test_legacy_status_uses_only_lookup_and_requires_terminal_proof(self):
         self.channel.member_commands = False
         session = Session(self.context, [GuestWorkspaceAdapter(self.context, self.channel)],

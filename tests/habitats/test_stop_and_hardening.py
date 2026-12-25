@@ -2,11 +2,14 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
+import os
+import signal
 from types import SimpleNamespace
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
+from reef._foundation import status_reads
 from reef.habitats._impl.qemu import LinuxQemuDriver
 from tests.habitats.test_manager import HabitatFixture
 
@@ -139,6 +142,130 @@ class StopAndHardeningTests(HabitatFixture):
         self.assertEqual(forced["status"], "known", forced)
         self.assertEqual(forced["result"]["operation_state"], "completed")
         self.assertEqual(forced["result"]["habitat"]["state"], "stopped")
+
+    def test_only_current_anonymous_residency_offsets_a_running_commitment(self):
+        self.allocate()
+        self.start()
+        vm = self.driver.launches[0]
+        identity = dict(pid=3001, process_start="1", host_boot="fixture-boot")
+        driver = LinuxQemuDriver()
+        allocation = replace(vm, **identity)
+        with patch("reef.habitats._impl.qemu.process_identity", return_value=identity) as observe, \
+                patch("pathlib.Path.read_text", return_value="Pss_File: 9999 kB\nPss_Anon: 2047 kB\n") as read:
+            self.assertEqual(driver.resident_memory_mb(allocation), 1)
+            read.return_value = "Pss_File: 9999 kB\n"
+            self.assertEqual(driver.resident_memory_mb(allocation), 0)
+            read.return_value = "Pss_Anon: 999999999 kB\n"
+            self.assertEqual(driver.resident_memory_mb(allocation), allocation.memory_mb)
+            observe.side_effect = [identity, {**identity, "process_start": "2"}]
+            self.assertEqual(driver.resident_memory_mb(allocation), 0)
+
+        with patch.object(self.driver, "resident_memory_mb", create=True, return_value=17) as probe:
+            def inventory():
+                return self.manager.runtime_commitments(self.context, with_residency=True)
+            self.assertEqual(inventory(), [(vm.memory_mb, vm.vcpus, 17)])
+            self.driver.processes[vm.start_id]["state"] = "unknown"
+            self.assertEqual(inventory(), [(vm.memory_mb, vm.vcpus, 0)])
+            self.driver.processes[vm.start_id]["state"] = "stopped"
+            self.assertEqual(inventory(), [])
+            probe.assert_called_once()
+
+    @unittest.skipUnless(hasattr(signal, "pidfd_send_signal"), "Linux pidfd support required")
+    def test_force_after_qmp_loss_is_bound_to_a_pidfd_and_rechecks_authority(self):
+        self.allocate()
+        self.start()
+        vm = self.manager.allocation(self.context, self.member)
+        driver = LinuxQemuDriver(timeout_seconds=.1)
+        closed = Mock()
+        send = Mock()
+        with (patch.object(driver, "_qmp", side_effect=TimeoutError),
+              patch.object(driver, "_wait_stopped", return_value={"state": "unknown"}),
+              patch.object(driver, "matches_process", return_value=True) as matches,
+              patch("os.pidfd_open", return_value=77) as opened, patch("os.close", closed),
+              patch("signal.pidfd_send_signal", send), patch.object(driver, "_exited", side_effect=[False, True])):
+            driver.stop(vm, authorize=lambda: True)
+            opened.assert_not_called()
+            checked = Mock(return_value=True)
+            self.assertEqual(driver.stop(vm, authorize=checked, force=True)["state"], "stopped")
+            opened.assert_called_once_with(vm.pid)
+            self.assertEqual(send.call_args_list, [call(77, signal.SIGTERM), call(77, signal.SIGKILL)])
+            self.assertEqual(checked.call_count, 2)
+            closed.assert_called_once_with(77)
+            send.reset_mock()
+            matches.return_value = False
+            self.assertEqual(driver.stop(vm, authorize=checked, force=True)["state"], "unknown")
+            send.assert_not_called()
+            matches.return_value = True
+            with self.assertRaises(PermissionError):
+                driver.stop(vm, authorize=lambda: False, force=True)
+            send.assert_not_called()
+            self.assertEqual(closed.call_count, 3)
+
+    @unittest.skipUnless(hasattr(signal, "pidfd_send_signal"), "Linux pidfd support required")
+    def test_force_never_escalates_after_revocation_or_targets_an_invalid_pid(self):
+        self.allocate()
+        self.start()
+        vm = self.manager.allocation(self.context, self.member)
+        driver = LinuxQemuDriver()
+        with (patch.object(driver, "matches_process", return_value=True),
+              patch("os.pidfd_open", return_value=77) as opened,
+              patch("os.close") as closed, patch("signal.pidfd_send_signal") as send,
+              patch.object(driver, "_exited", return_value=False)):
+            authorize = Mock(side_effect=[True, False])
+            with self.assertRaises(PermissionError):
+                driver._contain_original(vm, authorize, time.monotonic() + 1)
+            send.assert_called_once_with(77, signal.SIGTERM)
+            closed.assert_called_once_with(77)
+            opened.reset_mock()
+            for pid in (None, -1, 0, 1, True, os.getpid()):
+                self.assertFalse(driver._contain_original(replace(vm, pid=pid), lambda: True,
+                                                          time.monotonic() + 1))
+            self.assertFalse(driver._contain_original(vm, lambda: True, time.monotonic() - 1))
+            opened.assert_not_called()
+            send.assert_called_once_with(77, signal.SIGTERM)
+
+    @unittest.skipUnless(hasattr(signal, "pidfd_send_signal"), "Linux pidfd support required")
+    def test_native_identity_refuses_reused_process_and_foreign_guest(self):
+        self.allocate()
+        self.start()
+        vm = self.manager.allocation(self.context, self.member)
+        driver = LinuxQemuDriver()
+        identity = {"pid": vm.pid, "process_start": vm.process_start, "host_boot": vm.host_boot}
+        proc = self.root / "proc"
+        folder = proc / str(vm.pid)
+        folder.mkdir(parents=True)
+        (folder / "exe").symlink_to(self.program)
+        def command(member):
+            return os.fsencode(str(self.program) + "\x00-name\x00reef-" + member + "\x00-uuid\x00" + vm.vm_uuid + "\x00")
+        with patch("reef.habitats._impl.qemu.process_identity", return_value=identity) as observe:
+            (folder / "cmdline").write_bytes(command(vm.member_id))
+            self.assertTrue(driver.matches_process(vm, proc=proc))
+            self.assertFalse(driver.matches_process(replace(vm, pid=None), proc=proc))
+            self.assertFalse(driver.matches_process(replace(vm, host_boot="other"), proc=proc))
+            (folder / "cmdline").write_bytes(command("b" * 32))
+            self.assertFalse(driver.matches_process(vm, proc=proc))
+            (folder / "cmdline").write_bytes(command(vm.member_id))
+            observe.side_effect = [identity, {**identity, "process_start": "83"}]
+            self.assertFalse(driver.matches_process(vm, proc=proc))
+
+    def test_force_uses_original_process_when_qmp_is_unreachable_at_admission(self):
+        self.allocate()
+        self.start()
+        driver = LinuxQemuDriver()
+        native = self.make_session(self.make_manager(driver=driver))
+        state = {"state": "unknown"}
+        def stop(allocation, *, authorize, force):
+            self.assertTrue(force and authorize())
+            state["state"] = "stopped"
+            return dict(state)
+        with (patch.object(driver, "observe", side_effect=lambda *a: dict(state)),
+              patch.object(driver, "matches_process", return_value=True),
+              patch.object(driver, "stop", side_effect=stop) as called):
+            command = self._request("stop", force=True)
+            result = native.execute("habitats", command)
+            self.assertEqual(result["result"]["operation_state"], "completed", result)
+            self.assertEqual(native.execute("habitats", command), result)
+            called.assert_called_once()
 
     def test_linux_driver_two_stage_stop_sequences(self):
         self.allocate()
@@ -294,6 +421,24 @@ class StopAndHardeningTests(HabitatFixture):
 
 
 class QmpWaitDeadlineTests(unittest.TestCase):
+    def test_status_read_limits_the_qmp_wait_and_skips_an_expired_observation(self):
+        vm = SimpleNamespace(start_id="a" * 32, pid=None, process_start=None, host_boot=None)
+        driver = LinuxQemuDriver(timeout_seconds=5)
+        budgets = []
+
+        @contextmanager
+        def qmp(allocation, timeout=None):
+            budgets.append(timeout if timeout is not None else driver.timeout)
+            yield _FakeQmp(status={"running": True, "status": "running"}, on_command=lambda name: None)
+
+        with patch.object(driver, "_qmp", qmp):
+            with status_reads(time.monotonic() + .25):
+                self.assertEqual(driver.observe(vm)["state"], "running")
+            with status_reads(time.monotonic() - 1):
+                self.assertEqual(driver.observe(vm)["state"], "unknown")
+        self.assertEqual(len(budgets), 1)
+        self.assertTrue(0 < budgets[0] <= .25)
+
     def test_wait_stopped_caps_each_qmp_observation_to_the_remaining_deadline(self):
         vm = SimpleNamespace(start_id="a" * 32, pid=None, process_start=None, host_boot=None)
         driver = LinuxQemuDriver(timeout_seconds=1.0, graceful_stop_seconds=0.2)

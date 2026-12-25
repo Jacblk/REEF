@@ -3,10 +3,14 @@
 import json
 
 
-def envelope_bytes(items, tools):
+def _envelope(items, tools):
     """Match Core's JSON envelope, including escaping and tool declarations."""
-    return len(json.dumps({"input_items": items, "tools": tools}, ensure_ascii=False,
-                          allow_nan=False, separators=(",", ":")).encode("utf-8"))
+    return json.dumps({"input_items": items, "tools": tools}, ensure_ascii=False,
+                      allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def envelope_bytes(items, tools):
+    return len(_envelope(items, tools))
 
 
 def measure(items, tools, policy, *, request_bytes=None):
@@ -17,13 +21,18 @@ def measure(items, tools, policy, *, request_bytes=None):
     server-added instructions. Final admission also observes serialized HTTP
     bytes; provider normalization can change tools and transport overhead.
     """
-    size = content_size = envelope_bytes(items, tools)
+    encoded = _envelope(items, tools)
+    size = tokens = len(encoded)
+    ratio = policy.ascii_bytes_per_token
+    if ratio != 1:
+        ascii_bytes = size if encoded.isascii() else len(encoded.decode("ascii", errors="ignore"))
+        tokens = size - ascii_bytes + (ascii_bytes + ratio - 1) // ratio
     if request_bytes is not None:
         if type(request_bytes) is not int or request_bytes < 0:
             raise ValueError("Invalid serialized request size")
         size = request_bytes
     return {"request_bytes": size,
-            "input_tokens": content_size + 8 * len(items) + policy.protocol_overhead_tokens,
+            "input_tokens": tokens + 8 * len(items) + policy.protocol_overhead_tokens,
             "usable_tokens": policy.usable_tokens,
             "response_allowance_tokens": policy.response_allowance_tokens,
             "protocol_overhead_tokens": policy.protocol_overhead_tokens}

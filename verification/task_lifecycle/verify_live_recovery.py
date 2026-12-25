@@ -16,8 +16,10 @@ from verification.task_lifecycle.verify_recovery_proof import candidate_adoption
 
 
 try:
+    from . import retained
     from .source_layout import validate_source_layout
 except ImportError:
+    import retained
     from source_layout import validate_source_layout
 
 
@@ -42,20 +44,12 @@ def sealed(root, manifest):
     actual = {path.relative_to(root).as_posix(): path for path in root.rglob("*")
               if path.is_file() and path.name != "manifest.json"}
     require(set(actual) == set(members), "Live proof inventory differs")
-    for name, record in members.items():
-        path = actual[name]
-        require(not path.is_symlink() and record == {"bytes": path.stat().st_size,
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}, "Live sealed member bytes differ")
-    inventory = load(root / "source-manifest.json")
     try:
-        validate_source_layout(root, manifest, inventory)
+        retained.seal_recovery(members, actual)
+        inventory = decoded(retained.read(root / "source-manifest.json", retained.LIMIT))
+        validate_source_layout(root, manifest, inventory, byte_limit=retained.LIMIT)
     except ValueError as error:
         require(False, str(error))
-    for name, record in inventory.items():
-        path = root / "source" / name
-        require(path.is_file() and not path.is_symlink()
-                and record == {"bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
-                "Live frozen source differs")
     run = load(root / "run.json")
     require(run["format"] == "reef-integrated-task-run-v1" and run["provider_mode"] == "live"
             and run["run_id"] == manifest["run_id"] and run["task_id"] == manifest["task_id"]
@@ -65,7 +59,7 @@ def sealed(root, manifest):
             and run["limits"] == manifest["limits"] and run["limits"]["starts"] == 3
             and run["limits"]["provider_calls"] == 1 and run["scope"] == run["run_id"] + ":" + run["reef_boot"]
             and verify_outer_boot(run), "Live run identity or current outer boot differs")
-    require(hashlib.sha256((root / "source/experiments/task_lifecycle/task_guest.sh").read_bytes()).hexdigest()
+    require(inventory["experiments/task_lifecycle/task_guest.sh"]["sha256"]
             == manifest["controller_sha256"], "Live controller bytes differ")
     supervisor = "experiments/task_lifecycle/task_recovery.py"
     require(run["source_files"][supervisor]["sha256"] == manifest["supervisor_source_sha256"],

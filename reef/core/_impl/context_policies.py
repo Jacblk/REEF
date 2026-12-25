@@ -126,6 +126,16 @@ def selected(profile, key):
     return _policy(profile["context_policies"][source]) if source is not None else None
 
 
+def catalog_output_tokens(selected):
+    """A window override wraps the original catalog without changing its output cap."""
+    if selected is None:
+        return None
+    metadata = selected[1]
+    catalog = metadata.get("catalog", metadata)
+    value = catalog.get("max_output_tokens") if type(catalog) is dict else None
+    return value if type(value) is int and value > 0 else None
+
+
 def _legacy_windows(profile):
     """Keep the old values inspectable without treating them as verified."""
     windows = {}
@@ -258,7 +268,7 @@ def refresh(profile, discover):
     """Stage trusted per-route refreshes without losing an independent success."""
     policies = dict(profile.get("context_policies", {}))
     windows = profile.get("context_windows", {})
-    report = {"refreshed": [], "retained": [], "unavailable": []}
+    refreshed = set()
     disabled = dict(profile.get("context_disabled", {}))
     for key in profile.get("connections", {}):
         try:
@@ -266,9 +276,17 @@ def refresh(profile, discover):
             _policy(value)
         except (AuthRequired, RefreshUnknown, ModelStepError, ValueError, TypeError, OSError):
             # Do not expose catalog diagnostics or use a different credential.
-            report["retained" if origin(profile, key) is not None else "unavailable"].append(key)
+            continue
         else:
-            report["refreshed"].append(key)
+            refreshed.add(key)
             disabled.pop(key, None)
             policies[key] = value
-    return {**profile, "context_policies": policies, "context_disabled": disabled}, report
+    updated = {**profile, "context_policies": policies, "context_disabled": disabled}
+    # Classify after all discovery. A same-model effort variant may inherit
+    # a newly refreshed parent even when its own lookup was unavailable.
+    report = {"refreshed": [], "retained": [], "unavailable": []}
+    for key in updated.get("connections", {}):
+        source = origin(updated, key)
+        category = "refreshed" if source in refreshed else "unavailable" if source is None else "retained"
+        report[category].append(key)
+    return updated, report

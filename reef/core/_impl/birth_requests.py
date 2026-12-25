@@ -205,7 +205,7 @@ class BirthRequestStore:
     """Durable Core birth-request queue, three-way privacy store, and stage log."""
 
     def __init__(self, root, model, *, clock, principal, commit_birth, check_capacity,
-                 lock, actor_validator, reminder_sender=None, lookup_birth=None,
+                 lock_for, actor_validator, reminder_sender=None, lookup_birth=None,
                  resource_revision=None, birth_admission=None, admin_id=None,
                  reminder_sender_for=None, require_mailbox_for=None, on_birth_committed=None):
         if (not callable(clock) or not callable(commit_birth) or not callable(check_capacity)
@@ -229,7 +229,8 @@ class BirthRequestStore:
         self._commit_birth = commit_birth
         self._check_capacity = check_capacity
         self._lookup_birth = lookup_birth
-        self._lock = lock
+        self._lock_for = lock_for
+        self._lock = lock_for("birth:global")
         self._actor = actor_validator
         self._reminder_sender = reminder_sender
         self._reminder_sender_for = reminder_sender_for
@@ -237,7 +238,6 @@ class BirthRequestStore:
         self._on_birth_committed = on_birth_committed
         self._resource_revision = resource_revision or (lambda: 0)
         self._birth_admission = birth_admission
-        self._last_snapshot = None
         self._ready = False
 
     def _actor_requester_label(self, normalized_actor):
@@ -373,6 +373,8 @@ class BirthRequestStore:
                 response TEXT NOT NULL)""")
             db.execute("CREATE TABLE IF NOT EXISTS birth_revision (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)")
             db.execute("INSERT OR IGNORE INTO birth_revision VALUES (1,0)")
+            db.execute("""CREATE TABLE IF NOT EXISTS birth_commit_owner (
+                id INTEGER PRIMARY KEY CHECK(id=1), request_id TEXT NOT NULL)""")
             known = {}
             for row in db.execute(
                     "SELECT request_id, state, reviewer_note_discarded FROM birth_requests").fetchall():
@@ -594,18 +596,36 @@ class BirthRequestStore:
 
     def _current_snapshot(self):
         with self._database() as db:
-            revision = db.execute("SELECT value FROM birth_revision WHERE id=1").fetchone()[0]
+            return self._snapshot(db)
+
+    def _snapshot(self, db):
+        revision = db.execute("SELECT value FROM birth_revision WHERE id=1").fetchone()[0]
         return "birth:" + str(revision) + ":ledger:" + str(self._resource_revision())
+
+    @contextmanager
+    def _outside_queue(self):
+        """Drop the single queue acquisition only between transactions.
+
+        The request or approval guard stays held. Reacquire for settlement
+        even when the model or registry raises after durable admission.
+        """
+        self._lock.release()
+        try:
+            yield
+        finally:
+            self._lock.acquire()
 
     def _consult_model(self, purpose, projection, options):
         if self._model is None:
-            return None
+            return None, None
         candidates = [{"id": ident, "description": text} for ident, text in options]
-        self._last_snapshot = self._current_snapshot()
-        return consult(
-            self._model, projection, candidates, purpose=purpose,
-            snapshot_revision=self._last_snapshot, policy_revision="lifecycle-v1",
-        )
+        snapshot = self._current_snapshot()
+        with self._outside_queue():
+            judgment = consult(
+                self._model, projection, candidates, purpose=purpose,
+                snapshot_revision=snapshot, policy_revision="lifecycle-v1",
+            )
+        return judgment, snapshot
 
     def _submit_result(self, row, *, action="submit_birth", fallback_used=False):
         view = self._state_view(row)
@@ -683,19 +703,15 @@ class BirthRequestStore:
             "action": "submit_birth", "request_id": request_id, "request_fingerprint": fingerprint,
         })
 
-        with status_lock(self._lock):
+        with status_lock(self._lock_for("birth:precheck:" + request_id)), status_lock(self._lock):
             self._ensure()
             written_notes = []
             try:
                 with self._database(write=True) as db:
                     if operation_id is not None:
-                        if (db.execute("SELECT 1 FROM operations WHERE operation_id=?",
-                                       (operation_id,)).fetchone() is not None):
-                            return _reply("rejected", reason="operation_conflict")
-                        op_row = db.execute("SELECT * FROM birth_operations WHERE operation_id=?",
-                                            (operation_id,)).fetchone()
-                        if op_row is not None and op_row["fingerprint"] != op_fingerprint:
-                            return _reply("rejected", reason="operation_conflict")
+                        prior = self._check_operation(db, operation_id, op_fingerprint)
+                        if prior is not None:
+                            return prior
                     existing = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
                                           (request_id,)).fetchone()
                     if existing is not None:
@@ -771,6 +787,9 @@ class BirthRequestStore:
                             self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                         return reply
 
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, False,
+                                               _reply("unknown", reason="decision_unresolved"))
                     if initial_present:
                         written_notes.append(
                             _write_note_file(self.initial_notes_dir, request_id, raw_initial, initial_sha)
@@ -874,7 +893,7 @@ class BirthRequestStore:
             return _reply("rejected", self._submit_result(updated, action=action_label,
                                                           fallback_used=fallback_used), reason)
 
-        judgment = self._consult_model(
+        judgment, snapshot = self._consult_model(
             "birth_precheck", projection,
             (("queue", "Queue this human birth request without creating a member."),
              ("defer", "Leave the birth request unqueued.")),
@@ -882,6 +901,17 @@ class BirthRequestStore:
         now = self._clock()
         if not domain_receipts.authorized():
             return _reply("rejected", reason="human_not_authorized")
+        with self._database() as db:
+            current = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
+            if current is None or current["fingerprint"] != row["fingerprint"]:
+                return _reply("rejected", reason="birth_request_not_found")
+            if current["state"] != "submitted":
+                return _reply("rejected", self._submit_result(current, action=action_label),
+                              "birth_already_" + current["state"])
+            if ((snapshot is not None and self._snapshot(db) != snapshot)
+                    or not self._check_capacity()["admissible"]):
+                return _reply("known", self._submit_result(current, action=action_label),
+                              "decision_snapshot_changed")
         if judgment is not None:
             if judgment["reason"] == "decision_excluded":
                 _wipe_file(self.initial_notes_dir / (request_id + ".json"))
@@ -987,7 +1017,7 @@ class BirthRequestStore:
         op_fingerprint = digest({
             "action": "precheck_birth", "request_id": request_id, "actor": normalized_actor,
         })
-        with status_lock(self._lock):
+        with status_lock(self._lock_for("birth:precheck:" + request_id)), status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
                 if operation_id is not None:
@@ -1009,6 +1039,11 @@ class BirthRequestStore:
                     return reply
                 if not self._same_requester(normalized_actor, row["requester"]):
                     reply = _reply("rejected", reason="birth_request_owner_required")
+                    if operation_id is not None:
+                        self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
+                    return reply
+                if self._row_origin(row) == "member":
+                    reply = _reply("rejected", reason="member_birth_backend_required")
                     if operation_id is not None:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
@@ -1085,11 +1120,39 @@ class BirthRequestStore:
         _wipe_file(self.reviewer_notes_dir / (request_id + ".json"))
         return None
 
+    @contextmanager
+    def _claim_commit(self, db, request_id):
+        # A recovery can resume an older approval after a different registration.
+        # Bind the live lock to this attempt independently of approval order.
+        with exclusive_file_lock(self._commit_lock):
+            db.execute("INSERT OR REPLACE INTO birth_commit_owner VALUES (1,?)", (request_id,))
+            yield
+
+    @contextmanager
+    def member_review(self, human_id):
+        """Keep one queue acquisition around a member approval or its recovery."""
+        with self.approval_guard(human_id), status_lock(self._lock):
+            yield self._outside_queue
+
+    @contextmanager
+    def member_pipeline(self, request_id):
+        """Release the queue during registration while retaining the original claim."""
+        with ExitStack() as attempt:
+            with self._database(write=True) as db:
+                attempt.enter_context(self._claim_commit(db, request_id))
+            with self._outside_queue():
+                yield
+
     def _commit_active(self, db, request_id):
-        """An event alone survives a power loss. The writer's file lock does not."""
-        latest = db.execute("SELECT request_id FROM birth_events WHERE stage='approved' "
-                            "ORDER BY sequence DESC LIMIT 1").fetchone()
-        if latest is None or latest[0] != request_id or not self._commit_lock.exists():
+        """A stored claim alone survives a power loss. The writer's file lock does not."""
+        if not self._commit_lock.exists():
+            return False
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='birth_commit_owner'").fetchone():
+            owner = db.execute("SELECT request_id FROM birth_commit_owner WHERE id=1").fetchone()
+        else:
+            owner = db.execute("SELECT request_id FROM birth_events WHERE stage='approved' "
+                               "ORDER BY sequence DESC LIMIT 1").fetchone()
+        if owner is None or owner[0] != request_id:
             return False
         try:
             with exclusive_file_lock(self._commit_lock):
@@ -1263,7 +1326,7 @@ class BirthRequestStore:
                 self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
             return reply
 
-        with status_lock(self._lock), ExitStack() as attempt:
+        with self.approval_guard(self._actor_human_id(normalized_actor)), status_lock(self._lock), ExitStack() as attempt:
             self._ensure()
             with self._database(write=True) as db:
                 if operation_id is not None:
@@ -1332,7 +1395,7 @@ class BirthRequestStore:
                         self._record_operation(db, operation_id, op_fingerprint, request_id, True, reply)
                     return reply
                 try:
-                    attempt.enter_context(exclusive_file_lock(self._commit_lock))
+                    attempt.enter_context(self._claim_commit(db, request_id))
                 except PermissionError:
                     return _reply("rejected", reason="birth_commit_busy")
 
@@ -1376,7 +1439,7 @@ class BirthRequestStore:
             domain_receipts.admitted(operation_id)
             if self._birth_admission is not None:
                 self._birth_admission(request_id)
-            judgment = review["judgment"] if review else self._consult_model(
+            judgment, snapshot = (review["judgment"], None) if review else self._consult_model(
                 "birth_recheck", projection,
                 (("pass", "Conditions for this human birth commit still hold."),
                  ("defer", "Defer the human birth commit without creating a member.")),
@@ -1384,7 +1447,7 @@ class BirthRequestStore:
             if not domain_receipts.authorized():
                 with self._database(write=True) as db:
                     return unauthorized(db)
-            if not review and self._model is not None and self._current_snapshot() != self._last_snapshot:
+            if snapshot is not None and self._current_snapshot() != snapshot:
                 now = self._clock()
                 with self._database(write=True) as db:
                     self._append_event(db, request_id, "commit_recheck", now, "core", {
@@ -1550,7 +1613,8 @@ class BirthRequestStore:
                 checkpoint(db, _reply("unknown", reason="birth_commit_pending"))
 
             try:
-                created = self._commit_birth(arguments["name"], arguments["initial_note"], request_id)
+                with self._outside_queue():
+                    created = self._commit_birth(arguments["name"], arguments["initial_note"], request_id)
             except Exception:
                 now = self._clock()
                 with self._database(write=True) as db:
@@ -1691,8 +1755,15 @@ class BirthRequestStore:
         _wipe_file(self.initial_notes_dir / (request_id + ".json"))
         return reply
 
-    def registration_guard(self):
-        return self._lock
+    def registration_guard(self, human_id):
+        """Keep a creator's departure and final registration mutually exclusive."""
+        return status_lock(self._lock_for("birth:creator:" + human_id))
+
+    @contextmanager
+    def approval_guard(self, human_id):
+        """Serialize final reviews and commits without occupying the draft queue."""
+        with status_lock(self._lock_for("birth:approval")), self.registration_guard(human_id):
+            yield
 
     def reconcile_creator(self, human_id):
         """Complete the bookkeeping of a proved registration, never approve a new one."""
@@ -2250,13 +2321,14 @@ class BirthRequestStore:
                                        _reply("unknown", reason="decision_unresolved"))
                 revision = db.execute("SELECT value FROM birth_revision WHERE id=1").fetchone()[0]
             domain_receipts.admitted(operation_id)
-            judgment = self._consult_model("birth_queue_order", projection, options)
+            judgment, snapshot = self._consult_model("birth_queue_order", projection, options)
             now = self._clock()
             with self._database(write=True) as db:
                 current_revision = db.execute("SELECT value FROM birth_revision WHERE id=1").fetchone()[0]
                 if not domain_receipts.authorized():
                     reply = _reply("rejected", reason="human_not_authorized")
-                elif current_revision != revision or current_order != [r["request_id"] for r in self._queued_rows(db)]:
+                elif (current_revision != revision or (snapshot is not None and self._snapshot(db) != snapshot)
+                      or current_order != [r["request_id"] for r in self._queued_rows(db)]):
                     reply = _reply("rejected", {"state": "stale"}, "decision_snapshot_changed")
                 else:
                     reply = None
@@ -2722,7 +2794,11 @@ class BirthRequestStore:
                     existing = db.execute("SELECT * FROM birth_requests WHERE request_id=?",
                                           (request_id,)).fetchone()
                     if existing is not None:
-                        if existing["submit_operation_id"] == operation_id:
+                        if (existing["submit_operation_id"] == operation_id
+                                and existing["fingerprint"] == fingerprint and self._row_origin(existing) == "member"):
+                            if existing["approved_at_ns"] is None:
+                                # A pre-upgrade intent cannot prove a review was never sent.
+                                return _reply("unknown", reason="decision_unresolved"), None
                             return None, dict(existing)
                         return _reply("rejected", reason="request_conflict"), None
                     if headroom(self.path)["admission_closed"]:
@@ -2773,6 +2849,8 @@ class BirthRequestStore:
                             "resource_terms": dict(BASELINE_RESOURCE_TERMS),
                         },
                     )
+                    self._record_operation(db, operation_id, fingerprint, request_id, False,
+                                           _reply("unknown", reason="decision_unresolved"))
                     row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
                     return None, dict(row)
             except BaseException:
@@ -2826,7 +2904,7 @@ class BirthRequestStore:
             self._ensure()
             with self._database(write=True) as db:
                 row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
-                if row is None:
+                if row is None or self._row_origin(row) != "member" or row["state"] != "submitted":
                     return None
                 if row["approved_at_ns"] is None:
                     next_order = db.execute(
@@ -2845,6 +2923,8 @@ class BirthRequestStore:
                             "fallback_used": False,
                         },
                     )
+                    self._record_operation(db, row["submit_operation_id"], row["fingerprint"], request_id, False,
+                                           _reply("unknown", reason="member_birth_interrupted"))
                 updated = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
                 return dict(updated)
 

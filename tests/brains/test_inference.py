@@ -13,8 +13,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
-from reef.brains import (BackendCall, BrainConnection, ChatToolsModel, ModelRequestPolicy, ModelStepError,
-                         ReefAgentBackend)
+from reef.brains import (BackendCall, BrainConnection, ChatToolsModel, CredentialBroker, DeepSeekResponsesModel,
+                         ModelRequestPolicy, ModelStepError, ReefAgentBackend)
 from reef.capabilities import Context, Session
 from tests.brains.test_harness import CounterAdapter
 
@@ -25,6 +25,28 @@ def event(delta):
 
 DONE = b"data: [DONE]\n\n"
 ANSWER = event({"content": "done"}) + DONE
+
+
+def mixed_responses_stream():
+    """Model one delta per reported token, with the output repeated in the terminal event."""
+    frames = []
+
+    def emit(kind, **fields):
+        data = {"type": kind, "sequence_number": len(frames) + 1, **fields}
+        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        frames.append(f"event: {kind}\ndata: {payload}\n\n".encode())
+
+    response_id = "resp_local_001"
+    emit("response.created", response={"id": response_id, "status": "in_progress", "output": []})
+    output = []
+    for kind, item, count in (("reasoning_text", {"type": "reasoning", "id": "rs_001", "summary": []}, 6000),
+                              ("output_text", {"type": "message", "id": "msg_001", "role": "assistant"}, 2192)):
+        for _ in range(count):
+            emit(f"response.{kind}.delta", item_id=item["id"], output_index=len(output), content_index=0, delta="思考")
+        output.append({**item, "status": "completed", "content": [{"type": kind, "text": "思考" * count}]})
+    emit("response.completed", response={"id": response_id, "status": "completed", "output": output,
+                                         "usage": {"input_tokens": 2000, "output_tokens": 8192}})
+    return b"".join(frames) + DONE
 
 
 class InferenceTests(unittest.TestCase):
@@ -91,6 +113,51 @@ class InferenceTests(unittest.TestCase):
             request_policy=self.policy, dispatch_admission=lambda *args: not self.denied,
             dispatch_result=lambda call, kind, operation, state: self.results.append((kind, state)))
         return self.backend.submit(self.call, "Answer.", self.events.append, self.guard)
+
+    def test_standalone_limits_are_validated_before_the_turn_and_match_the_adapter(self):
+        standalone = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session)
+        managed = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session,
+                                   request_policy=ModelRequestPolicy(first_response_seconds=180))
+        for options in ({"timeout_seconds": 121}, {"max_response_bytes": 1023}):
+            with self.subTest(options=options):
+                connection = replace(self.call.connection, options=options)
+                managed.validate(connection)
+                with self.assertRaises(ValueError):
+                    standalone.validate(connection)
+        connection = replace(self.call.connection, options={"timeout_seconds": 120, "max_response_bytes": 1024})
+        standalone.validate(connection)
+        self.commands.append(ANSWER)
+        result = standalone.submit(replace(self.call, connection=connection), "Hi", self.events.append, self.guard)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(len(self.requests), 1)
+
+    def test_transient_busy_observations_do_not_abort_or_repeat_a_paid_request(self):
+        from reef.brains._impl.request_clock import RequestClock
+
+        def busy():
+            raise sqlite3.OperationalError("database is locked")
+
+        checks = iter((busy, lambda: False, busy, busy))
+        with RequestClock(5, None, lambda: next(checks)()) as clock:
+            clock.check_interruption()
+            self.assertFalse(clock.cancelled)
+            with self.assertRaises(InterruptedError):
+                clock.check_interruption()
+            self.assertTrue(clock.interruption_unavailable)
+
+        observations = []
+        def guard(action, args):
+            if self.requests and action == "model_request":
+                observations.append(action)
+                if len(observations) == 1:
+                    busy()
+            return True
+
+        self.guard = guard
+        reply = self.submit(ANSWER, first_response_seconds=2)
+        self.assertEqual(reply.state, "completed")
+        self.assertGreaterEqual(len(observations), 2)
+        self.assertEqual(len(self.requests), 1)
 
     def test_unavailable_authority_after_send_is_distinct_from_revocation(self):
         def guard(action, arguments):
@@ -192,9 +259,16 @@ class InferenceTests(unittest.TestCase):
                 revoked.set()
             return data
 
+        answer = event({"content": "withheld answer"})
+        answer += b'data: {"id":"reply","choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+        answer += b'data: {"usage":{"completion_tokens":51,"prompt_tokens":7},"choices":[]}\n\n'
         with patch.object(HTTPResponse, "read1", revoke):
-            result = self.submit(ANSWER)
+            result = self.submit(answer + DONE)
         self.assertEqual((result.state, result.reason), ("unknown", "model_permission_revoked"))
+        journal = self.backend.inspect(self.call)
+        self.assertEqual(journal["usage"], {"input_tokens": 7, "output_tokens": 51})
+        self.assertNotIn("withheld answer", repr(journal) + repr(self.events))
+        self.assertEqual(journal["calls"], [])
         self.assertEqual(len(self.requests), 1)
 
     def test_late_disclosure_change_retains_only_verified_usage_without_tool_release(self):
@@ -219,8 +293,10 @@ class InferenceTests(unittest.TestCase):
             with self.subTest(state=expected):
                 self.requests.clear()
                 self.commands.append(answer + usage + tail)
+                control = MagicMock(identity=uuid4().hex)
+                control.check.return_value = control.handoff.return_value = control.observe.return_value = True
                 backend = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session,
-                    request_policy=ModelRequestPolicy(), memory_context=Disclosure())
+                    request_policy=ModelRequestPolicy(), memory_context=Disclosure(), dispatch_control=control)
                 op = uuid4().hex
                 call = replace(self.call, operation_id=op, turn_id=op)
                 result = backend.submit(call, "Answer.", self.events.append, self.guard)
@@ -228,6 +304,7 @@ class InferenceTests(unittest.TestCase):
                 self.assertEqual(result.state, expected, result)
                 self.assertEqual(saved["calls"], [])
                 self.assertNotIn("withheld answer", repr(saved))
+                control.observe.assert_called_once_with(saved["steps"][-1]["dispatch_id"], "known" if tail else "unknown")
                 self.assertEqual(saved["usage"], {"input_tokens": 7, "output_tokens": 51} if tail else
                                  {"input_tokens": 0, "output_tokens": 0})
                 self.assertEqual(len(self.requests), 1)
@@ -400,9 +477,75 @@ class InferenceTests(unittest.TestCase):
 
     def test_dense_framing_and_small_result_have_independent_limits(self):
         body = (b":" + b"h" * 1022 + b"\n\n") * 1024 + ANSWER
-        self.assertEqual(ModelRequestPolicy().max_response_bytes, 1024**2)
         result = self.submit(body, max_response_bytes=2 * 1024**2, first_response_seconds=5, idle_seconds=5)
         self.assertEqual(result.state, "completed")
+        self.assertEqual(len(self.requests), 1)
+
+    def test_explicit_body_limit_can_exceed_the_automatic_ceiling_without_widening_other_layers(self):
+        # Send a small event after 32 MiB of SSE framing. Do not build a
+        # second copy of the body in the peer.
+        comment = b":" + b"x" * 65533 + b"\n\n"
+
+        def stream(peer):
+            peer.send_response(200)
+            peer.send_header("Content-Type", "text/event-stream")
+            peer.send_header("Content-Length", str(32 * 1024**2 + len(ANSWER)))
+            peer.end_headers()
+            for _ in range(512):
+                peer.wfile.write(comment)
+            peer.wfile.write(ANSWER)
+
+        result = self.submit(stream, max_response_bytes=48 * 1024**2, max_event_bytes=1024,
+                             max_result_bytes=1024, first_response_seconds=10, idle_seconds=10)
+        self.assertEqual((result.state, result.reason), ("completed", None))
+        saved = self.backend.inspect(self.call)
+        self.assertEqual(saved["final"], "done")
+        self.assertEqual(saved["settings"]["request_policy"]["max_event_bytes"], 1024)
+        self.assertEqual(saved["settings"]["max_result_bytes"], 1024)
+        self.assertEqual(len(self.requests), 1)
+
+    def submit_mixed_stream(self, **limits):
+        broker = CredentialBroker()
+        broker.register_api("local", lambda: "fixture-only-key")
+        self.model = DeepSeekResponsesModel(broker, credential_ref="local")
+        self.model.endpoint = self.endpoint
+        self.call = replace(self.call, connection=replace(self.call.connection, model="fixture"))
+        return self.submit(mixed_responses_stream(), first_response_seconds=10, idle_seconds=10, **limits)
+
+    def test_automatic_budgets_preserve_mixed_responses_text_and_usage(self):
+        result = self.submit_mixed_stream()
+        self.assertEqual((result.state, result.reason), ("completed", None))
+        self.assertEqual(json.loads(self.requests[0])["max_output_tokens"], 8192)
+        saved = self.backend.inspect(self.call)
+        self.assertEqual(saved["final"], "思考" * 2192)
+        policy = saved["settings"]["request_policy"]
+        self.assertEqual(policy["max_response_bytes"], 4 * 1024**2)
+        self.assertEqual(policy["max_event_bytes"], 2 * 1024**2)
+        self.assertEqual(policy["max_result_bytes"], 2 * 1024**2 + 4096)
+        self.assertEqual(result.usage, {"input_tokens": 2000, "output_tokens": 8192})
+        self.assertEqual(len(self.requests), 1)
+
+    def test_one_mib_body_overflow_cannot_replay_a_mixed_responses_request(self):
+        result = self.submit_mixed_stream(max_response_bytes=1024**2)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_response_too_large"))
+        step, = self.backend.inspect(self.call)["steps"]
+        self.assertEqual(step["delivery"], "response_received")
+        self.assertTrue(step["stream_observation"]["usage_unknown"])
+        self.assertEqual(self.backend.resume(self.call, self.events.append, self.guard).state, "unknown")
+        self.assertEqual(self.events, [])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_automatic_body_still_bounds_the_terminal_event(self):
+        result = self.submit_mixed_stream(max_event_bytes=32 * 1024)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_event_too_large"))
+        self.assertEqual(self.events, [])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_automatic_body_still_bounds_the_result_and_retains_verified_usage(self):
+        result = self.submit_mixed_stream(max_result_bytes=32 * 1024)
+        self.assertEqual((result.state, result.reason), ("failed", "model_result_too_large"))
+        self.assertEqual(self.backend.inspect(self.call)["usage"], {"input_tokens": 2000, "output_tokens": 8192})
+        self.assertEqual(self.events, [])
         self.assertEqual(len(self.requests), 1)
 
     def test_normalization_can_add_metadata_to_a_full_response(self):
@@ -419,6 +562,15 @@ class InferenceTests(unittest.TestCase):
         result = self.submit(lambda peer: self.stall(peer, partial), max_event_bytes=1024)
         self.assertEqual((result.state, result.reason), ("unknown", "model_event_too_large"))
         self.assertEqual(len(self.requests), 2)
+
+    def test_standalone_sse_rejects_a_large_event_even_when_the_answer_is_small(self):
+        frame = {"id": "reply", "choices": [{"delta": {"content": "OK"}}], "metadata": "x" * (2 * 1024**2)}
+        self.commands.append(b"data: " + json.dumps(frame).encode() + b"\n\n" + DONE)
+        backend = ReefAgentBackend(self.root, model=self.model, sessions=lambda call: self.session)
+        result = backend.submit(self.call, "Answer.", self.events.append, self.guard)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_event_too_large"))
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.events, [])
 
     def test_oversized_event_is_distinct_from_a_verified_result_that_cannot_be_retained(self):
         frame = event({"content": "x" * 1300})

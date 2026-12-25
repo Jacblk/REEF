@@ -34,7 +34,7 @@ def _require_model_name(model):
         raise ModelStepError("model_request_invalid", delivery="local")
 
 
-class DeepSeekResponsesModel:
+class DeepSeekResponsesModel(inference.BuiltinAdapter):
     """One bounded API-key step, with a credential chosen by the trusted owner.
 
     No request retry, implicit renewal, server-side conversation or built-in tool
@@ -45,7 +45,7 @@ class DeepSeekResponsesModel:
 
     default_output_tokens = 8192
     catalog_suffix = "/responses"
-    supports_request_policy = True
+    supports_response_limits = True
     supports_controlled_handoff = True
 
     def __init__(self, broker, *, credential_ref="reef-core-deepseek-api-key",
@@ -102,13 +102,13 @@ class DeepSeekResponsesModel:
         return catalog(self)
 
     def step(self, *, model, input_items, tools, credential_ref=None, guard,
-             timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
-             max_output_tokens=None, attempt=None):
+             timeout_seconds=60, max_response_bytes=None, interrupted=lambda: False,
+             max_output_tokens=None, attempt=None, max_event_bytes=None, max_result_bytes=None):
         # The shared harness argument cannot redirect the owner's API credential.
         del credential_ref
         _require_model_name(model)
         if (type(input_items) is not list or type(tools) is not list
-                or not inference.valid(timeout_seconds, max_response_bytes, attempt)
+                or not inference.valid(timeout_seconds, max_response_bytes, attempt, max_event_bytes, max_result_bytes)
                 or not callable(guard) or not callable(interrupted)
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 393216)):
@@ -146,4 +146,6 @@ class DeepSeekResponsesModel:
                    "Content-Type": "application/json", "Accept": "text/event-stream"}
         return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
                               inference.settings(timeout_seconds, max_response_bytes, attempt),
-                              guard, model, interrupted, _StreamTerminal(), lease.access_token)
+                              guard, model, interrupted, _StreamTerminal(), lease.access_token,
+                              output_tokens=payload["max_output_tokens"], max_event_bytes=max_event_bytes,
+                              max_result_bytes=max_result_bytes)

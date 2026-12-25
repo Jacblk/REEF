@@ -165,9 +165,12 @@ class ConnectionStateTests(TestCase):
         self.assertIsNone(initial["total_seconds"])
         self.assertEqual(initial["max_retries"], 2)
         custom = self.core.configure_request("local", first_response_seconds=600, idle_seconds=75,
-            total_seconds=1200, max_request_bytes=48 * 1024**2, max_response_bytes=12 * 1024**2,
-            max_retries=0, backoff_seconds=2)
+            total_seconds=1200, max_request_bytes=48 * 1024**2, max_response_bytes=64 * 1024**2,
+            max_event_bytes=12 * 1024**2, max_result_bytes=24 * 1024**2, max_retries=0, backoff_seconds=2)
         self.assertEqual(self.open().request_policy("local"), custom)
+        effective = self.open().effective_policy("local")["effective"]
+        for name in ("max_response_bytes", "max_event_bytes", "max_result_bytes"):
+            self.assertEqual(effective[name], custom[name])
         self.assertEqual(self.open().request_policy("remote"), initial)
         for invalid in ({"idle_seconds": False}, {"total_seconds": float("inf")}, {"max_retries": -1},
                         {"first_response_seconds": 0}, {"backoff_seconds": 0},
@@ -179,6 +182,11 @@ class ConnectionStateTests(TestCase):
         self.assertIsNone(changed["total_seconds"])
         self.assertEqual(changed["max_retries"], 0)
         self.assertEqual(self.open().request_policy("local"), changed)
+        self.core.configure_request("local", max_response_bytes=None, max_event_bytes=None, max_result_bytes=None)
+        automatic = self.open().effective_policy("local")["effective"]
+        self.assertEqual(automatic["max_response_bytes"], 4 * 1024**2)
+        self.assertEqual(automatic["max_event_bytes"], 2 * 1024**2)
+        self.assertEqual(automatic["max_result_bytes"], 2 * 1024**2 + 4096)
 
     def test_registration_order_survives_policies_and_restarts(self):
         keys = ["west", "east", "central"]
@@ -186,6 +194,69 @@ class ConnectionStateTests(TestCase):
             self.core.register_local(key, model="shared")
         self.core.configure_request("west", max_retries=0)
         self.assertEqual(self.open().registered_connection_ids(), keys)
+
+    def test_numeric_one_mib_body_stays_pinned_until_cleared_separately(self):
+        self.core.register_local("fixed", model="lab")
+        self.core.configure_request("fixed", max_response_bytes=1024**2, max_event_bytes=3 * 1024**2)
+        self.open().configure_request("fixed", idle_seconds=120)
+        report = self.open().effective_policy("fixed")
+        self.assertEqual(report["effective"]["max_response_bytes"], 1024**2)
+        self.assertEqual(report["effective"]["max_event_bytes"], 1024**2)
+        self.assertEqual(report["request"]["max_event_bytes"], 3 * 1024**2)
+        self.open().configure_request("fixed", max_response_bytes=None)
+        restored = self.open().effective_policy("fixed")["effective"]
+        self.assertEqual(restored["max_response_bytes"], 4 * 1024**2)
+        self.assertEqual(restored["max_event_bytes"], 3 * 1024**2)
+
+    def test_catalog_sizes_new_responses_without_setting_a_provider_token_limit(self):
+        class Catalog:
+            # A pre-existing custom factory can implement the original keyword-only interface.
+            def __init__(self, root, *, members, context, models, timeout_seconds, reasoning_effort,
+                         max_context_bytes=33554432, max_response_bytes=1048576):
+                pass
+
+            def context_limits(self, model):
+                return {"source": "provider_catalog", "context_window_tokens": 65536, "max_output_tokens": 16384}
+
+        self.core.register_local("local", model="sample")
+        self.core.configure_request("local", idle_seconds=45, max_event_bytes=65536)
+        self.open(api_model_access_factory=Catalog).configure_compaction(
+            connection_id="local", context_window_overrides={"sample": 32768})
+        core = self.open()
+        policy = core.effective_policy("local")
+        self.assertIsNone(policy["effective"]["max_output_tokens"])
+        self.assertEqual(policy["sources"]["output"], "provider")
+        self.assertEqual(policy["effective"]["max_response_bytes"], 8 * 1024**2)
+        self.assertEqual(policy["effective"]["max_event_bytes"], 65536)
+        self.assertEqual(policy["effective"]["max_result_bytes"], 4 * 1024**2 + 4096)
+        core.configure_compaction(connection_id="local", policy=None)
+        changed = self.open().effective_policy("local")
+        self.assertIsNone(changed["request"]["max_response_bytes"])
+        self.assertEqual(changed["effective"]["max_response_bytes"], 4 * 1024**2)
+        self.assertEqual(changed["effective"]["max_event_bytes"], 65536)
+
+    def test_catalog_output_cannot_consume_the_whole_synthetic_window_or_grow_on_override(self):
+        from reef.memories import SyntheticMemoryProfile
+
+        class Catalog:
+            def __init__(self, root, **options):
+                pass
+
+            def context_limits(self, model):
+                return {"source": "provider_catalog", "context_window_tokens": 32768,
+                        "max_output_tokens": {"full": 32768, "near": 16383, "small": 1024}[model]}
+
+        self.root = Core.provision(self.root.parent / "synthetic", image=self.root.parent / "trixie.raw",
+            disk_mb=32, principal="operator", memory_profile=SyntheticMemoryProfile(
+                expires_ns=2**62, cleanup_owner="local-policy-test"))
+        options = {"api_model_access_factory": Catalog, "memory_disclosure": lambda *args: False}
+        core = self.open(**options)
+        for model, window, expected in (("full", None, 4096), ("near", 16384, 4096), ("small", 16384, 1024)):
+            core.register_api_key(model, "OpenAI", model=model)
+            core.configure_compaction(connection_id=model, context_window_overrides={model: window} if window else None)
+            effective = self.open(**options).effective_policy(model)["effective"]
+            self.assertEqual(effective["max_output_tokens"], expected)
+            self.assertEqual(effective["max_response_bytes"], 2 * 1024**2)
 
     def test_independent_catalog_refresh_keeps_only_that_routes_previous_good_window(self):
         for key, port in (("one", 18201), ("two", 18202), ("unknown", 18203)):

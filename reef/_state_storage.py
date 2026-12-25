@@ -8,7 +8,7 @@ import stat
 import sys
 import tempfile
 
-from reef._foundation import safe_directory
+from reef._foundation import safe_directory, sqlite_busy_timeout
 
 
 LOSS = frozenset({"missing", "empty", "corrupt"})
@@ -42,13 +42,23 @@ def _cold_journal(path, database_size):
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                not os.path.samestat(info, path.lstat())):
+            return False
+        if info.st_size == 0:
+            return True
         header = stream.read(28)
+        if header == bytes(28):
+            size = info.st_size
+            return (512 <= size <= 65536 and not size & (size - 1)
+                    and stream.read(size - 28) == bytes(size - 28))
     if len(header) != 28 or header[:12] != bytes(12):
         return False
     pages = int.from_bytes(header[16:20], "big")
     sector = int.from_bytes(header[20:24], "big")
     page = int.from_bytes(header[24:28], "big")
-    return (512 <= sector <= 65536 and sector & (sector - 1) == 0
+    return (512 <= sector <= 65536 and sector & (sector - 1) == 0 and info.st_size >= sector
             and 512 <= page <= 65536 and page & (page - 1) == 0
             and pages > 0 and pages * page == database_size)
 
@@ -107,7 +117,7 @@ def inspect_database(path, prefix, read):
             return failure("missing")
         try:
             # A writable connection may replay a hot journal on the first read.
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1,
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=sqlite_busy_timeout(0.1),
                                          isolation_level=None)) as db:
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA trusted_schema=OFF")
@@ -200,7 +210,8 @@ def replace_after_loss(path, event_id, expected, inspect, initialize):
         stage = Path(folder) / path.name
         os.close(os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         initialize(stage)
-        with closing(sqlite3.connect(stage)) as db:
+        with closing(sqlite3.connect(stage, timeout=sqlite_busy_timeout(5))) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA synchronous=EXTRA")
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE loss_baseline (token TEXT PRIMARY KEY)")

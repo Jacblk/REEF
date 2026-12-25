@@ -1099,6 +1099,27 @@ class BrainManagerTests(unittest.TestCase):
         self.wait_state(session, {"completed"})
         self.assertEqual(session.lookup(submitted["operation"])["result"]["operation_state"], "completed")
 
+    def test_agent_preserves_event_boundaries_with_bounded_output_transactions(self):
+        from unittest.mock import patch
+
+        class Model:
+            def step(self, **request):
+                return {"output": [{"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "z" * 17003}]}]}
+
+        session = self.agent_session(Model())
+        self.open_brain(session)
+        manager = self.managers[-1]
+        with patch.object(manager, "_begin", wraps=manager._begin) as opened:
+            session.execute("brains", self.command("submit", {
+                "member_id": self.member_id, "generation": 1, "prompt": "A long reply"}))
+            self.wait_state(session, {"completed"})
+        write_transactions = sum(call.args[0] for call in opened.call_args_list)
+        self.assertLess(write_transactions, 18)
+        events = session.execute("brains", self.command("events", {
+            "member_id": self.member_id, "generation": 1, "cursor": 0, "limit": 32}))
+        self.assertEqual([len(e["text"]) for e in events["result"]["events"]], [1000] * 17 + [3])
+
     def test_agent_restart_after_output_emit_does_not_duplicate_manager_history(self):
         class Model:
             calls = 0

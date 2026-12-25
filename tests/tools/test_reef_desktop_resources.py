@@ -124,6 +124,32 @@ class ResourceWidgetTests(unittest.TestCase):
         self.assertNotIn("private detail", app.resource_summary.get())
         self.assertEqual(actions.calls, [])
 
+    def test_urgent_stop_and_account_readback_keep_independent_original_ids(self):
+        app, actions, reply = self.make_app()
+        reply["result"]["resources"] = resources()
+        app.apply_update({"connected": True, "snapshot": desktop.snapshot_view(reply)})
+        app.member_table.selection_set("member-one")
+        app.show_member_activity()
+        app.apply_account_result({"action": "account_refresh", "arguments": {"operation_id": "e" * 32},
+                                  "reply": {"status": "unknown", "result": None}})
+        app.stop_activity()
+        self.assertIsNotNone(app.pending_stop)
+        args = app.pending_stop
+        app.apply_account_result({"action": "activity_stop", "arguments": args,
+                                  "reply": {"status": "unknown", "result": None}})
+        self.assertEqual(app.pending_lookup, args["operation_id"])
+        for _ in range(3):
+            app.window.after_cancel(app.after_id)
+            app.next_login_poll = 0
+            app.schedule_update()
+        self.assertEqual([data["operation_id"] for action, data in actions.calls if action == "lookup"],
+                         [args["operation_id"], "e" * 32, args["operation_id"]])
+        app.apply_account_result({"action": "lookup", "arguments": args,
+            "reply": {"status": "known", "result": {"state": "settled", "outcome": {
+                "status": "known", "result": {"stop_state": "stopping"}}}}})
+        self.assertIsNone(app.pending_stop)
+        self.assertEqual(app.pending_lookup, "e" * 32)
+
     def test_stop_keeps_displayed_original_turn_when_later_snapshot_changes(self):
         app, actions, reply = self.make_app()
         reply["result"]["resources"] = {**resources(), "operation_prefix": "012345abcdef"}

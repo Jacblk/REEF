@@ -1,9 +1,13 @@
 """Commitments survive lost replies. Later agreements require separate consent."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import sqlite3
+import time
 from unittest import TestCase
 from uuid import uuid4
 
+from reef._foundation import status_reads
 from reef.core._impl import collaboration
 from tests.core import test_conversations as fixtures
 
@@ -45,6 +49,16 @@ class CollaborationTests(TestCase):
             self.known(actor, "publish", decision="publish")
         offer = self.offer(self.human, self.alice)
         return self.known(self.alice, "decide", **self.decision(offer))
+
+    def test_inbox_status_and_lookup_observe_committed_offers_during_a_writer(self):
+        self.known(self.alice, "publish", decision="publish")
+        offer = self.offer(self.human, self.alice)
+        with closing(sqlite3.connect(self.store.path)) as writer, status_reads(time.monotonic() + 1):
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("DELETE FROM offer_receipts")
+            self.assertEqual(self.known(self.alice, "inbox")["invitations"], [self.status(self.alice, offer)])
+            self.assertEqual(self.known(self.human, "lookup", op=offer["operation_id"]), offer)
+            self.assertEqual(self.send(self.bob, "lookup", op=offer["operation_id"])["status"], "unknown")
 
     def test_list_after_lost_reply_is_participant_only_and_bounded_after_restart(self):
         self.known(self.alice, "publish", decision="publish")

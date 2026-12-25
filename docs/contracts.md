@@ -98,7 +98,9 @@ remain unchanged by the source-tree migration.
 adapter's trusted terminal-evidence hook. It does not dispatch, perform lookup,
 or grant authority. Absent or nonterminal evidence is false. The Reef-owned
 harness normally requires affirmative evidence to continue past a mutation.
-For Core's member-controlled QEMU workspace, it can record an `unknown`
+`Session.operation_refused()` separately checks for a recorded original
+refusal. A denied lookup cannot prove refusal of a previous mutation.
+For Core's member-controlled QEMU workspace, the harness can record an `unknown`
 guest outcome and continue without claiming completion or retrying the call.
 
 ## Members
@@ -112,7 +114,10 @@ The version 1 capability supports `create`, `read`, `rename`, `remove` and `acti
 - `remove` permanently tombstones an identity. New activity is refused, including replays that could otherwise finish preparing the member. Definitions, original operations and private material remain for audit. Core requires evidence of no allocation, no previous start or a confirmed stop. Removal never stops external processes.
 - `activate` records and runs one fixed local first activity. Exact replay retains the original activation; an uncertain dispatch cannot become a replacement worker.
 
-Local first-activity inspection never repairs storage. An owned writer
+Local first-activity inspection never repairs storage. An empty, zeroed
+sector or unsynced DELETE journal with matching geometry allows inspection
+of the committed snapshot. SQLite retains all locking and playback decisions.
+An owned writer
 can let SQLite recover a valid hot DELETE journal for the original
 private database. It verifies file ownership, mode, link count, journal
 shape, database integrity and the member binding. Preserve other sidecars,
@@ -505,9 +510,10 @@ apply to subsequent turns.
 
 For new Core turns, `ModelRequestPolicy` sets the serialized request and
 response budgets, first-response wait, idle wait, optional total time and
-bounded retry settings. The initial transport budgets are 32 MiB outbound
-and 1 MiB inbound. Optional per-event and normalized-result limits
-apply separately. A live retry requires evidence of a transient failure
+bounded retry settings. The initial request budget is 32 MiB. Each new turn
+freezes separate [response body, SSE event and normalized result budgets](model-authentication.md#automatic-response-budgets).
+The automatic body range is 2–32 MiB. An operator may explicitly set each
+limit above or below its automatic range. A live retry requires evidence of a transient failure
 before inference handoff. After handoff even an empty timeout, a refusal
 or a lost connection cannot authorize another POST. Keep the same dispatch
 and recipient, recheck authority and never replay a tool, partial stream
@@ -614,8 +620,11 @@ under current authority. A pending observation never proves success.
 
 The member controls the entire Debian 13 amd64 guest as root, including the
 kernel, dispatcher and guest journal. Core binds each workspace mutation ID to
-a request digest before sending it. A repeated ID can only look up the original
-request, even after guest rollback. Guest evidence grants no host authority.
+a request digest before sending it. After a possible handoff a repeated ID
+can only look up the original, even after guest rollback. The host preserves
+a confirmed rejection. Only a proven pre-send refusal allows a caller to
+request fresh admission with the identical ID and arguments. Guest evidence
+grants no host authority.
 QEMU runs with nested virtualization masked by default (`-cpu host,-vmx,-svm`)
 and `werror=enospc` on all guest drives; only a human administrator can toggle
 `nested_virtualization` offline through `habitat_configure`.
@@ -744,7 +753,9 @@ not execute it. `execute_decision` asks the same port and executes an in-scope
 approval directly, with no further human approval step.
 
 The standard-library adapter sends only the non-private projection and
-candidates Core built to a numeric loopback service. Exact request bindings,
+candidates Core built to a local service. The bundled service uses a private
+same-UID Unix socket. Legacy numeric loopback clients require independent
+network isolation. Exact request bindings,
 model identity, response size and an absolute deadline are checked before a
 judgment is accepted. Core checks its current profile before and after the call.
 Unavailable, malformed or late service responses abstain. Abstention does not

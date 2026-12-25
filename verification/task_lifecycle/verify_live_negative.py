@@ -26,8 +26,10 @@ SCENARIOS = {
 
 
 try:
+    from . import retained
     from .source_layout import validate_source_layout
 except ImportError:
+    import retained
     from source_layout import validate_source_layout
 
 
@@ -50,23 +52,13 @@ def sealed(root, manifest, approved_binding_sha256):
     actual = {path.relative_to(root).as_posix(): path for path in paths
               if path.is_file() and path.relative_to(root).as_posix() != "manifest.json"}
     require(set(actual) == set(members), "Negative proof member inventory differs")
-    for name, path in actual.items():
-        require(members[name] == {"bytes": path.stat().st_size,
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}, "Negative sealed member bytes differ")
-    inventory = load(root / "source-manifest.json")
     try:
-        validate_source_layout(root, manifest, inventory)
+        retained.seal_recovery(members, actual)
+        inventory = decoded(retained.read(root / "source-manifest.json", retained.LIMIT))
+        validate_source_layout(root, manifest, inventory, byte_limit=retained.LIMIT)
     except ValueError as error:
         require(False, str(error))
     require(type(inventory) is dict and inventory, "Negative frozen source is missing")
-    for name, record in inventory.items():
-        relative = Path(name)
-        require(not relative.is_absolute() and ".." not in relative.parts and "\\" not in name
-                and (root / "source" / name).resolve().is_relative_to(root / "source"),
-                "Negative source path leaves the proof")
-        path = root / "source" / name
-        require(path.is_file() and record == {"bytes": path.stat().st_size,
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}, "Negative source bytes differ")
     require({path.relative_to(root / "source").as_posix() for path in (root / "source").rglob("*")
              if path.is_file()} == set(inventory), "Unexpected frozen source member")
     run = decoded(approved)
@@ -78,7 +70,7 @@ def sealed(root, manifest, approved_binding_sha256):
             and run["limits"] == manifest["limits"] and run["limits"]["starts"] == 3
             and run["limits"]["provider_calls"] == 1 and verify_outer_boot(run),
             "Negative run identity, source, bounds, or current outer boot differs")
-    require(hashlib.sha256((root / "source/experiments/task_lifecycle/task_guest.sh").read_bytes()).hexdigest()
+    require(inventory["experiments/task_lifecycle/task_guest.sh"]["sha256"]
             == run["images"]["controller_sha256"] == manifest["controller_sha256"]
             and inventory["experiments/task_lifecycle/task_recovery.py"]["sha256"] == manifest["supervisor_source_sha256"],
             "Negative controller or supervisor bytes differ")

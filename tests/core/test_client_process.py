@@ -29,6 +29,32 @@ class ClientCleanupTests(unittest.TestCase):
         self.addCleanup(client.close)
         return client, child
 
+    def test_shutdown_errors_still_close_other_streams_and_clear_private_history(self):
+        from unittest.mock import Mock
+        for error in (False, True):
+            with self.subTest(wait_timeout=error):
+                child = Mock()
+                child.stdin.close.side_effect = OSError("unavailable pipe")
+                if error:
+                    child.wait.side_effect = subprocess.TimeoutExpired("fixture", 1)
+                client = object.__new__(ClientProcess)
+                client.process, client.clear_history = child, Mock()
+                with patch("reef._client_process.wait_exit", return_value=True), patch("reef._client_process.signal_client"):
+                    with self.assertRaises(TimeoutError if error else OSError):
+                        client.close()
+                child.stdout.close.assert_called_once_with()
+                child.stderr.close.assert_called_once_with()
+                client.clear_history.assert_called_once_with()
+
+    def test_buffered_line_survives_expiry_but_not_interruption(self):
+        client, _ = self.client("pass")
+        client.buffer.extend(b"one\ntwo\n")
+        client.deadline = time.monotonic() - 1
+        self.assertEqual(client.line(), b"one\n")
+        client.interrupted = lambda: True
+        with self.assertRaises(InterruptedError):
+            client.line()
+
     def test_exited_leader_stays_owned_until_its_group_is_cleaned(self):
         client, child = self.client("print('done')")
         self.assertEqual(client.complete(32), b"done\n")

@@ -4,6 +4,7 @@ import hashlib
 from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import asdict
 import errno
+import inspect
 import json
 import logging
 import math
@@ -33,7 +34,7 @@ from .api_providers import (API_KEY_PROVIDERS, ApiKeyRegistrationError, Connecti
                            configure_effort, default_output_tokens, effective_effort, effort_choices,
                            find_provider, find_service, loopback_endpoint,
                            preset_catalog, protocol_for, validate_catalog)
-from . import context_policies, state_loss
+from . import context_policies, domain_receipts, state_loss
 from .humans import HumanRegistry
 from .access import ManagedAccounts
 from .profile_store import (FORMAT, LEGACY, POLICIES, ProfileStore, validate_routes, validate_connections,
@@ -91,6 +92,18 @@ class ModelNotConfigured(Exception):
 
     def __init__(self):
         super().__init__(self.reason)
+
+
+def _supported_keywords(callback, options):
+    """Adapt optional arguments without ever calling a provider twice."""
+    try:
+        params = inspect.signature(callback).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return options
+    return {key: value for key, value in options.items()
+            if key in params and params[key].kind != inspect.Parameter.POSITIONAL_ONLY}
 
 
 def _ordinary_intent(profile, scope):
@@ -385,7 +398,7 @@ class Core:
             join_resources=self._resources.join_lifecycle,
             sealed_member=self._retain_sealed_member,
             release_sealed=self._release_sealed_member,
-            birth_admission=self._resources.request_birth_admission,
+            birth_admission=self._request_birth_admission,
             admin_id=self.humans.admin_id,
             member_creator=self.humans.member_creator,
             reminder_sender_for=self._mailboxes.sender_for,
@@ -881,7 +894,9 @@ class Core:
                 memory, cpus = self.habitats.configured_peaks(self.context)
                 vm = (max(memory, self.profile["memory_mb"]), max(cpus, self.profile["vcpus"]))
             else:
-                commitments = self.habitats.runtime_commitments(self.context, status_stopped=status_stopped)
+                observe = self.habitats.runtime_commitments
+                commitments = observe(self.context, status_stopped=status_stopped,
+                                      **_supported_keywords(observe, {"with_residency": True}))
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             commitments = None
         measured = observe_host(self.root)
@@ -1721,6 +1736,11 @@ class Core:
             if result["status"] != "known":
                 return result["reason"]
 
+    def _request_birth_admission(self, request_id):
+        # Publish the approval and its storage charge at the same ledger revision.
+        occupied, _ = self._decisions.births.retained_records([request_id])[request_id]
+        self._resources.request_birth_admission(request_id, retained_bytes=occupied)
+
     def _sync_birth_retained(self, request_id):
         if type(request_id) is str and re.fullmatch(r"[0-9a-f]{32}", request_id):
             self._sync_birth_records([request_id])
@@ -2436,23 +2456,35 @@ class Core:
         except TypeError:
             raise ValueError("Invalid model request settings") from None
 
-    @staticmethod
-    def _turn_execution(profile, selected):
+    def _turn_execution(self, profile, connection_id, selected):
         # Keep legacy connection fingerprints intact. Resolve policy only for
         # new turns, independently of the member's model or access method.
         execution = {"execution_limits": {"max_context_bytes": MODEL_REQUEST_MAX_BYTES,
             "max_total_tokens": None, "max_model_steps": None, "max_elapsed_seconds": None,
             "max_tool_calls": None}}
+        catalog_output = context_policies.catalog_output_tokens(selected)
+        protocol = protocol_for(profile["connections"][connection_id], self._api_key_providers)
+        output = default_output_tokens(protocol)
         if profile.get("synthetic_memory") is not None:
             # This isolated profile has an explicit finite local input ceiling even
             # without provider metadata. It does not certify a provider window.
             budget = InputBudgetPolicy(32768, 4096)
             if selected:
                 policy = selected[0]
-                reserve = selected[1].get("max_output_tokens", min(4096, policy.context_window_tokens // 4))
+                # A provider maximum can span the whole window. An actual
+                # reservation must still leave room for the request.
+                fallback = min(4096, policy.context_window_tokens // 4)
+                reserve = catalog_output or fallback
+                if "catalog" in selected[1] or policy.context_window_tokens - reserve < 512:
+                    reserve = min(reserve, fallback)
                 budget = InputBudgetPolicy(policy.context_window_tokens, reserve,
                     max_input_tokens=policy.max_input_tokens)
             execution["input_budget"] = budget
+            output = budget.response_allowance_tokens
+        # A catalog maximum is a sizing hint only when the adapter sends
+        # no output allowance. Never introduce a token limit for that route.
+        request = self._request_policy(profile, connection_id)
+        execution["request_policy"] = request.resolved(output or catalog_output)
         return execution
 
     def effective_policy(self, connection_id, *, actor_human_id=None):
@@ -2461,7 +2493,8 @@ class Core:
         current = self._current()
         request = self._request_policy(current, connection_id)
         selected = context_policies.selected(current, connection_id)
-        execution = self._turn_execution(current, selected)
+        execution = self._turn_execution(current, connection_id, selected)
+        resolved = execution["request_policy"]
         budget = execution.get("input_budget")
         context = None
         if selected:
@@ -2471,8 +2504,8 @@ class Core:
         protocol = protocol_for(route, self._api_key_providers)
         output = budget.response_allowance_tokens if budget else default_output_tokens(protocol)
         limits = {**execution["execution_limits"], "max_context_bytes": request.max_request_bytes,
-                  "max_event_bytes": min(request.max_response_bytes, request.max_event_bytes or request.max_response_bytes),
-                  "max_result_bytes": request.result_limit, "max_output_tokens": output}
+                  "max_response_bytes": resolved.max_response_bytes, "max_event_bytes": resolved.max_event_bytes,
+                  "max_result_bytes": resolved.max_result_bytes, "max_output_tokens": output}
         return {"connection_id": connection_id, "model": route["model"], "request": asdict(request),
                 "reasoning_effort": effective_effort(route, protocol),
                 "context": context, "window_override": current.get("context_windows", {}).get(connection_id),
@@ -2483,7 +2516,7 @@ class Core:
                 "legacy_turn_limits": {k: v for k, v in current["budgets"].items() if k != "timeout_seconds"}}
 
     def request_policy(self, connection_id):
-        """Read effective inference limits without resolving credentials."""
+        """Read configured fields. Automatic response budgets stay unset until turn creation."""
         self.connection(connection_id)
         return asdict(self._request_policy(self._current(), connection_id))
 
@@ -2502,13 +2535,18 @@ class Core:
             self._save_profile({**original, "request_policies": policies})
         return asdict(policy)
 
-    def _request_limits(self, connection_id):
-        policy = self._request_policy(self._current(), connection_id)
+    def _request_limits(self, connection_id, factory=None):
+        current = self._current()
+        selected = context_policies.selected(current, connection_id)
+        policy = self._turn_execution(current, connection_id, selected)["request_policy"]
         limits = {"timeout_seconds": policy.first_response_seconds}
         if policy.max_request_bytes != MODEL_REQUEST_MAX_BYTES:
             limits["max_context_bytes"] = policy.max_request_bytes
-        if policy.max_response_bytes != 1024**2:
-            limits["max_response_bytes"] = policy.max_response_bytes
+        response = {"max_response_bytes": policy.max_response_bytes, "max_event_bytes": policy.max_event_bytes,
+                    "max_result_bytes": policy.max_result_bytes}
+        if factory is not None:
+            response = _supported_keywords(factory, response)
+        limits.update(response)
         return limits
 
     def compaction_status(self):
@@ -3370,7 +3408,7 @@ class Core:
             root = self._account_dir(account)
         access = self._model_access_factory(root,
             members=self.members, context=self.context, models=(configured["model"],),
-            **self._request_limits(connection_id), **options)
+            **self._request_limits(connection_id, self._model_access_factory), **options)
         return access, {key: binding[key] for key in ("account_id", "account_ref", "version")}
 
     def model_catalog(self, connection_id, *, actor_human_id=None):
@@ -3398,7 +3436,8 @@ class Core:
         if configured["auth_method"] == "oauth":
             return self._model_access_factory(self.root,
                 members=self.members, context=self.context, models=(configured["model"],),
-                reasoning_effort=configured.get("reasoning_effort"), **self._request_limits(connection_id))
+                reasoning_effort=configured.get("reasoning_effort"),
+                **self._request_limits(connection_id, self._model_access_factory))
         protocol = protocol_for(configured, self._api_key_providers)
         adapter = build_adapter_factory(protocol, configured["endpoint"],
                                         auth_method=configured["auth_method"]) if protocol else None
@@ -3406,7 +3445,8 @@ class Core:
             raise PermissionError("API provider request adapter is not registered")
         arguments = {"members": self.members, "context": self.context,
             "models": (configured["model"],),
-            **self._request_limits(connection_id), "reasoning_effort": effective_effort(configured, protocol)}
+            **self._request_limits(connection_id, self._api_model_access_factory),
+            "reasoning_effort": effective_effort(configured, protocol)}
         # Injected test factories choose their own client. The built-in factory
         # uses the protocol adapter and explicit auth/env settings.
         if self._builtin_api_access:
@@ -3794,7 +3834,11 @@ class Core:
                         MemberBirthAdapter(bound, self)]
             if channel is not None:
                 adapters.append(GuestWorkspaceAdapter(bound, channel, dispatch_control=self._dispatch_control,
-                    dispatch=lambda command: self.habitats.guest_dispatch(self.context, allocation, command)))
+                    # The native channel verifies QMP inside the disk lock,
+                    # immediately before connecting to the pinned process.
+                    dispatch=lambda command: self.habitats.guest_dispatch(
+                        self.context, allocation, command, channel_verifies=type(channel) is GuestChannel),
+                    refusal=lambda op: self.habitats.guest_refusal(self.context, allocation, op)))
             if self.conversations_enabled:
                 from .chat import ConversationAdapter
                 from .collaboration import CollaborationAdapter
@@ -4049,7 +4093,7 @@ class Core:
         current = self._current()
         selected = context_policies.selected(current, connection_id)
         policy = selected[0] if selected else None
-        execution = self._turn_execution(current, selected)
+        execution = self._turn_execution(current, connection_id, selected)
         from .activity import ObservedModel
         member_model = ObservedModel(access.for_member(member_id, model_authority), self,
             account_binding.get("account_ref") if account_binding else None,
@@ -4057,7 +4101,6 @@ class Core:
         backend = ReefAgentBackend(self.root / "harness", manager_root=self.root / "brains",
             model=member_model, sessions=sessions, guest_workspace=True,
             compaction_policy=policy, memory_context=self._memory_context,
-            request_policy=self._request_policy(current, connection_id),
             dispatch_admission=self._activity_dispatch, dispatch_control=self._dispatch_control,
             dispatch_result=self._activity_dispatch_result, **execution)
         # open() checks the assigned guest identity only. No model or guest
@@ -4398,7 +4441,7 @@ class Core:
         caller = self.humans.admin_id if actor_human_id is None else actor_human_id
         if self.humans.get(caller) is None:
             return account_reply("rejected", reason="human_not_authorized")
-        with self._decisions.births.registration_guard():
+        with self._decisions.births.registration_guard(caller), self.humans.identity_guard():
             created = self._departure_targets(caller)
             started = self.humans.confirm_leave(
                 caller,
@@ -4409,6 +4452,7 @@ class Core:
             )
         if started["status"] != "known":
             return started
+        domain_receipts.admitted(operation_id)
         job = self.execute_departure(caller)
         state = "departed" if job["phase"] == "completed" else "departing"
         return account_reply("known", {"human_id": caller, "state": state, "departure": job})
@@ -4418,7 +4462,9 @@ class Core:
         """Admin-only removal of a regular human, triggering durable Core deletion of their members and assets."""
         self._current(exact=True)
         caller = self._resolve_human(actor_human_id)
-        with self._decisions.births.registration_guard():
+        if type(human_id) is not str:
+            return account_reply("rejected", reason="invalid_human_id")
+        with self._decisions.births.registration_guard(human_id), self.humans.identity_guard():
             human = self.humans.get(human_id)
             if human and human["role"] == "member" and human["state"] in ("active", "suspended"):
                 preview = self.preview_human_removal(human_id, actor_human_id=caller)
@@ -4435,6 +4481,7 @@ class Core:
             )
         if started["status"] != "known":
             return started
+        domain_receipts.admitted(operation_id)
         job = self.execute_departure(human_id)
         state = "departed" if job["phase"] == "completed" else "departing"
         return account_reply("known", {"human_id": human_id, "state": state, "departure": job})

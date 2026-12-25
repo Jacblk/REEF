@@ -4,14 +4,17 @@ No credential, principal, adapter, or operation identity is accepted from a mode
 The journal records intent before dispatch; uncertain work is never replayed.
 """
 
-from contextlib import contextmanager, closing, nullcontext
+from contextlib import contextmanager, closing, ExitStack, nullcontext
 from dataclasses import asdict, replace
+from inspect import getattr_static
 import json
 import math
 import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
+import threading
 import time
 
 from reef._client_process import group_exited, observe_client_groups
@@ -23,13 +26,15 @@ from reef.brains._impl.compaction import (accept_summary, build_plan, context_to
 from reef.brains._impl.harness_helpers import TurnMeter, format_status_line, truncate_middle
 from reef.brains._impl.model_metadata import estimate_cost_usd
 from reef.brains._impl.progress import ProgressReminder
+from reef.brains._impl.request_clock import read_observer
 from reef.brains._impl import memory_context as lineage
 from reef.brains._impl import input_budget as capacity
 from reef.brains._impl import inference, journal_capacity, journal_evidence, transcripts
 from reef.brains._impl.tool_syntax import unparsed_tool_syntax
-from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, INCOMPLETE_STOP_REASONS, MODEL_REQUEST_MAX_BYTES,
-                                  InputBudgetPolicy, ModelRequestBlocked, ModelRequestPolicy, ModelStepError,
-                                  copy_model_result, provider_diagnostic, result_failure, stream_diagnostic)
+from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, INCOMPLETE_STOP_REASONS,
+                                  MODEL_REQUEST_MAX_BYTES, MODEL_RESPONSE_MAX_BYTES, InputBudgetPolicy,
+                                  ModelRequestBlocked, ModelRequestPolicy, ModelStepError, copy_model_result,
+                                  provider_diagnostic, result_failure, stream_diagnostic)
 from reef.capabilities import Session
 from reef.capabilities.contracts import COMMAND_BYTES, FrameTooLarge, json_copy, response
 
@@ -306,6 +311,7 @@ class ReefAgentBackend:
             pass
         path.chmod(0o600)
         with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
             db.executescript("""
                 PRAGMA synchronous=FULL;
                 CREATE TABLE turns (
@@ -436,9 +442,9 @@ class ReefAgentBackend:
         finally:
             db.close()
 
-    def _settings(self, connection):
+    def _settings(self, connection, *, legacy=False):
         settings = {"max_model_steps": 12, "max_tool_calls": None, "max_context_bytes": 262144,
-                    "max_response_bytes": 1048576, "max_total_tokens": 32768,
+                    "max_response_bytes": 1048576 if legacy else MODEL_RESPONSE_MAX_BYTES, "max_total_tokens": 32768,
                     "timeout_seconds": 30, "max_elapsed_seconds": 180,
                     "max_journal_bytes": None}
         if type(connection.options) is not dict or set(connection.options) - (set(settings) | {"reasoning_effort"}):
@@ -450,7 +456,7 @@ class ReefAgentBackend:
             raise ValueError("Invalid trusted model reasoning effort")
         settings.update({key: value for key, value in connection.options.items() if key in settings})
         for name, limit in (("max_model_steps", 1000), ("max_tool_calls", 10000),
-                            ("max_context_bytes", 8388608), ("max_response_bytes", 8388608),
+                            ("max_context_bytes", MODEL_REQUEST_MAX_BYTES), ("max_response_bytes", sys.maxsize - 1),
                             ("max_journal_bytes", 1024 * 1024 * 1024),
                             ("max_total_tokens", 10000000)):
             if name in ("max_model_steps", "max_tool_calls", "max_journal_bytes") and settings[name] is None:
@@ -463,14 +469,17 @@ class ReefAgentBackend:
             if name == "max_elapsed_seconds" and settings[name] is None:
                 continue
             if (type(settings[name]) not in (int, float) or not math.isfinite(settings[name])
-                    or not .01 <= settings[name] <= 86400):
+                    or not (.05 if name == "timeout_seconds" else .01) <= settings[name] <= 86400):
                 raise ValueError("Invalid harness time budget")
+        if (self.request_policy is None and isinstance(self.model, inference.BuiltinAdapter)
+                and not inference.valid(settings["timeout_seconds"], settings["max_response_bytes"], None)):
+            raise ValueError("Invalid standalone model limits")
         return settings
 
-    def _can_write(self, growth=0):
+    def _can_write(self, growth=0, *, reader=None):
         try:
-            with self._db() as db:
-                return journal_capacity.writable(db, self.root, self.manager_root, growth)
+            with (reader or self._db)() as db:
+                return journal_capacity.writable(db, self.root, self.manager_root, growth, reader=reader)
         except (OSError, ValueError, sqlite3.Error):
             return False
 
@@ -484,19 +493,31 @@ class ReefAgentBackend:
         reserve = 4 * settings.get("max_result_bytes", settings["max_response_bytes"]) + 2 * settings["max_context_bytes"] + 131072
         return len(canonical(document)) + extra_bytes + reserve <= settings["max_journal_bytes"]
 
-    def _request_timeout(self, settings, document):
-        elapsed_limit = settings["max_elapsed_seconds"]
-        if elapsed_limit is None:
-            return settings["timeout_seconds"]
-        return min(settings["timeout_seconds"],
-                   max(.01, elapsed_limit - (self.clock() - document["created"])))
+    def _request_settings(self, settings, connection):
+        if self.request_policy is None and "max_response_bytes" in connection.options:
+            # A standalone connection with an explicit legacy limit keeps it.
+            return
+        policy = self.request_policy or ModelRequestPolicy()
+        output = None
+        if None in (policy.max_response_bytes, policy.max_event_bytes, policy.max_result_bytes):
+            output = (self.input_budget.response_allowance_tokens if self.input_budget is not None
+                      else getattr_static(self.model, "max_output_tokens", None))
+        policy = policy.resolved(output if type(output) is int and output > 0 else None)
+        settings.update(max_response_bytes=policy.max_response_bytes, max_result_bytes=policy.result_limit)
+        if self.request_policy is None:
+            settings["max_event_bytes"] = policy.max_event_bytes
+            return
+        settings.update(request_policy=asdict(policy), timeout_seconds=policy.first_response_seconds,
+                        max_context_bytes=policy.max_request_bytes)
 
-    def _request_settings(self, settings):
-        if self.request_policy is not None:
-            policy = self.request_policy
-            settings.update(request_policy=asdict(policy), timeout_seconds=policy.first_response_seconds,
-                            max_result_bytes=policy.result_limit,
-                            max_context_bytes=policy.max_request_bytes, max_response_bytes=policy.max_response_bytes)
+    def _observe_dispatch(self, operation, status):
+        """A failed observer stops further dispatch without erasing the effect."""
+        if self.dispatch_control is not None:
+            try:
+                if self.dispatch_control.observe(operation, status) is not True:
+                    return "dispatch_admission_denied"
+            except Exception:
+                return "dispatch_control_unavailable"
 
     def _infer(self, call, key, document, settings, model_guard, payload, *, summary_step=None):
         def record(retries, reason, unconfirmed):
@@ -510,9 +531,20 @@ class ReefAgentBackend:
         budget = self._input_budget(document)
         output_options = {"max_output_tokens": budget.response_allowance_tokens} if budget is not None else {}
         policy = ModelRequestPolicy(**settings["request_policy"]) if "request_policy" in settings else None
+        if policy is None and getattr(self.model, "supports_response_limits", False) is True:
+            # Legacy standalone connections supplied only a body limit.
+            body = settings["max_response_bytes"]
+            output_options.update(max_event_bytes=settings.get("max_event_bytes", body),
+                                  max_result_bytes=settings.get("max_result_bytes", min(sys.maxsize - 1, body + 4096)))
         remaining = settings["max_elapsed_seconds"]
+        timeout = settings["timeout_seconds"]
         if remaining is not None:
             remaining -= self.clock() - document["created"]
+            timeout = min(timeout, remaining)
+        # Never extend the turn to manufacture a valid transport interval.
+        if timeout < .05:
+            raise ModelStepError("elapsed_budget_exceeded", delivery="local")
+
         def client_group(group):
             step = document["steps"][-1]
             if group is None and not group_exited(step.get("client_group", 0)):
@@ -531,23 +563,25 @@ class ReefAgentBackend:
             sent = True
 
         try:
-            with observe_client_groups(client_group):
+            with observe_client_groups(client_group), self._request_reader() as reader:
                 result = inference.infer(self.model, policy, remaining=remaining, record=record,
                     handoff=handoff if control is not None else None,
                     model=call.connection.model, input_items=payload["input_items"], tools=payload["tools"],
                     credential_ref=call.connection.credential_ref, guard=model_guard,
-                    timeout_seconds=self._request_timeout(settings, document),
+                    timeout_seconds=timeout,
                     max_response_bytes=settings["max_response_bytes"],
-                    interrupted=lambda: self._interrupted(key), **output_options)
+                    interrupted=lambda: self._interrupted(key, reader=reader), **output_options)
                 if control is not None and not sent:
-                    control.observe(operation, "unknown")
+                    self._observe_dispatch(operation, "unknown")
                     raise ModelStepError("model_handoff_unconfirmed", uncertain=True)
                 if "max_result_bytes" in settings:
                     result = copy_model_result(result, settings["max_result_bytes"])
                 if sent:
                     sent = False
-                    if control.observe(operation, "known") is not True:
-                        raise ModelStepError("dispatch_admission_denied", delivery="response_received")
+                    if reason := self._observe_dispatch(operation, "known"):
+                        # Stopping admission withholds the answer and any proposed
+                        # tools. The completed inference still consumed its usage.
+                        raise result_failure(reason, result)
                 return result
         except inference.SerializedOverflow as error:
             # The adapter checked the exact wire size before any external I/O.
@@ -558,24 +592,40 @@ class ReefAgentBackend:
                 packing={"byte_overhead": max(0, error.size - size), "token_overhead": 0})
             raise
         except BaseException as error:
-            if sent:
-                confirmed = isinstance(error, ModelStepError) and not error.uncertain
-                control.observe(operation, "rejected" if confirmed else "unknown")
             if (isinstance(error, ModelStepError) and error.reason == "model_permission_revoked"
-                    and hasattr(error, "verified_usage")
-                    and model_guard.rejection.get("reason") == "memory_disclosure_denied"):
-                raise result_failure("model_result_withheld", {"usage": error.verified_usage}) from None
+                    and error.delivery == "response_received" and hasattr(error, "verified_usage")):
+                if sent:
+                    self._observe_dispatch(operation, "known")
+                receipt = {"usage": error.verified_usage}
+                if model_guard.rejection.get("reason") == "memory_disclosure_denied":
+                    raise result_failure("model_result_withheld", receipt) from None
+                # An operator's revocation still blocks resumption. A verified
+                # reply can settle its token counts independently of that outcome.
+                evidence = result_failure(error.reason, receipt)
+                if hasattr(evidence, "confirmed_usage"):
+                    error.confirmed_usage = evidence.confirmed_usage
+                    prior = self._stream_observation(error) or {}
+                    error.stream_observation = {**evidence.stream_observation, **prior,
+                                                "usage_unknown": not bool(evidence.confirmed_usage)}
+                raise
+            if sent:
+                status = "unknown"
+                if isinstance(error, ModelStepError) and not error.uncertain:
+                    status = ("known" if error.reason in {"model_result_too_large", "model_result_withheld"}
+                              and error.delivery == "response_received" else "rejected")
+                self._observe_dispatch(operation, status)
             raise
 
-    def _dispatch_block(self, call, kind, operation_id):
+    def _dispatch_block(self, call, kind, operation_id, *, key=None, reader=None):
         if self.dispatch_control is not None:
             try:
-                if self.dispatch_control.check(call.member_id, kind, operation_id) is not True:
+                if read_observer(self.dispatch_control.check, call.member_id, kind, operation_id) is not True:
                     return "dispatch_admission_denied"
             except Exception:
                 return "dispatch_control_unavailable"
-        key = self._turn_key(call)
-        document = self._read(key, metadata=True)
+        if key is None:
+            key = self._turn_key(call)
+        document = self._read(key, metadata=True, reader=reader)
         if document is not None and "transcript_expires" in document:
             if document.get("transcript_expired"):
                 return "transcript_expired"
@@ -588,12 +638,12 @@ class ReefAgentBackend:
                 return "transcript_expired"
         # The actual intent is already durable, including any disclosure copy.
         # Recheck at the transport boundary as space can disappear mid-turn.
-        if not self._can_write():
+        if not self._can_write(reader=reader):
             return "turn_storage_unavailable"
         if self.dispatch_admission is None:
             return None
         try:
-            if self.dispatch_admission(call, kind, operation_id) is True:
+            if read_observer(self.dispatch_admission, call, kind, operation_id) is True:
                 return None
         except Exception:
             return "dispatch_admission_unavailable"
@@ -662,8 +712,8 @@ class ReefAgentBackend:
         except Exception:
             return False
 
-    def _read(self, key, *, audit=False, metadata=False):
-        with self._db() as db:
+    def _read(self, key, *, audit=False, metadata=False, reader=None):
+        with (reader or self._db)() as db:
             if not metadata:
                 db.execute("BEGIN")
             row = db.execute("SELECT document FROM turns WHERE turn_key=?", (key,)).fetchone()
@@ -1024,6 +1074,7 @@ class ReefAgentBackend:
             return False
         return self._increase_reserve(saved, observed)
 
+    @contextmanager
     def _model_guard(self, call, key, session, guard, payload, manifest, document, settings,
                      kind, operation_id):
         """Bind memory admission again after a provider serializes its tools."""
@@ -1032,7 +1083,7 @@ class ReefAgentBackend:
         def checked(actual, serialized_bytes=None, output_limit=None):
             fits = self._fits(document, actual, settings, request_bytes=serialized_bytes)
             def evaluate(action, arguments):
-                if self._interrupted(key) or guard(action, arguments) is not True:
+                if self._interrupted(key, reader=reader) or guard(action, arguments) is not True:
                     return False
                 if (not fits
                         or budget is not None and output_limit is not None
@@ -1051,7 +1102,7 @@ class ReefAgentBackend:
                     rejection["reason"] = "memory_disclosure_denied"
                     return False
                 if action == "model_request":
-                    reason = self._dispatch_block(call, kind, operation_id)
+                    reason = self._dispatch_block(call, kind, operation_id, key=key, reader=reader)
                     if reason:
                         rejection["reason"] = reason
                         if reason in {"dispatch_control_unavailable", "dispatch_admission_unavailable",
@@ -1089,7 +1140,10 @@ class ReefAgentBackend:
                     return lambda *args: False
                 return checked(actual, request_bytes, max_output_tokens)
             allowed.for_request = for_request
-        return allowed
+        # An authority or capacity check may wait on the manager. It must
+        # never hold the separate watchdog reader while doing so.
+        with self._request_reader() as reader:
+            yield allowed
 
     @contextmanager
     def _lock(self, key):
@@ -1164,7 +1218,7 @@ class ReefAgentBackend:
                     settings = self._settings(call.connection)
                     if self.execution_limits is not None:
                         settings.update(self.execution_limits)
-                    self._request_settings(settings)
+                    self._request_settings(settings, call.connection)
                     limit = settings["max_context_bytes"]
                     if self.compaction_policy is not None or self.memory_context is not None:
                         # A completed output or a tool batch can exceed the next
@@ -1269,6 +1323,9 @@ class ReefAgentBackend:
         # Stable item IDs let BrainManager deduplicate a crash between emit and return.
         # Observe commits on one connection, without a read transaction across
         # emit. An unchanged journal needs only a deadline check per chunk.
+        # Time-limited and revocable transcripts keep per-event publication.
+        batch = None if "transcript_expires" in document else getattr_static(emit, "outputs", None)
+        pending = []
         with self._db() as watch:
             identity = self.path.lstat()
             version = expires = None
@@ -1285,8 +1342,17 @@ class ReefAgentBackend:
                         document.update(saved)
                         return
                     version, expires = current, saved.get("transcript_expires")
-                emit({"kind": "output", "text": document["final"][offset:offset + 1000],
-                      "item_id": key + "-" + str(index)})
+                event = {"kind": "output", "text": document["final"][offset:offset + 1000],
+                         "item_id": key + "-" + str(index)}
+                if callable(batch):
+                    pending.append(event)
+                    if len(pending) == 16:
+                        batch(pending)
+                        pending = []
+                else:
+                    emit(event)
+            if pending:
+                batch(pending)
         self.checkpoint("output_emitted")
 
     def _run(self, call, key, document, emit, guard, *, confirms=False):
@@ -1339,7 +1405,7 @@ class ReefAgentBackend:
                 document["settings"]["max_context_bytes"] = self.execution_limits.get("max_context_bytes", 262144)
             if self.input_budget is not None:
                 document["input_budget"] = asdict(self.input_budget)
-            self._request_settings(document["settings"])
+            self._request_settings(document["settings"], call.connection)
             document["applied_repair"] = repair["operation_id"]
             self._save(key, document)
         policy = document.get("compaction_policy")
@@ -1350,7 +1416,7 @@ class ReefAgentBackend:
             return self._result(call, {**document, "state": "unknown",
                 "reason": "compaction_policy_version_unavailable"}, confirms=confirms)
         session = self._session(call)
-        settings = document.get("settings") or self._settings(call.connection)
+        settings = document.get("settings") or self._settings(call.connection, legacy=True)
         if "settings" not in document or "max_journal_bytes" not in settings:
             # A missing legacy field predates explicit unlimited snapshots.
             settings["max_journal_bytes"] = call.connection.options.get("max_journal_bytes") or 128 * 1024**2
@@ -1366,8 +1432,7 @@ class ReefAgentBackend:
                     self._emit_final(key, document, emit)
                 return self._result(call, document, confirms=confirms)
             if document["phase"] in {"model_pending", "model_unknown", "compaction_pending", "compaction_unknown"}:
-                if self.dispatch_control is not None:
-                    self.dispatch_control.observe(document["steps"][-1]["dispatch_id"], "unknown")
+                self._observe_dispatch(document["steps"][-1]["dispatch_id"], "unknown")
                 kind = document["phase"].split("_", 1)[0]
                 self._stop(key, document, "unknown", kind + "_outcome_unknown")
                 return self._result(call, document, confirms=confirms)
@@ -1479,15 +1544,15 @@ class ReefAgentBackend:
             self._admit_inference(call, key, document)
             trace_n = None
             try:
-                model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings,
-                                                "model", dispatch_id)
-                if self.trace is not None:
-                    trace_n = self.trace.request(
-                        {"model": call.connection.model, "input": payload["input_items"], "tools": payload["tools"]},
-                        "input",
-                        turn=document["model_steps"],
-                    )
-                result = self._infer(call, key, document, settings, model_guard, payload)
+                with self._model_guard(call, key, session, guard, payload, manifest, document, settings,
+                                       "model", dispatch_id) as model_guard:
+                    if self.trace is not None:
+                        trace_n = self.trace.request(
+                            {"model": call.connection.model, "input": payload["input_items"], "tools": payload["tools"]},
+                            "input",
+                            turn=document["model_steps"],
+                        )
+                    result = self._infer(call, key, document, settings, model_guard, payload)
             except (AuthRequired, ModelRequestBlocked) as error:
                 if self.trace is not None and trace_n is not None:
                     self.trace.response(trace_n, ok=False, error=type(error).__name__)
@@ -1689,9 +1754,9 @@ class ReefAgentBackend:
         step["dispatch_admitted"] = True
         self._admit_inference(call, key, document)
         try:
-            model_guard = self._model_guard(call, key, session, guard, payload, manifest, document, settings,
-                                            "compaction", dispatch_id)
-            result = self._infer(call, key, document, settings, model_guard, payload, summary_step=step)
+            with self._model_guard(call, key, session, guard, payload, manifest, document, settings,
+                                   "compaction", dispatch_id) as model_guard:
+                result = self._infer(call, key, document, settings, model_guard, payload, summary_step=step)
         except (AuthRequired, ModelRequestBlocked) as error:
             self._provider_refused(call, key, document, error)
             return False
@@ -1757,8 +1822,8 @@ class ReefAgentBackend:
             summary, _ = accept_summary(result, settings.get("max_result_bytes", settings["max_response_bytes"]))
         except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
             plan["state"] = "failed"
-            document["phase"] = "failed"
-            self._stop(key, document, "failed", "invalid_compaction_output")
+            document.update(phase="failed", state="failed", reason="invalid_compaction_output")
+            self._save_observation(call, key, document, result)
             self._dispatch_finished(call, key, document, "compaction", dispatch_id, "settled")
             return False
         if "chunks" in plan:  # Continue an older, already materialized journal.
@@ -1804,7 +1869,9 @@ class ReefAgentBackend:
             step["stream_observation"] = observation
         if error.delivery:
             step["delivery"] = error.delivery
-        if (error.reason in {"model_result_too_large", "model_result_storage_unavailable", "model_result_withheld"}
+        if (error.reason in {"model_result_too_large", "model_result_storage_unavailable",
+                             "model_result_withheld", "model_permission_revoked",
+                             "dispatch_admission_denied", "dispatch_control_unavailable"}
                 and hasattr(error, "confirmed_usage")):
             step["usage"] = error.confirmed_usage
             for name, count in error.confirmed_usage.items():
@@ -1860,12 +1927,62 @@ class ReefAgentBackend:
         self._stop(key, document, "held", reason)
         self.checkpoint("memory_held")
 
-    def _interrupted(self, key):
-        with self._db() as db:
-            row = db.execute("SELECT EXISTS(SELECT 1 FROM interruptions WHERE turn_key=?) OR "
-                             "EXISTS(SELECT 1 FROM turns WHERE turn_key=? AND interrupted=1)",
-                             (key, key)).fetchone()
-            return bool(row[0])
+    @staticmethod
+    def _read_interruption(db, key):
+        row = db.execute("SELECT EXISTS(SELECT 1 FROM interruptions WHERE turn_key=?) OR "
+                         "EXISTS(SELECT 1 FROM turns WHERE turn_key=? AND interrupted=1)",
+                         (key, key)).fetchone()
+        return bool(row[0])
+
+    @contextmanager
+    def _request_reader(self):
+        """One read-only connection per store and observer, never a cached snapshot."""
+        # Capacity can inspect both stores on the same thread. A transport
+        # may also check for interruption from a different thread.
+        lock = threading.RLock()
+        with ExitStack() as stack:
+            def connect(path):
+                safe_directory(path.parent)
+                if path.resolve(strict=True) != path or not path.is_file():
+                    raise ValueError("Request store is missing or redirected")
+                identity = path.lstat()
+                # Poll cadence is not the allowed SQLite contention window.
+                # Split the ordinary five-second read wait over the first
+                # observation and one busy retry. Control reads still use zero.
+                db = stack.enter_context(closing(sqlite3.connect(
+                    path.as_uri() + "?mode=ro", uri=True, isolation_level=None,
+                    check_same_thread=False, timeout=sqlite_busy_timeout(5 / 2))))
+                db.execute("PRAGMA trusted_schema=OFF")
+                return identity, db
+
+            handles = {self.path: connect(self.path)}
+            active = True
+
+            @contextmanager
+            def reader(manager_root=None):
+                with lock:
+                    if not active:
+                        raise OSError("Request has ended")
+                    path = self.path
+                    if manager_root is not None:
+                        transcripts.private_uri(manager_root, "brains.sqlite")
+                        path = manager_root / "brains.sqlite"
+                    if path not in handles:
+                        handles[path] = connect(path)
+                    identity, db = handles[path]
+                    if not os.path.samestat(identity, path.lstat()):
+                        raise OSError("Request store changed during active request")
+                    yield db
+
+            try:
+                yield reader
+            finally:
+                with lock:
+                    active = False
+
+    def _interrupted(self, key, *, reader=None):
+        with (reader or self._db)() as db:
+            return self._read_interruption(db, key)
 
     def _accept_model(self, key, document, result, bindings, session, settings):
         limit = settings.get("max_result_bytes", settings["max_response_bytes"])
@@ -2031,9 +2148,13 @@ class ReefAgentBackend:
                 segment["items"] for segment in document["context_segments"]
                 if segment.get("step") == item["context_step"])
             for group in groups:
-                for index, part in enumerate(group):
+                # IDs are unique within this turn only. Its call follows
+                # any inherited exchange with the same provider ID.
+                for index in range(len(group) - 1, -1, -1):
+                    part = group[index]
                     if part.get("type") == "function_call" and part.get("call_id") == item["call_id"]:
                         group[index] = {**part, "arguments": "{}"}
+                        break
         if "context_segments" in document:
             try:
                 # A local rejection contains no observation from the tool.
@@ -2164,8 +2285,7 @@ class ReefAgentBackend:
         outcome = session.execute(binding["capability"], command)
         uncertain = outcome["status"] == "unknown" or (outcome["status"] == "known" and
                 item["reference"] is not None and not session.operation_complete(item["reference"], outcome))
-        proceed = control is None or control.observe(
-            item["operation_id"], "unknown" if uncertain else outcome["status"]) is True
+        blocked = self._observe_dispatch(item["operation_id"], "unknown" if uncertain else outcome["status"])
         self.checkpoint("tool_returned")
         if uncertain:
             if self._local_query(item):
@@ -2179,16 +2299,14 @@ class ReefAgentBackend:
             outcome = self._guest_unknown(item, outcome)
         self._record_tool(key, document, item, outcome, call, session, arguments=arguments)
         self._dispatch_finished(call, key, document, "tool", item["operation_id"], "settled")
-        if not proceed:
-            self._hold(key, document, "dispatch_admission_denied")
+        if blocked:
+            self._hold(key, document, blocked)
             return False
         return True
 
     def _reconcile(self, call, key, document, item, session):
-        control = self.dispatch_control
         if self._local_query(item):
-            if control is not None:
-                control.observe(item["operation_id"], "unknown")
+            self._observe_dispatch(item["operation_id"], "unknown")
             self._finish_lost_query(call, key, document, item)
             return False
         # A guest intent can precede admission. In that case neither a guest
@@ -2197,10 +2315,10 @@ class ReefAgentBackend:
         admitted = not guest or item.get("dispatch_admitted")
         reference = item["reference"]
         outcome = session.lookup(reference) if admitted and reference is not None else None
-        terminal = (outcome is not None and outcome["status"] == "known"
-                    and session.operation_complete(reference, outcome))
-        proceed = control is None or control.observe(
-            item["operation_id"], "known" if terminal else "unknown") is True
+        terminal = outcome is not None and (
+            outcome["status"] == "known" and session.operation_complete(reference, outcome)
+            or guest and outcome["status"] == "rejected" and session.operation_refused(reference, outcome))
+        blocked = self._observe_dispatch(item["operation_id"], outcome["status"] if terminal else "unknown")
         if not terminal:
             if not guest:
                 if outcome is not None:
@@ -2212,8 +2330,8 @@ class ReefAgentBackend:
         self._record_tool(key, document, item, outcome, call, session)
         if admitted:
             self._dispatch_finished(call, key, document, "tool", item["operation_id"], "settled")
-        if not proceed:
-            self._hold(key, document, "dispatch_admission_denied")
+        if blocked:
+            self._hold(key, document, blocked)
             return False
         return True
 

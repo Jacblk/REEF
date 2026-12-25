@@ -98,7 +98,7 @@ class RestartRecoveryTests(unittest.TestCase):
 
         engine = Engine()
         with laya.service(engine) as server:
-            endpoint = "http://127.0.0.1:%d" % server.server_address[1]
+            endpoint = "unix://" + server.server_address
             self.factories["decision_model"] = ObservedAdapter(endpoint, timeout_seconds=timeout)
             self.core = self.reopen()
             expired = laya.send(server, laya.request_body(timeout_seconds=.25))

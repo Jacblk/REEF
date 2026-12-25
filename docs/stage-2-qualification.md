@@ -74,8 +74,11 @@ still require separate authorization.
 Use one [PilotGate](../tools/stage2_control.py) under the exclusive
 execution owner. Supply distinct profile IDs and seat-to-member mappings
 in Solo A, Pair, Solo B order. Persist every mutation and original ID
-before handoff. Anchor the first open after readiness. Match elapsed seconds
-900 and 4500 for offers. Keep delivery, admitted wake or witnessed active
+before handoff. Anchor the first open after readiness. Use `gate.schedule(profile)`
+to plan each remaining open, offer, cutoff and freeze against absolute
+monotonic nanoseconds. Match elapsed seconds 900 and 4500 for offers.
+A late profile handover closes admission with `handover_window_missed`.
+Keep delivery, admitted wake or witnessed active
 access, and startup notices distinct. Record original UTC instants and
 New York offsets alongside the monotonic schedule.
 
@@ -99,13 +102,17 @@ an unknown outcome. A refused lookup cannot settle a write.
 At second 7080 block new work. Drain existing work and freeze at 7200.
 Do not extend a missed window. Keep safety controls and original-ID
 lookups available independently. An unresolved effect closes admission.
-Later observation cannot reopen the gate. A process restart cannot supply
+Read `gate.status()` for the stop reason and the separate pending and
+unresolved counts. Later observation cannot reopen the gate. A process restart cannot supply
 another episode. Verify release externally before advancing the gate.
 The process-local gate cannot authenticate a controller, persist a journal,
 attest a shutdown or enforce isolation on its own.
 
 Use [capture](../tools/stage2_capture.py) on synthetic slots only.
 Confirm terminal original operations and exact readback before replacement.
+Capture follows advancing byte offsets across pages within the workspace
+text limit. Each page must agree on path and total size. Capture
+checks the complete byte count and digest at EOF before accepting the slot.
 Check a foreign session against a valid owner receipt. A denial of that
 reference covers only the operation boundary. Exercise chat and memory
 denials separately. Retain no private content.

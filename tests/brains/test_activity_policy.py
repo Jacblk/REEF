@@ -19,6 +19,76 @@ class ActivityPolicyTests(unittest.TestCase):
     backend = fixtures.HarnessTests.backend
     counter = fixtures.HarnessTests.counter
 
+    def test_less_than_a_transport_interval_left_never_dispatches_an_invalid_request(self):
+        now = [0]
+        call = replace(self.call, connection=replace(self.connection, options={"max_elapsed_seconds": 1}))
+        def guard(action, args):
+            if action == "agent_step":
+                now[0] = .98
+            return True
+        model = ScriptedModel(final("Should not send."))
+        reply = self.backend(model, clock=lambda: now[0]).submit(call, "Answer.", self.events.append, guard)
+        self.assertEqual((reply.state, reply.reason), ("failed", "elapsed_budget_exceeded"))
+        self.assertEqual(model.requests, [])
+
+    def test_live_request_polls_current_interrupts_without_reopening_the_store(self):
+        from reef.brains import BrainManager
+
+        manager = self.root.parent / "manager"
+        BrainManager.provision(manager)
+        opened = []
+
+        def poll(request):
+            with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connect:
+                for _ in range(32):
+                    self.assertFalse(request["interrupted"]())
+                    self.assertTrue(request["guard"]("model_request", {"model": request["model"]}))
+                opened.extend(call.args[0] for call in connect.call_args_list)
+            return final("Finished")
+        model = ScriptedModel(poll)
+        reply = self.backend(model, manager_root=manager).submit(self.call, "Observe.", self.events.append, self.guard)
+        self.assertEqual(reply.state, "completed")
+        self.assertEqual(opened, [(manager / "brains.sqlite").as_uri() + "?mode=ro"])
+        with self.assertRaises(OSError):
+            model.requests[0]["interrupted"]()
+        with self.assertRaises(OSError):
+            model.requests[0]["guard"]("model_request", {})
+
+    def test_reused_request_readers_see_an_interrupt_committed_between_polls(self):
+        checks = []
+
+        def poll(request):
+            for index in range(2):
+                if index:
+                    with closing(sqlite3.connect(self.root / "harness.sqlite")) as db, db:
+                        db.execute("INSERT INTO interruptions SELECT turn_key FROM turns")
+                checks.append((request["interrupted"](), request["guard"]("model_request", {})))
+            raise ModelStepError("model_interrupted", uncertain=True, delivery="possibly_sent")
+
+        model = ScriptedModel(poll)
+        self.backend(model).submit(self.call, "Observe.", self.events.append, self.guard)
+        self.assertEqual(checks, [(False, True), (True, False)])
+        self.assertEqual(len(model.requests), 1)
+
+    def test_live_capacity_check_retries_only_a_busy_read_and_rechecks_available_space(self):
+        from reef.brains._impl import journal_capacity
+
+        def poll(request):
+            arguments = {"model": request["model"]}
+            busy = sqlite3.OperationalError("database is locked")
+            with patch.object(journal_capacity, "remaining", side_effect=[busy, 1, busy, busy]) as measure:
+                self.assertTrue(request["guard"]("model_request", arguments))
+                self.assertEqual(measure.call_count, 2)
+                with self.assertRaises(OSError):
+                    request["guard"]("model_request", arguments)
+                self.assertEqual(measure.call_count, 4)
+            raise ModelStepError("model_authority_unavailable", uncertain=True, delivery="possibly_sent")
+
+        model = ScriptedModel(poll)
+        reply = self.backend(model).submit(self.call, "Observe.", self.events.append, self.guard)
+        self.assertEqual((reply.state, reply.reason), ("unknown", "model_authority_unavailable"))
+        self.assertEqual(len(model.requests), 1)
+
     def test_unlimited_turn_passes_former_deadline_and_model_step_limit(self):
         self.counter()
         now = [0.0]
@@ -134,6 +204,65 @@ class ActivityPolicyTests(unittest.TestCase):
         output = next(item["output"] for item in model.requests[-1]["input_items"]
                       if item.get("type") == "function_call_output")
         self.assertEqual(json.loads(output)["result"]["blob"], blob)
+
+    def test_compaction_and_inspection_expand_a_single_original_receipt(self):
+        from reef.brains import ContextCompactionPolicy
+
+        marker = "tool-result-字-" * 500
+        counter = self.counter()
+
+        def execute(action, arguments, operation_id):
+            counter.dispatches.append(operation_id)
+            counter.operations[operation_id] = {"blob": marker}
+            return Outcome("known", counter.operations[operation_id])
+
+        counter.execute = execute
+        policy = ContextCompactionPolicy(context_window_tokens=10000,
+            auto_compact_token_limit=1200, retained_history_tokens=50)
+        model = ScriptedModel(choose("counter.add", {"amount": 4}), final("Four"), final("Finished"))
+        backend = self.backend(model, compaction_policy=policy)
+        self.assertEqual(backend.submit(self.call, "Count.", self.events.append, self.guard).state, "completed")
+        self.assertEqual(len(counter.dispatches), 1)
+        saved = self.backend(model, compaction_policy=policy).inspect(self.call)
+        plan, = saved["compactions"]
+        self.assertEqual(plan["chunks"], [model.requests[1]["input_items"]])
+        self.assertEqual(saved["steps"][1]["input_items"], model.requests[1]["input_items"])
+        source = next(item for item in plan["source_context"] if item.get("type") == "function_call_output")
+        self.assertEqual(json.loads(source["output"])["result"]["blob"], marker)
+        with closing(sqlite3.connect(self.root / "harness.sqlite")) as db:
+            rows = db.execute("SELECT payload FROM turn_audit UNION ALL SELECT document FROM turns")
+            self.assertEqual(sum(str(json.loads(row[0])).count("tool-result-") for row in rows), 500)
+
+    def test_compaction_receipts_preserve_legacy_text_and_reject_a_broken_reference(self):
+        from reef.brains._impl import journal_evidence
+        from reef.brains._impl.compaction import summary_input
+
+        result = {"status": "known", "result": {"count": 1}}
+        call = {"phase": "complete", "operation_id": "a" * 32, "call_id": "original", "result": result}
+        output = {"type": "function_call_output", "call_id": "original", "output": json.dumps(result)}
+        messages = summary_input([output], "old", "new")
+        document = {"settings": {"max_journal_bytes": None}, "calls": [call], "context": [output],
+                    "steps": [{"kind": "compaction", "input_items": messages}]}
+        stored, additions = journal_evidence.pack_receipts(document, {})
+        compact = stored["steps"][0]["input_items"][1]
+        self.assertIn("summary_receipts", compact)
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE turn_audit(turn_key, section, position, payload)")
+            db.executemany("INSERT INTO turn_audit VALUES ('turn','receipts',?,?)", additions)
+            restored = json.loads(json.dumps(stored))
+            journal_evidence.restore_receipts(db, "turn", restored)
+            self.assertEqual(restored, document)
+            for text in ('old "function_call_output" marker', '["function_call_output"]',
+                         '{"historical_items":"function_call_output"}', '{}'):
+                with self.subTest(text=text):
+                    legacy = json.loads(json.dumps(document))
+                    legacy["steps"][0]["input_items"][1]["content"] = text
+                    untouched, _ = journal_evidence.pack_receipts(legacy, {})
+                    self.assertEqual(untouched["steps"][0]["input_items"], legacy["steps"][0]["input_items"])
+                    damaged = json.loads(json.dumps(stored))
+                    damaged["steps"][0]["input_items"][1]["content"] = text
+                    with self.assertRaises(ValueError):
+                        journal_evidence.restore_receipts(db, "turn", damaged)
 
     def test_missing_receipt_refuses_reconstruction_without_repeating_the_tool(self):
         model, adapter, blob = self.tool_checkpoint()

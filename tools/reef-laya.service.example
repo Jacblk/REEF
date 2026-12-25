@@ -6,7 +6,9 @@ StartLimitBurst=3
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/share/reef-laya/source
-ExecStart=%h/.local/share/reef-laya/venv/bin/python -B tools/laya_service.py --model-path %h/.local/share/reef-laya/model --port 8766 --threads 2
+RuntimeDirectory=reef-laya
+RuntimeDirectoryMode=0700
+ExecStart=%h/.local/share/reef-laya/venv/bin/python -B tools/laya_service.py --model-path %h/.local/share/reef-laya/model --socket %t/reef-laya/decision.sock --threads 2
 Environment=HF_HUB_OFFLINE=1
 Environment=TRANSFORMERS_OFFLINE=1
 Environment=HF_HUB_DISABLE_TELEMETRY=1
@@ -18,7 +20,7 @@ Environment=USE_TF=0
 Environment=PYTHONUNBUFFERED=1
 UMask=0077
 NoNewPrivileges=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX
 MemoryAccounting=true
 CPUQuota=200%
 MemoryMax=4G

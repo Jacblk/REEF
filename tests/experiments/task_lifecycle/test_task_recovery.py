@@ -195,6 +195,9 @@ class RecoveryProcessTests(unittest.TestCase):
         argv = [sys.executable, "-I", "-B", str(SCRIPT), "supervise", "--run-dir", str(self.root)]
         if hold is not None:
             argv += ["--hold-after", hold]
+        return self._launch_supervisor(argv)
+
+    def _launch_supervisor(self, argv):
         process = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.supervisors.append(process)
@@ -737,9 +740,12 @@ class RecoveryProcessTests(unittest.TestCase):
         self.start_connector()
         original = self.start_supervisor("after-release-record:1")
         self.kill_at(original, "after-release-record:1")
-        replacement = self.start_supervisor()
+        # A slow process restart can consume the entire five-second delay.
+        # F3 exercises the real deadline. Here revocation must land during the wait.
+        script = Path(__file__).with_name("_waiting_supervisor.py")
+        replacement = self._launch_supervisor([sys.executable, "-I", "-B", str(script), str(self.root)])
         waiting = None
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while waiting is None and time.monotonic() < deadline:
             with closing(sqlite3.connect(self.root / "supervisor.sqlite")) as database:
                 row = database.execute("SELECT data FROM events WHERE kind='claim-waiting'").fetchone()
@@ -759,6 +765,7 @@ class RecoveryProcessTests(unittest.TestCase):
         write_json(authority_path, authority, exclusive=False)
         result = self.finish_supervisor(replacement, expected=2)
         self.assertEqual(result["task_state"], "unknown")
+        self.assertEqual(result["reason"], "Current claim authority is unavailable")
         self.assertEqual((result["guest_starts"], result["original_claims"]), (1, 0))
         windows = WindowStore(self.root / "windows", self.manifest["run_id"], self.manifest["reef_boot"])
         original_window = windows.lookup(self.manifest["operations"]["visit-2"])

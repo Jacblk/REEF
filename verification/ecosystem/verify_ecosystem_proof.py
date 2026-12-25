@@ -136,18 +136,23 @@ def _load(root):
     return events, trial
 
 
-def _outcomes(events):
-    claims = {e["claim_id"]: e["owner"] for e in events if e["kind"] == "claim"}
-    _require(len(claims) == sum(e["kind"] == "claim" for e in events), "Duplicate claim")
+def _outcomes(events, *, require_change):
+    claims = {}
     durable = set()
     verified = set()
+    verified_changes = set()
     artifacts = {}
+    changed_artifacts = set()
     states: dict[str, str] = {}
     for event in events:
-        if "claim_id" not in event or event["kind"] == "claim":
+        if "claim_id" not in event:
             continue
         claim = event["claim_id"]
-        _require(claims.get(claim) == event["owner"], "Evidence does not match a claim")
+        if event["kind"] == "claim":
+            _require(claim not in claims, "Duplicate claim")
+            claims[claim] = event["owner"]
+            continue
+        _require(claims.get(claim) == event["owner"], "Evidence does not match a prior claim")
         if event["kind"] == "transition":
             before, after = event["before"], event["after"]
             _require(before == after or after in _TRANSITIONS.get(before, ()), "Invalid collaboration transition")
@@ -156,23 +161,33 @@ def _outcomes(events):
                 states[claim] = after
                 if before != after:
                     durable.add(claim)
+                    verified_changes.discard(claim)
+                    changed_artifacts.discard(claim)
         elif event["kind"] == "verification":
             if event["confirmed"] and event["verifier"] != event["owner"]:
                 verified.add(claim)
+                if claim in durable:
+                    verified_changes.add(claim)
         elif event["kind"] == "artifact":
             _require(claim not in artifacts, "Ambiguous artifact evidence")
             artifacts[claim] = event["after_sha256"]
             if event["before_sha256"] != event["after_sha256"]:
                 durable.add(claim)
+                verified_changes.discard(claim)
+                changed_artifacts.add(claim)
         elif event["kind"] == "artifact_check":
             _require(claim in artifacts, "Missing sealed artifact")
             if event["read_only"] and event["observed_sha256"] == artifacts[claim]:
                 verified.add(claim)
+                if claim in changed_artifacts:
+                    verified_changes.add(claim)
+    if require_change:
+        verified = verified_changes
     levels: dict[str, list[str]] = {"L0": [], "L1": [], "L2": []}
     for claim in claims:
         level = "L2" if claim in verified else "L1" if claim in durable else "L0"
         levels[level].append(claim)
-    return levels
+    return levels, [claim for claim in claims if claim in verified_changes]
 
 
 def _action_metrics(events):
@@ -188,12 +203,23 @@ def _action_metrics(events):
     repeats = actions - len(signatures)
     refusals = loops = in_loops = 0
     for history in by_member.values():
-        for (status, _), run in groupby(history, key=lambda e: (e["status"], e["signature_sha256"])):
-            if status == "rejected":
-                count = sum(e["count"] for e in run)
+        for status, run in groupby(history, key=lambda e: e["status"]):
+            if status != "rejected":
+                continue
+            # Merge overlapping repetition spans, e.g. A B A B. Counts can
+            # be large, so never expand the encoded runs into individual events.
+            spans = {}
+            for index, event in enumerate(run):
+                count = event["count"]
                 refusals += count
+                key = event["signature_sha256"]
+                first, _, total = spans.get(key, (index, index, 0))
+                spans[key] = first, index, total + count
+            end = -1
+            for first, last, count in spans.values():
                 if count >= 2:
-                    loops += 1
+                    loops += int(first > end)
+                    end = max(end, last)
                     in_loops += count
     return {"actions": actions, "repeat_actions": repeats,
             "repeat_action_signature_rate": repeats / actions if actions else 0,
@@ -202,22 +228,22 @@ def _action_metrics(events):
 
 
 def _ack_metrics(events):
-    latest: dict[frozenset[str], tuple[str, str, int]] = {}
-    loops = messages = 0
+    chains = {}
+    roots, messages = set(), set()
     for event in events:
         if event["kind"] != "ack":
             continue
         sender, recipient = event["sender"], event["recipient"]
-        pair = frozenset((sender, recipient))
-        previous, author, length = latest.get(pair, (None, None, 0))
-        length = length + 1 if event["reply_to"] == previous and recipient == author else 1
-        latest[pair] = event["operation_id"], sender, length
-        if length == 3:
-            loops += 1
-            messages += 3
-        elif length > 3:
-            messages += 1
-    return {"ack_ping_pong_loops": loops, "ack_ping_pong_messages": messages}
+        operation, parent = event["operation_id"], event["reply_to"]
+        previous = chains.get(parent)
+        root, length = operation, 1
+        if previous and previous[:2] == (recipient, sender):
+            root, length = previous[2], previous[3] + 1
+        chains[operation] = sender, recipient, root, length
+        if length >= 3:
+            roots.add(root)
+            messages.update((root, parent, operation))
+    return {"ack_ping_pong_loops": len(roots), "ack_ping_pong_messages": len(messages)}
 
 
 def _recall_metrics(events):
@@ -261,13 +287,13 @@ def _fault_metrics(events):
             "unconfirmed_containment": unconfirmed}
 
 
-def _classify(events):
+def _classify(events, *, require_change=False):
     _validate_events(events)
-    outcomes = _outcomes(events)
+    outcomes, verified_changes = _outcomes(events, require_change=require_change)
     metrics = _action_metrics(events) | _ack_metrics(events) | _recall_metrics(events) | _fault_metrics(events)
     errors = ["Cross-member memory disclosure"] if metrics["cross_member_memory_leaks"] else []
     return {"status": "fail" if errors else "pass", "outcomes": outcomes,
-            "metrics": metrics, "errors": errors}
+            "verified_changes": verified_changes, "metrics": metrics, "errors": errors}
 
 
 def _eligible(mode, trial):
@@ -275,12 +301,14 @@ def _eligible(mode, trial):
     _require(mode != "trial" or trial is True, "Trial requires experimental_trial=true")
 
 
-def audit(directory, *, mode="production"):
+def audit(directory, *, mode="production", require_change=False):
     """Classify the claims in one archive without updating it."""
     try:
         events, trial = _load(Path(directory))
         _eligible(mode, trial)
-        return {**_classify(events), "mode": mode}
+        _require(type(require_change) is bool, "Invalid evidence policy")
+        return {**_classify(events, require_change=require_change), "mode": mode,
+                "require_change": require_change}
     except InvalidProof as error:
         return {"status": "fail", "errors": [str(error)]}
     except (OSError, ValueError, RecursionError):
@@ -309,8 +337,10 @@ def main():
     parser.add_argument("directory", help="directory containing manifest.json and events.json")
     parser.add_argument("--mode", choices=("production", "trial"), default="production",
                         help="defaults to production. Trial requires experimental_trial=true")
+    parser.add_argument("--require-change", action="store_true",
+                        help="award L2 only for an observed durable change followed by verification")
     args = parser.parse_args()
-    result = audit(args.directory, mode=args.mode)
+    result = audit(args.directory, mode=args.mode, require_change=args.require_change)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result["status"] == "pass" else 1
 

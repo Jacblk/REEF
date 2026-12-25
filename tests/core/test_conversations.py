@@ -52,6 +52,34 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(0, self.store.snapshot_usage(actor)["result"]["used_bytes"])
             self.assertEqual([], self.store.list(self.bob)["result"]["conversations"])
 
+    def test_readers_keep_committed_visibility_and_exact_expiry_during_a_writer(self):
+        chat = self.conversation()
+        sent = self.send(chat)
+        message = sent["result"]["message_id"]
+        wake = sent["result"]["wake"]["operation_id"]
+        group = self.store.create_group(self.human, "Fixture", ident(991))["result"]["conversation_id"]
+        with closing(sqlite3.connect(self.store.path)) as writer, status_reads(time.monotonic() + 2):
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("DELETE FROM messages")
+            self.assertEqual(self.store.history(self.human, chat)["result"]["messages"][0]["message_id"], message)
+            self.assertEqual(self.store.read_part(self.alice, message)["status"], "known")
+            self.assertEqual(self.store.lookup(self.human, ident(200))["status"], "known")
+            self.assertEqual(self.store.group(self.human, group)["status"], "known")
+            self.assertEqual(self.store.invitations(self.alice)["status"], "known")
+            self.assertFalse(self.store.invitation_valid(self.alice, ident(99), self.now + 1))
+            self.assertTrue(list(self.store.pending_wakes(message)))
+            self.assertFalse(self.store.unresolved_wakes())
+            self.assertFalse(self.store.published_contacts([self.alice]))
+            self.assertEqual(self.store.context(self.alice, wake)["status"], "known")
+            self.assertTrue(self.store.wake_source_valid(self.alice, wake))
+            self.assertFalse(self.store.autonomous_sources(self.alice)["messages"])
+            self.assertFalse(self.store.autonomous_source_valid(self.alice, {"kind": "message"}))
+            self.now = sent["result"]["expires_ns"]
+            self.assertFalse(self.store.wake_source_valid(self.alice, wake))
+            self.assertFalse(self.store.history(self.alice, chat)["result"]["messages"])
+            self.assertEqual(self.store.read_part(self.alice, message)["status"], "rejected")
+            self.assertEqual(self.store.context(self.alice, wake)["status"], "rejected")
+
     def test_sharing_with_the_human_never_grants_an_outsider_access(self):
         outsider = ident(4)
         self.available.add(outsider)

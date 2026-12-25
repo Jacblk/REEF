@@ -174,6 +174,47 @@ class ProviderRoutingTests(unittest.TestCase):
                           "habitat_factory": habitats, "channel_factory": channel}
         self.core = self.reopen()
 
+    def test_automatic_response_budgets_match_the_reopened_route_and_survive_a_timeout_edit(self):
+        route = "deepseek-flash"
+        self.core.register_deepseek()
+        self.core.model_access(route).set_key("deepseek-fixture-key")
+        self.core.configure_request(route, idle_seconds=75)
+        self.core = self.reopen()
+        report = self.core.effective_policy(route)
+        self.assertIsNone(report["request"]["max_response_bytes"])
+        self.assertEqual(report["effective"]["max_output_tokens"], 8192)
+        self.assertEqual(report["effective"]["max_response_bytes"], 4 * 1024**2)
+        self.assertEqual(report["effective"]["max_event_bytes"], 2 * 1024**2)
+        self.assertEqual(report["effective"]["max_result_bytes"], 2 * 1024**2 + 4096)
+        member = self.create("Local fixture", connection=route)
+        self.start(member)
+        self.steps["DeepSeek"].append(self.final("Short answer."))
+        result = self.run_member(member, "Provide a short answer.")
+        self.assertEqual(result["result"]["operation_state"], "completed", result)
+        (_, settings), = self.request_limits
+        self.assertEqual(settings["max_response_bytes"], report["effective"]["max_response_bytes"])
+        self.assertEqual(settings["attempt"].policy.idle_seconds, 75)
+        for field in ("max_response_bytes", "max_event_bytes", "max_result_bytes"):
+            self.assertEqual(getattr(settings["attempt"].policy, field), report["effective"][field])
+
+    def test_direct_member_calls_honor_explicit_layers_without_opting_into_retries(self):
+        route = "deepseek-flash"
+        self.core.register_deepseek()
+        self.core.model_access(route).set_key("deepseek-fixture-key")
+        member = self.create("Direct model", connection=route)
+        for event, result, reason in ((1024, 8192, "model_event_too_large"), (8192, 1024, "model_result_too_large")):
+            with self.subTest(reason=reason):
+                self.core.configure_request(route, max_response_bytes=48 * 1024**2,
+                                            max_event_bytes=event, max_result_bytes=result)
+                proxy = self.reopen().model_access(route).for_member(member, lambda *args: True)
+                self.steps["DeepSeek"].append(self.final("x" * 2048))
+                with self.assertRaisesRegex(ModelStepError, reason):
+                    proxy.step(model=route, input_items=[{"role": "user", "content": "Test."}],
+                               tools=[], guard=lambda *args: True)
+                self.assertEqual(self.request_limits[-1][1]["max_response_bytes"], 48 * 1024**2)
+                self.assertNotIn("attempt", self.request_limits[-1][1])
+        self.assertEqual(len(self.requests), 2)
+
     def test_reopened_core_honors_request_policies_above_eight_mib(self):
         route = "deepseek-flash"
         self.core.register_deepseek()
@@ -181,7 +222,7 @@ class ProviderRoutingTests(unittest.TestCase):
         comment = b":" + b"x" * 65533 + b"\n\n"
         reply = comment * 128 + self.final("Short answer.")
         self.assertGreater(len(reply), 8 * 1024**2)
-        for index, (request, response) in enumerate(((16, 16), (48, 12))):
+        for index, (request, response) in enumerate(((16, 16), (48, 12), (48, 64))):
             self.core.configure_request(route, max_request_bytes=request * 1024**2,
                                         max_response_bytes=response * 1024**2)
             self.core = self.reopen()
@@ -407,7 +448,8 @@ class ProviderRoutingTests(unittest.TestCase):
         result = self.run_member(member, "Wait for renewed allowance", operation)
         self.assertEqual(result["result"]["operation_state"], "held", result)
         self.assertEqual(result["result"]["brain"]["reason"], "model_quota_exhausted")
-        self.core.configure_request("reef-core", first_response_seconds=30, max_response_bytes=8192)
+        self.core.configure_request("reef-core", first_response_seconds=30, max_response_bytes=8192,
+                                    max_event_bytes=4096, max_result_bytes=16384)
         self.core = self.reopen()
         evidence = self.core.resource_snapshot(member)
         self.assertEqual(evidence["observations"][0]["availability"], "available")
@@ -420,10 +462,13 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 2)
         self.assertEqual(self.request_limits[-1][1]["timeout_seconds"], 240)
         self.assertEqual(self.request_limits[-1][1]["max_response_bytes"], 10 * 1024**2)
+        self.assertEqual(self.request_limits[-1][1]["attempt"].policy, self.request_limits[0][1]["attempt"].policy)
         self.steps["OpenAI"].append(self.final("New turn"))
         self.assertEqual(self.run_member(member, "Next")["result"]["operation_state"], "completed")
         self.assertEqual(self.request_limits[-1][1]["timeout_seconds"], 30)
         self.assertEqual(self.request_limits[-1][1]["max_response_bytes"], 8192)
+        self.assertEqual(self.request_limits[-1][1]["attempt"].policy.max_event_bytes, 4096)
+        self.assertEqual(self.request_limits[-1][1]["attempt"].policy.max_result_bytes, 16384)
 
     def test_existing_brain_or_explicit_member_assignment_cannot_change_provider(self):
         original = self.create("Already bound", legacy=True)

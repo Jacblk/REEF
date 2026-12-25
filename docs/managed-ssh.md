@@ -132,6 +132,13 @@ work around a socket or login error.
    workspace opens only after the change and a successful Core snapshot.
    **Settings → My account** offers password change and sign-out.
 
+If the password helper rejects a self-service change, reconnect over SSH
+and choose another password. The broker invalidates existing sessions and
+keeps the initial change requirement. A timeout, interrupted helper or
+unconfirmed reset keeps access blocked until an administrator resets the
+password. The broker allows three seconds for an entire incoming request,
+including all fragments. Account commands have separate execution limits.
+
 The password path uses bundled SSH support. It requires no local Python, VM,
 repository or system SSH executable. The app retains connection settings and
 host pins. Passwords never enter saved profiles, command lines, snapshots or

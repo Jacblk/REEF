@@ -102,6 +102,20 @@ class SignInTests(unittest.TestCase):
         self.assertEqual(self.manager.lookup(operation)["result"]["state"], "succeeded")
         self.assertEqual(len(self.access.attempts), 1)
 
+    def test_legacy_attempt_uses_the_same_default_owner_on_reconnect_and_lookup(self):
+        self.manager.close()
+        owner, outsider, op = uuid4().hex, uuid4().hex, uuid4().hex
+        self.manager = self.open(default_owner_id=owner)
+        self.manager.begin(op, self.account)
+        self.wait(op, "waiting")
+        for reply in (self.manager.lookup(op, include_url=True, owner_human_id=outsider),
+                      self.manager.begin(op, self.account, owner_human_id=outsider)):
+            self.assertNotEqual(reply["status"], "known")
+            self.assertIsNone(reply["result"])
+        self.assertEqual(self.manager.begin(op, self.account, owner_human_id=owner),
+                         self.manager.lookup(op, include_url=True, owner_human_id=owner))
+        self.assertEqual(len(self.access.attempts), 1)
+
     def test_conflicting_ids_and_second_attempt_are_rejected_without_dispatch(self):
         operation = uuid4().hex
         self.manager.begin(operation, self.account)

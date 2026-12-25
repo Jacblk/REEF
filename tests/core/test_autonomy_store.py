@@ -49,6 +49,7 @@ class AutonomyStoreTests(unittest.TestCase):
         writer.execute("BEGIN IMMEDIATE")
         with status_reads(time.monotonic() + 1):
             self.assertEqual([self.member], self.store.configured_members())
+            self.assertEqual("known", self.store.lookup(self.member, ident(2))["status"])
             self.assertEqual("ready", self.store.read(self.member)["result"]["state"])
             self.now += 1001
             self.assertEqual("resting", self.store.read(self.member)["result"]["state"])

@@ -784,6 +784,20 @@ class CodexSubscriptionTests(unittest.TestCase):
             self.assertEqual(self.maintain(service, account, "account_logout")["status"], "known")
             self.assertFalse(any(ready().values()))
 
+    def test_codex_json_lines_use_the_turn_event_budget_within_the_total_body(self):
+        with CoreService(self.core) as service:
+            member, _ = self.connected(service)
+            self.mode("large-event")
+            result = self.core.brain(member, "run", operation_id=uuid4().hex,
+                                     objective="Offline tools", wait_seconds=8)
+            self.assertEqual(result["result"]["operation_state"], "completed", result)
+            self.core.configure_request("native", max_event_bytes=65536)
+            sent = (self.control / "requests").read_text().count("exec")
+            result = self.core.brain(member, "run", operation_id=uuid4().hex,
+                                     objective="Continue.", wait_seconds=8)
+            self.assertEqual(result["result"]["operation_state"], "unknown", result)
+            self.assertEqual((self.control / "requests").read_text().count("exec"), sent + 1)
+
     def test_local_command_or_second_turn_does_not_complete_the_forward(self):
         for failure in ("command", "second-turn"):
             with self.subTest(failure=failure):

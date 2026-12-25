@@ -140,7 +140,7 @@ def evaluate(adapter):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--endpoint", required=True, help="Numeric HTTP loopback address of a running Laya service")
+    parser.add_argument("--endpoint", required=True, help="Private unix:///path/to/decision.sock endpoint")
     args = parser.parse_args(argv)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from reef.core import LocalDecisionAdapter

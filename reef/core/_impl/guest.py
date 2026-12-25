@@ -121,7 +121,7 @@ class GuestChannel:
         if not result or result[0] is not True:
             raise ValueError("Original Habitat is not verified")
 
-    def request(self, method, *, context=None, before_send=None, **arguments):
+    def request(self, method, *, context=None, before_send=None, on_send=None, **arguments):
         deadline = time.monotonic() + self.timeout_seconds
         identity = uuid4().hex
         request = {"request_id": identity, "method": method, **arguments}
@@ -149,6 +149,8 @@ class GuestChannel:
                 if before_send is not None:
                     before_send()
                 connection.settimeout(_remaining(deadline))
+                if on_send is not None:
+                    on_send()
                 connection.sendall(raw)
                 # QMP can report "running" before Debian opens ttyS1. Only an
                 # empty hello can be probed again on this verified connection.
@@ -188,7 +190,6 @@ class GuestChannel:
                                 or context is not None and bound.get("guest_boot") != context.guest_boot):
                             raise ValueError("Guest identity or boot differs")
                         Context(**bound)
-                        _remaining(deadline)
                         return response
 
     def hello(self):
@@ -225,7 +226,7 @@ class GuestWorkspaceAdapter:
             "Use workspace.status with the original operation_id and workspace.read on the logs. "
             "Manage guest log space and deletion yourself. Use systemd for independent services. "
             "Ordinary child processes end with the command. "
-            "The guest shares the host network via unrestricted NAT. Use habitat.read to see forwarded ports. "
+            "Guest NAT routing depends on host policy. Use habitat.read to see forwarded ports. "
             "Model keys stay in Core. "
             "You handle guest breakage and data loss from guest crashes. Core keeps one replaceable "
             "snapshot, initially the birth image, and decides your restore requests.",
@@ -233,7 +234,7 @@ class GuestWorkspaceAdapter:
             mutating=True, effects=("member_guest_process_execution",)),
     }
 
-    def __init__(self, context, channel, *, dispatch=None, dispatch_control=None):
+    def __init__(self, context, channel, *, dispatch=None, dispatch_control=None, refusal=None):
         if context.principal != channel.principal or context.scope != channel.scope:
             raise ValueError("Guest channel belongs to a different member")
         self.context, self.channel = context, channel
@@ -244,6 +245,9 @@ class GuestWorkspaceAdapter:
             # Existing disks are member-owned. Describe their actual dispatcher
             # until the member installs the extension in the guest.
             self.commands = {**self.commands,
+                "status": CommandSpec("Look up an original legacy run receipt by operation ID. "
+                    "Missing terminal evidence stays unknown. Do not repeat the command.",
+                    {"run_id": Field(str, pattern=r"[0-9a-f]{32}")}, lookup_argument="run_id"),
                 "read": CommandSpec("Read a small UTF-8 file on this legacy guest.",
                                     {"path": Field(str, max_length=256)}),
                 "run": CommandSpec("Run as root inside your legacy Debian QEMU. Use systemd for long jobs "
@@ -252,16 +256,26 @@ class GuestWorkspaceAdapter:
                     mutating=True, effects=("member_guest_process_execution",))}
         self.dispatch = dispatch
         self.dispatch_control = dispatch_control
+        self.refusal = refusal
         # A long member session may check many jobs. Retain only the proof
         # of each terminal observation, never another copy of its log text.
-        self._terminal_digests = {}
+        self._terminal = {}
 
-    def _request(self, method, **arguments):
+    def _request(self, method, *, admission=None, **arguments):
+        track_send = admission is not None and method == "execute" and type(self.channel) is GuestChannel
+        handed_off = False
+
+        def on_send():
+            nonlocal handed_off
+            handed_off = True
+
         try:
+            if track_send:
+                arguments["on_send"] = on_send
             operation_id = (arguments["operation"]["operation_id"] if method == "lookup"
                             else arguments["command"].get("operation_id"))
             if operation_id is not None:
-                self._terminal_digests.pop(operation_id, None)
+                self._terminal.pop(operation_id, None)
             if method == "execute" and self.dispatch_control is not None:
                 def before_send():
                     try:
@@ -285,22 +299,33 @@ class GuestWorkspaceAdapter:
             expected = ({"principal": self.context.principal, "scope": self.context.scope,
                          "capability": self.name, "version": self.version, "operation_id": operation_id}
                         if operation_id is not None else None)
-            if reference != expected:
+            if reference != expected and not (
+                    value["status"] == "rejected" and reference is None and value["result"] is None
+                    and value["reason"] in ("invalid_command", "command_too_large", "not_authorized")):
                 raise ValueError("Guest response differs from original operation")
+            if admission is not None and value["status"] == "rejected":
+                admission.refused = value["reason"] or "guest_operation_rejected"
             if reference is not None:
                 if reply.get("operation_complete") is True and value["status"] == "known":
-                    self._terminal_digests[operation_id] = digest(json_copy(value["result"]))
+                    self._terminal[operation_id] = ("known", digest(json_copy(value["result"])))
             return Outcome(value["status"], value["result"], value["reason"])
         except _DispatchDenied:
+            if admission is not None:
+                admission.unsent = True
+                admission.refused = "dispatch_admission_denied"
             return Outcome("rejected", reason="dispatch_admission_denied")
         except Exception as error:
+            if track_send and not handed_off:
+                admission.unsent = True
+                admission.refused = "guest_unavailable"
+                return Outcome("rejected", reason=admission.refused)
             # Keep the public unknown reason. The cause is diagnostic only and
             # never authorizes a replacement operation.
             return Outcome("unknown", {"cause": guest_unknown_cause(error)},
                            "guest_operation_unconfirmed")
 
     def _matches_terminal_result(self, operation_id, result):
-        return type(result) is dict and self._terminal_digests.get(operation_id) == digest(result)
+        return type(result) is dict and self._terminal.get(operation_id) == ("known", digest(result))
 
     def _status(self, run_id):
         outcome = self.lookup(run_id)
@@ -312,32 +337,48 @@ class GuestWorkspaceAdapter:
         if outcome.status == "unknown" and outcome.reason == "guest_command_pending":
             return Outcome("known", {"state": "pending",
                 "stdout_path": f".reef-run-{run_id}/stdout", "stderr_path": f".reef-run-{run_id}/stderr"})
-        return Outcome("unknown", {"cause": "guest_status_unconfirmed"},
-                       "guest_operation_unconfirmed")
+        cause = "guest_status_unconfirmed"
+        if outcome.reason in ("original_operation_missing", "original_outcome_unconfirmed", "not_authorized"):
+            cause = outcome.reason
+        elif outcome.reason == "guest_operation_unconfirmed" and type(outcome.result) is dict:
+            if outcome.result.get("cause") in _GUEST_CAUSES.values():
+                cause = outcome.result["cause"]
+        return Outcome("unknown", {"cause": cause}, "guest_operation_unconfirmed")
 
     def execute(self, action, arguments, operation_id):
         command = {"version": self.version, "action": action, "arguments": arguments}
         if operation_id is not None:
             command["operation_id"] = operation_id
 
-        def send():
+        def send(admission=None):
             if action == "status":
                 return self._status(arguments["run_id"])
-            return self._request("execute", command=command)
+            return self._request("execute", command=command, admission=admission)
 
         if self.dispatch is None:
             return send()
-        with self.dispatch(command) as decision:
+        with self.dispatch(command) as admission:
+            decision = getattr(admission, "action", admission)
             if decision == "lookup":
                 return self.lookup(operation_id)
             if decision != "execute":
                 return Outcome("rejected", reason=decision)
-            return send()
+            return send(None if isinstance(admission, str) else admission)
 
     def lookup(self, operation_id):
+        if self.refusal is not None:
+            reason = self.refusal(operation_id)
+            if reason is not None:
+                self._terminal[operation_id] = ("rejected", reason)
+                return Outcome("rejected", reason=reason)
         reference = {"principal": self.context.principal, "scope": self.context.scope,
                      "capability": self.name, "version": self.version, "operation_id": operation_id}
         return self._request("lookup", operation=reference)
+
+    def operation_refused(self, operation_id, outcome):
+        # Only the host journal can supply this proof. A refused guest lookup
+        # cannot settle a mutation that may already have reached the guest.
+        return self._terminal.get(operation_id) == ("rejected", outcome["reason"])
 
     def operation_complete(self, operation_id, outcome):
         return self._matches_terminal_result(operation_id, outcome["result"])

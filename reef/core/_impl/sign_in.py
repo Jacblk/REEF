@@ -148,6 +148,7 @@ class CoreSignIn:
         database = sqlite3.connect(self._path, timeout=sqlite_busy_timeout(5))
         database.row_factory = sqlite3.Row
         try:
+            database.execute("PRAGMA trusted_schema=OFF")
             database.execute("PRAGMA synchronous=FULL")
             with database:
                 yield database
@@ -212,9 +213,7 @@ class CoreSignIn:
             with self._database() as db:
                 prior = self._attempt(db, operation_id)
                 if prior:
-                    existing_owner = self._owner_of(db, operation_id)
-                    if prior["account_id"] != account_id or (
-                            owner_human_id is not None and existing_owner not in (None, owner_human_id)):
+                    if prior["account_id"] != account_id or not self._owned_by(db, operation_id, owner_human_id):
                         return _reply("rejected", reason="operation_id_conflict")
                     return _reply("known", self._view(prior, include_url=True))
                 if db.execute("SELECT 1 FROM cancellations WHERE operation_id=?", (operation_id,)).fetchone():

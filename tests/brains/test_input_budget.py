@@ -1,6 +1,6 @@
 """Trusted request capacity through the public policy and Harness interfaces."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import tempfile
@@ -8,14 +8,61 @@ import unittest
 from uuid import uuid4
 
 from reef.brains import (BackendCall, BrainConnection, ContextCompactionPolicy, CredentialBroker,
-                         DeepSeekResponsesModel, InputBudgetPolicy, ModelRequestPolicy, ReefAgentBackend)
+                         DeepSeekResponsesModel, InputBudgetPolicy, ModelRequestPolicy, ModelStepError,
+                         ReefAgentBackend)
 from reef.capabilities import Context, Session
 from reef.capabilities.contracts import CommandSpec, Field
-from tests.brains.test_harness import CounterAdapter, choose, final
+from tests.brains.test_harness import CounterAdapter, ScriptedModel, choose, final
 from tests.brains.test_memory_context import GuardedModel, MemoryContext
 
 
 class InputBudgetPolicyTests(unittest.TestCase):
+    def test_response_budgets_have_separate_floors_and_ceilings(self):
+        mib = 1024**2
+        request = ModelRequestPolicy()
+        for tokens, body, event, result in ((1, 2, 1, 1), (None, 4, 2, 2), (8192, 4, 2, 2),
+                                            (16384, 8, 4, 4), (65536, 32, 8, 16), (10**8, 32, 8, 16)):
+            with self.subTest(tokens=tokens):
+                frozen = request.resolved(tokens)
+                self.assertEqual(frozen.max_response_bytes, body * mib)
+                self.assertEqual(frozen.max_event_bytes, event * mib)
+                self.assertEqual(frozen.max_result_bytes, result * mib + 4096)
+                self.assertEqual(frozen.resolved(4096), frozen)
+        self.assertIsNone(request.max_response_bytes)
+        for invalid in (False, 0, -1, 12.5, "8192"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                request.resolved(invalid)
+
+    def test_explicit_overrides_affect_only_the_selected_layer_and_respect_the_body_boundary(self):
+        policy = ModelRequestPolicy(max_response_bytes=10240, max_event_bytes=20480, max_result_bytes=30000)
+        resolved = policy.resolved(8192)
+        self.assertEqual(resolved.max_response_bytes, 10240)
+        self.assertEqual(resolved.max_event_bytes, 10240)
+        self.assertEqual(resolved.max_result_bytes, 30000)
+        self.assertEqual(policy.max_event_bytes, 20480)
+        self.assertEqual(replace(policy, max_response_bytes=None).resolved(8192).max_event_bytes, 20480)
+        for field in ("max_response_bytes", "max_event_bytes", "max_result_bytes"):
+            for size in (False, 0, 1023, 1024.5):
+                with self.subTest(field=field, size=size), self.assertRaises(ValueError):
+                    ModelRequestPolicy(**{field: size})
+
+    def test_explicit_ascii_estimate_keeps_byte_limit_and_non_ascii_cost(self):
+        from reef.brains._impl import input_budget
+        policy = InputBudgetPolicy(4096, 256)
+        explicit = replace(policy, ascii_bytes_per_token=4)
+        items = [{"role": "user", "content": "word " * 1000}]
+        original = input_budget.measure(items, [], policy)
+        estimate = input_budget.measure(items, [], explicit)
+        self.assertEqual(original["request_bytes"], estimate["request_bytes"])
+        self.assertFalse(input_budget.fits(items, [], policy, 10000))
+        self.assertTrue(input_budget.fits(items, [], explicit, 10000))
+        self.assertFalse(input_budget.fits(items, [], explicit, 1024))
+        items[0]["content"] += "字" * 80
+        self.assertEqual(input_budget.measure(items, [], explicit)["input_tokens"], estimate["input_tokens"] + 240)
+        for invalid in (0, True, 1.5, 5):
+            with self.assertRaises(ValueError):
+                replace(policy, ascii_bytes_per_token=invalid)
+
     def test_output_reservation_and_input_cap_share_one_window(self):
         policy = InputBudgetPolicy(context_window_tokens=10000, response_allowance_tokens=2000)
         self.assertEqual(policy.usable_tokens, 8000)
@@ -69,6 +116,49 @@ class InputBudgetHarnessTests(unittest.TestCase):
 
     def submit(self, backend):
         return backend.submit(self.call, "Finish the original task.", lambda event: None, lambda *args: True)
+
+    def test_standalone_harness_uses_the_trusted_output_allowance_without_enabling_retries(self):
+        self.policy = InputBudgetPolicy(context_window_tokens=65536, response_allowance_tokens=32768)
+        model = GuardedModel(final("Completed."))
+        backend = self.backend(model, SelectedMemory([]))
+        self.assertEqual(self.submit(backend).state, "completed")
+        request, = model.requests
+        self.assertEqual(request["max_output_tokens"], 32768)
+        self.assertEqual(request["max_response_bytes"], 16 * 1024**2)
+        self.assertNotIn("attempt", request)
+
+    def test_injected_adapter_method_is_not_an_output_allowance(self):
+        self.policy = None
+        model = GuardedModel(final("Completed."))
+        model.max_output_tokens = lambda name: 100
+        backend = self.backend(model, SelectedMemory([]), request_policy=ModelRequestPolicy())
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(model.requests[0]["max_response_bytes"], 4 * 1024**2)
+
+    def test_saved_limits_precede_dispatch_and_survive_a_hold_until_the_next_turn(self):
+        observed = []
+
+        def observe(request):
+            policy = request["attempt"].policy
+            saved = backend.inspect(self.call)
+            observed.append((saved["phase"], saved["settings"]["request_policy"] == asdict(policy),
+                             request["max_output_tokens"], policy.max_response_bytes))
+            if len(observed) == 1:
+                raise ModelStepError("model_rate_limited", delivery="response_received")
+            return final("Finished.")
+
+        model = ScriptedModel(observe, observe, observe)
+        self.policy = InputBudgetPolicy(131072, 8192)
+        backend = self.backend(model, None, request_policy=ModelRequestPolicy())
+        self.assertEqual(self.submit(backend).state, "held")
+        self.policy = InputBudgetPolicy(131072, 65536)
+        backend = self.backend(model, None, request_policy=ModelRequestPolicy())
+        resumed = backend.resume(self.call, lambda event: None, lambda *args: True)
+        self.assertEqual(resumed.state, "completed")
+        self.call = replace(self.call, operation_id="b" * 32, turn_id="b" * 32)
+        self.assertEqual(self.submit(backend).state, "completed")
+        self.assertEqual(observed, [("model_pending", True, 8192, 4 * 1024**2)] * 2 +
+                                   [("model_pending", True, 65536, 32 * 1024**2)])
 
     def test_optional_selection_order_preserves_required_memory_and_later_small_entry(self):
         entries = [("optional", "First optional: " + "a" * 900),

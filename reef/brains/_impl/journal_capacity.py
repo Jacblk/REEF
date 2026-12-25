@@ -3,6 +3,7 @@
 import sqlite3
 
 from reef.brains._impl import event_capacity, transcripts
+from reef.brains._impl.request_clock import read_observer
 
 # A chat writer may overlap a journal commit. Bound the SQLite lock wait
 # while holding the chat transaction. Persistent contention fails closed.
@@ -44,12 +45,12 @@ def committed(root, manager_root, volume):
     return needed
 
 
-def remaining(db, root, manager_root):
+def remaining(db, root, manager_root, reader=None):
     """Report the tighter estimate. Never budget future prompts or tool calls."""
     free, space, _, page = event_capacity.headroom(db, root)
     free -= _rollback_bytes(db, page)
     if manager_root is not None:
-        with transcripts.database(manager_root, "brains.sqlite") as manager:
+        with (reader(manager_root) if reader else transcripts.database(manager_root, "brains.sqlite")) as manager:
             other_free, other_space, reusable, _ = event_capacity.headroom(manager, manager_root)
             outputs = _outputs(manager)
         growth = max(0, outputs - reusable)
@@ -60,8 +61,10 @@ def remaining(db, root, manager_root):
     return max(0, min(free, space) - transcripts.MANAGER_RESERVE_BYTES)
 
 
-def writable(db, root, manager_root, growth):
+def writable(db, root, manager_root, growth, *, reader=None):
     try:
-        return remaining(db, root, manager_root) > growth
+        if reader is None:
+            return remaining(db, root, manager_root) > growth
+        return read_observer(remaining, db, root, manager_root, reader) > growth
     except (OSError, AttributeError, NotImplementedError, ValueError, sqlite3.Error):
         return False

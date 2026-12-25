@@ -34,7 +34,7 @@ const anthropicEfforts = ["low", "medium", "high", "max"];
 export const demoPresets: ProviderPreset[] = examples.map(
   ([service_id, provider, label, protocol, auth_method, api_key_env, suggested_model]) => ({
     service_id, provider, label, protocol, auth_method, api_key_env, suggested_model,
-    reasoning_efforts: auth_method === "oauth" && provider !== "OpenAI" ? [] : ["OpenAI", "Custom"].includes(provider)
+    reasoning_efforts: auth_method === "oauth" && provider !== "OpenAI" ? [] : protocol === "openai-chat" || provider === "OpenAI"
       ? openAiEfforts : provider === "Anthropic" ? anthropicEfforts : ["none", "low", "high", "max"],
     efforts_by_protocol: provider === "Custom" ? {
       "openai-chat": openAiEfforts, "openai-responses": openAiEfforts, anthropic: anthropicEfforts,

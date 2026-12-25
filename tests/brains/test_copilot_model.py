@@ -1,6 +1,7 @@
 """Synthetic one-step SDK exchanges. No clients, credentials or provider requests."""
 
 import json
+import sqlite3
 import unittest
 
 from reef.brains import CopilotModel, ModelStepError
@@ -23,6 +24,34 @@ class CopilotModelTests(unittest.TestCase):
                 "role": "assistant", "content": "", "tool_calls": [call]},
                 "usage": {"input_tokens": 59, "output_tokens": 18}}
         return CopilotModel(exchange)
+
+    def test_busy_check_after_receipt_retries_only_the_observer(self):
+        for persistent in (False, True):
+            with self.subTest(persistent=persistent):
+                self.invocations.clear()
+                observations = []
+
+                def check():
+                    if self.invocations:
+                        observations.append(True)
+                        if persistent or len(observations) == 1:
+                            raise sqlite3.OperationalError("database is locked")
+                    return False
+
+                def run():
+                    return self.answer("{}").step(model="auto", input_items=self.input, tools=self.tools,
+                                                   guard=lambda *_: True, interrupted=check)
+
+                if persistent:
+                    with self.assertRaises(ModelStepError) as failed:
+                        run()
+                    self.assertTrue(failed.exception.uncertain)
+                    self.assertEqual(failed.exception.delivery, "response_received")
+                    self.assertEqual(failed.exception.reason, "model_interruption_check_unavailable")
+                else:
+                    self.assertEqual(run()["usage"], {"input_tokens": 59, "output_tokens": 18})
+                self.assertEqual(len(observations), 2)
+                self.assertEqual(len(self.invocations), 1)
 
     def test_observer_failure_is_distinct_from_revocation_or_cancellation(self):
         def offline(*args):
@@ -89,6 +118,17 @@ class CopilotModelTests(unittest.TestCase):
         payload, = self.invocations
         self.assertEqual(payload["prompt"], "Trusted instructions")
         self.assertEqual(payload["items"][-1], {"role": "user", "content": "historical note"})
+
+    def test_authority_loss_after_reply_keeps_only_verified_usage(self):
+        for arguments in ("{}", "invalid"):
+            with self.subTest(arguments=arguments):
+                decisions = iter([True, True, False])
+                with self.assertRaisesRegex(ModelStepError, "model_permission_revoked") as failed:
+                    self.answer(arguments).step(model="auto", input_items=self.input, tools=self.tools,
+                                                guard=lambda *_: next(decisions))
+                self.assertEqual(failed.exception.delivery, "response_received")
+                self.assertEqual(getattr(failed.exception, "verified_usage", None),
+                                 {"input_tokens": 59, "output_tokens": 18} if arguments == "{}" else None)
 
     def test_loss_of_authority_between_identity_check_and_request_prevents_dispatch(self):
         decisions = iter([True, False])

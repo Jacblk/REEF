@@ -42,7 +42,7 @@ class GuestObservations:
     def stopped(self, deadline):
         def verified(allocation):
             state, _ = self.read(allocation.member_id, deadline, expected_start=allocation.start_id)
-            return state == "stopped"
+            return state == "stopped" if state in {"running", "stopped"} else None
         return verified
 
     def read(self, member, deadline, *, expected_start=None):

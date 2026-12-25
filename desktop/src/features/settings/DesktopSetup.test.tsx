@@ -25,6 +25,7 @@ async function launch(state = empty) {
   };
   const linux = { ...client, platform: "linux", linuxDesktop: desktop };
   render(<StrictMode><App clientOverride={linux} /></StrictMode>);
+  await screen.findByRole("dialog");
   return { desktop, user: userEvent.setup() };
 }
 

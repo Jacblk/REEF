@@ -24,6 +24,25 @@ class MemberModelTierBindingTests(unittest.TestCase):
         )
         self.core.set_api_key(connection_id, "sk-secret-parent-token-value", actor_human_id=actor_human_id)
 
+    def test_refresh_reports_the_effective_source_even_when_a_variant_lookup_fails(self):
+        self._register_deepseek_with_key()
+        key = self.core.ensure_member_model_connection(
+            credential_ref="ds-parent", model="deepseek-flash", reasoning_effort="low")
+
+        def discover(connection):
+            if connection == "ds-parent":
+                return {"source": "provider_catalog", "context_window_tokens": 65536}
+            raise OSError("Catalog unavailable")
+
+        for previous in (None, 32768):
+            if previous:
+                self.core.configure_compaction(connection_id="ds-parent", policy=ContextCompactionPolicy(previous))
+            with patch.object(self.core, "_discover_context", discover):
+                report = self.core.refresh_compaction()
+            self.assertIn(key, report["refreshed"])
+            saved = self.reopen().compaction_status()["connections"][key]
+            self.assertEqual((saved["context_window_tokens"], saved["inherited_from"]), (65536, "ds-parent"))
+
     def test_effective_policy_follows_an_effort_change_but_respects_an_explicit_choice(self):
         self._register_deepseek_with_key()
         parent = "ds-parent"

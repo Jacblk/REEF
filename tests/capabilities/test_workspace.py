@@ -153,9 +153,76 @@ session.execute("workspace", json.loads(sys.argv[3]))
             if error.errno == errno.ENOTSUP:
                 self.skipTest("Filesystem does not support user attributes")
             raise
-        self.assertEqual(self.session().execute("workspace", self.write_command())["status"], "unknown")
+        refused = self.session().execute("workspace", self.write_command())
+        self.assertEqual((refused["status"], refused["reason"]), ("rejected", "workspace_metadata_unsupported"))
+        self.assertEqual(self.session().lookup(refused["operation"]), refused)
         self.assertEqual(target.read_text(), "old")
         self.assertEqual(os.getxattr(target, "user.fixture"), b"preserve")
+
+    def test_metadata_refusal_is_durable_and_never_masks_a_completed_write(self):
+        target = self.workspace / "target"
+        target.write_text("old")
+        session = self.session()
+        with patch("os.listxattr", side_effect=OSError(errno.ENOTSUP, "unsupported"), create=True):
+            refused = session.execute("workspace", self.write_command())
+        self.assertEqual((refused["status"], refused["reason"]), ("rejected", "workspace_metadata_unavailable"))
+        self.assertEqual(session.lookup(refused["operation"]), refused)
+        self.assertEqual(session.execute("workspace", self.write_command()), refused)
+        self.assertEqual(target.read_text(), "old")
+        second = {**self.write_command(), "operation_id": "17" * 16}
+        done = session.execute("workspace", second)
+        self.assertEqual(done["status"], "known")
+        with patch("os.listxattr", return_value=["security.label"], create=True):
+            self.assertEqual(session.execute("workspace", second), done)
+
+    def test_legacy_read_pages_escape_heavy_text_with_exact_byte_offsets(self):
+        content = "\x00" * 8192
+        (self.workspace / "target").write_bytes(content.encode())
+        command = {"version": 1, "action": "read", "arguments": {"path": "target"}}
+        session = self.session()
+        restored = ""
+        for _ in range(5):
+            reply = session.execute("workspace", command)
+            self.assertEqual(reply["status"], "known", reply)
+            page = reply["result"]
+            restored += page["content"]
+            self.assertEqual(page["next_offset_bytes"], len(restored))
+            if page["eof"]:
+                break
+            command["arguments"]["offset_bytes"] = page["next_offset_bytes"]
+        self.assertEqual(restored, content)
+
+    @unittest.skipUnless(os.name == "posix", "Descriptor-based POSIX read")
+    def test_read_and_paged_read_open_only_pinned_regular_files(self):
+        target = self.workspace / "target"
+        target.write_text("ok")
+        original = os.open
+        seen = []
+
+        def check(name, flags, *args, **kwargs):
+            if Path(name).name == target.name:
+                self.assertTrue(flags & os.O_NONBLOCK)
+                self.assertTrue(flags & os.O_NOFOLLOW)
+                self.assertIsNotNone(kwargs.get("dir_fd"))
+                seen.append(name)
+            return original(name, flags, *args, **kwargs)
+
+        for options in ({}, {"member_runner": lambda: None}):
+            with patch("os.open", check):
+                result = self.session(**options).execute("workspace", {
+                    "version": 1, "action": "read", "arguments": {"path": "target"}})
+                self.assertEqual(result["result"]["content"], "ok")
+        self.assertEqual(len(seen), 2)
+        self.assertFalse((self.workspace / "missing").exists())
+
+    def test_failed_database_setup_closes_the_connection(self):
+        adapter = WorkspaceAdapter(self.context, self.workspace, journal_root=self.journal)
+        adapter._initialize()
+        with patch("sqlite3.connect") as create:
+            create.return_value.execute.side_effect = OSError("init")
+            with self.assertRaises(OSError):
+                adapter._connect()
+            create.return_value.close.assert_called_once_with()
 
     def test_directory_cursor_covers_the_tail_and_detects_scope_or_directory_changes(self):
         session = self.session()

@@ -388,14 +388,15 @@ def execute(chats, actor, action, args, op=None):
         _COMMANDS[action].validate(args)
     elif args:
         raise ValueError("Invalid collaboration lookup")
-    mutation = action == "lookup" or _COMMANDS[action].mutating
-    if mutation:
+    mutating = action != "lookup" and _COMMANDS[action].mutating
+    requires_operation_id = mutating or action == "lookup"
+    if requires_operation_id:
         _ID.validate(op)
     elif op is not None:
         raise ValueError("Unexpected collaboration operation")
-    with chats._database() as db:
+    with chats._database(snapshot=not mutating) as db:
         now = chats.clock()
-        if mutation:
+        if requires_operation_id:
             prior = db.execute("SELECT * FROM offer_receipts WHERE operation_id=?", (op,)).fetchone()
             if action == "lookup":
                 if prior is None or prior["actor_id"] != actor:
@@ -420,7 +421,7 @@ def execute(chats, actor, action, args, op=None):
                 if reason := chats._storage_block(db, 65536, 4):
                     return _reply(reason=reason)
             reply = _offer(chats, db, actor, args, op, now)
-        if mutation and reply["status"] == "known":
+        if mutating and reply["status"] == "known":
             reply["result"].update(operation_id=op, actor_id=actor)
             db.execute("INSERT INTO offer_receipts VALUES (?,?,?,?)",
                        (op, actor, fingerprint, canonical(reply["result"])))

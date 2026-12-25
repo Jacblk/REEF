@@ -75,7 +75,11 @@ member-initiated request; that path requires `approve_member_birth` and never
 uses the human-birth fallback. After a passing re-check, Core commits
 through the member registry without requiring an external model provider or OAuth
 credential; the backend is never that caller. Final birth commits execute
-globally serially under one birth queue lock. Core checks the member revision
+serially under an approval guard. A creator guard coordinates departure, and
+a request-bound file lock identifies the active registration. Core releases
+the queue during review and registration so unrelated drafts and status
+queries can proceed. It rechecks the queue and ledger revisions after review
+and checks the member revision
 when committing a reviewed decision. Retries of a completed operation with
 identical inputs return its original receipt. A sealed member stays sealed.
 The record reports termination decided separately from execution confirmed
@@ -395,10 +399,13 @@ Stage-B re-check on Core's deterministic rule-based fallback
 approval, approves a member stop request, or skips a required Stage-B fact.
 
 `CORE_ROOT` refers to an existing operator-owned Core profile. Set
-`DECISION_ENDPOINT` to the model service's numeric loopback HTTP endpoint on that
-same host. The adapter appends `/v1/decision`; it accepts no remote host, proxy,
-redirect, credential or automatic retry. The service is configured independently
-of the member `BrainConnection` provider routes.
+`DECISION_ENDPOINT` to `unix:///absolute/path/to/decision.sock` on that same
+host. The adapter uses HTTP over the Unix socket for `/v1/decision` and
+`/health`. Core and Laya verify each other's Linux UID before exchanging data.
+The service is configured independently of member `BrainConnection` routes.
+The client still supports explicit numeric loopback HTTP endpoints for
+legacy backends. Do not expose such a backend to untrusted guests. No
+connection automatically falls back from a Unix socket to TCP.
 
 The operator remains responsible for the projection's disclosure authority and
 for deriving candidates from current hard constraints. Neither interface reads
@@ -537,12 +544,20 @@ snapshot_download(
 PY
 ```
 
-Model download is a provisioning step. Normal startup and inference run offline:
+Model download is a provisioning step. Normal startup and inference run offline.
+When upgrading, stop the old TCP listener and replace `--port` with `--socket`.
+Run both processes under the same account. Use a canonical, owner-only
+directory and a short absolute socket path (under 108 bytes, without spaces).
+Pass the exported endpoint to Core when it starts.
 
 ```sh
+test -n "$XDG_RUNTIME_DIR" || exit 1
+install -d -m 0700 "$XDG_RUNTIME_DIR/reef-laya"
+export DECISION_ENDPOINT="unix://$XDG_RUNTIME_DIR/reef-laya/decision.sock"
+export REEF_DECISION_ENDPOINT="$DECISION_ENDPOINT"
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
   "$LAYA_DEPLOY_ROOT/venv/bin/python" -B tools/laya_service.py \
-  --model-path "$LAYA_DEPLOY_ROOT/model" --port "$DECISION_PORT" --threads 2
+  --model-path "$LAYA_DEPLOY_ROOT/model" --socket "$XDG_RUNTIME_DIR/reef-laya/decision.sock" --threads 2
 ```
 
 [reef-laya.service.example](../tools/reef-laya.service.example) is the user
@@ -561,14 +576,14 @@ deployment; retain the actual observed model identity in evidence.
 
 ## Paired decision checks
 
-Run the following against a separately provisioned loopback Laya service
+Run the following against a separately provisioned private Laya service
 with the pinned model. No Core profile, personal data or live activities
 are used. The [runner](../tools/evaluate_laya_decisions.py) makes 32
 synthetic judgments across 16 cases and ten decision purposes. It does
 not execute the selected actions.
 
 ```sh
-python -I -B tools/evaluate_laya_decisions.py --endpoint http://127.0.0.1:8765
+python -I -B tools/evaluate_laya_decisions.py --endpoint "$DECISION_ENDPOINT"
 ```
 
 The cases cover voluntary short pauses, competing claims on shared capacity,
@@ -592,7 +607,7 @@ can let unwanted activity continue. Resuming an uncertain send can incur
 another charge if the journal checks are bypassed. Review these failures
 individually. Exit zero means all proposed labels matched in both orders.
 A disagreement or abstention returns one. The labels are examples for
-review, with no runtime authority. The loopback fixture in the test suite
+review, with no runtime authority. The local socket fixture in the test suite
 deliberately favors the first option to exercise scoring. Measuring model
 quality requires real model output and representative cases with independent
 labels. The CPU benchmark below measures latency and memory.

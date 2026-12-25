@@ -1,8 +1,23 @@
 """Bound DNS, connection attempts, TLS, headers and streaming reads."""
 
 import socket
+import sqlite3
 import threading
 import time
+
+
+def read_observer(callback, *args):
+    """Recheck a transient SQLite reader collision once, never a handoff or POST."""
+    try:
+        return callback(*args)
+    except sqlite3.OperationalError as error:
+        code = getattr(error, "sqlite_errorcode", None)
+        if code is None:
+            if str(error) not in ("database is locked", "database table is locked"):
+                raise
+        elif code & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+    return callback(*args)
 
 
 class RequestClock:
@@ -65,7 +80,7 @@ class RequestClock:
         if self.interrupted is None:
             return
         try:
-            if not self.interrupted():
+            if not read_observer(self.interrupted):
                 return
             unavailable = False
         except Exception:

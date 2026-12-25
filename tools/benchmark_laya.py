@@ -56,7 +56,7 @@ def local_address(endpoint):
     return str(address), port
 
 
-def read_health(endpoint, timeout_seconds):
+def _http_health(endpoint, timeout_seconds):
     host, port = local_address(endpoint)
     connection = http.client.HTTPConnection(host, port, timeout=timeout_seconds)
     try:
@@ -65,22 +65,30 @@ def read_health(endpoint, timeout_seconds):
         raw = response.read(8193)
         if response.status != 200 or len(raw) > 8192:
             raise MeasurementError("health_response_unavailable")
-        health = json.loads(raw)
-        if (type(health) is not dict or health.get("ready") is not True
-                or type(health.get("pid")) is not int or health["pid"] <= 0
-                or type(health.get("model")) is not dict
-                or type(health.get("device")) is not str
-                or type(health.get("threads")) is not int or health["threads"] <= 0):
-            raise MeasurementError("health_response_invalid")
-        if "startup_seconds" in health and (type(health["startup_seconds"]) not in (int, float)
-                or not math.isfinite(health["startup_seconds"]) or health["startup_seconds"] < 0):
-            raise MeasurementError("health_startup_seconds_invalid")
-        if "warmed_up" in health and type(health["warmed_up"]) is not bool:
-            raise MeasurementError("health_warmed_up_invalid")
-        return {**{key: health[key] for key in DEPLOYMENT_FIELDS},
-                "startup_seconds": health.get("startup_seconds"), "warmed_up": health.get("warmed_up")}
+        return json.loads(raw)
     finally:
         connection.close()
+
+
+def read_health(endpoint, timeout_seconds):
+    if endpoint.startswith("unix://"):
+        from reef.core import LocalDecisionAdapter
+        health = LocalDecisionAdapter(endpoint, timeout_seconds=timeout_seconds).health()
+    else:
+        health = _http_health(endpoint, timeout_seconds)
+    if (type(health) is not dict or health.get("ready") is not True
+            or type(health.get("pid")) is not int or health["pid"] <= 0
+            or type(health.get("model")) is not dict
+            or type(health.get("device")) is not str
+            or type(health.get("threads")) is not int or health["threads"] <= 0):
+        raise MeasurementError("health_response_invalid")
+    if "startup_seconds" in health and (type(health["startup_seconds"]) not in (int, float)
+            or not math.isfinite(health["startup_seconds"]) or health["startup_seconds"] < 0):
+        raise MeasurementError("health_startup_seconds_invalid")
+    if "warmed_up" in health and type(health["warmed_up"]) is not bool:
+        raise MeasurementError("health_warmed_up_invalid")
+    return {**{key: health[key] for key in DEPLOYMENT_FIELDS},
+            "startup_seconds": health.get("startup_seconds"), "warmed_up": health.get("warmed_up")}
 
 
 def proc_stat(path):
@@ -296,7 +304,7 @@ def bounded_samples(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--endpoint", required=True, help="Numeric loopback URL of an already running service.")
+    parser.add_argument("--endpoint", required=True, help="Private unix:///path/to/decision.sock endpoint")
     parser.add_argument("--output", type=Path, required=True, help="New JSON report path; existing files are preserved.")
     parser.add_argument("--samples", type=bounded_samples, default=20)
     parser.add_argument("--timeout-seconds", type=float, default=30)

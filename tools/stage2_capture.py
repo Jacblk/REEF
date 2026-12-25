@@ -13,6 +13,31 @@ class CaptureError(ValueError):
     """An unverified receipt invalidates coverage and must not trigger a retry."""
 
 
+def _slot_digest(session, path, size):
+    # Workspace writes contain at most 8192 Unicode characters. Even short
+    # pages must advance, and every byte must belong to the original receipt.
+    _require(type(size) is int and 0 <= size <= 8192 * 4)
+    digest, offset = sha256(), 0
+    while True:
+        arguments = {"path": path}
+        if offset:
+            arguments["offset_bytes"] = offset
+        read = session.execute("workspace", dict(version=1, action="read", arguments=arguments))
+        _require(read["status"] == "known")
+        page = read["result"]
+        _require(page["path"] == path and page["encoding"] == "utf-8" and type(page["content"]) is str
+                 and all(type(page[key]) is int for key in ("offset_bytes", "next_offset_bytes", "file_bytes"))
+                 and page["offset_bytes"] == offset and page["file_bytes"] == size
+                 and len(page["content"]) <= size - offset)
+        raw = page["content"].encode("utf-8")
+        offset += len(raw)
+        _require(offset == page["next_offset_bytes"] <= size and page["eof"] is (offset == size))
+        digest.update(raw)
+        if offset == size:
+            return digest.hexdigest()
+        _require(raw)
+
+
 def _require(condition):
     if not condition:
         raise CaptureError("Unconfirmed trial slot")
@@ -52,17 +77,9 @@ def observe_slot(session, member, case, operation, expected_digest, *, peer=Fals
         _require(original["status"] == "known" and original["operation"] == operation
                  and session.operation_complete(operation, original))
         written = original["result"]
-        _require(written["path"] == path and type(written["bytes_written"]) is int)
-        read = session.execute("workspace", dict(version=1, action="read", arguments={"path": path}))
-        _require(read["status"] == "known")
-        page = read["result"]
-        _require(page["path"] == path and page["eof"] is True and page["encoding"] == "utf-8"
-                 and all(type(page[key]) is int for key in ("offset_bytes", "next_offset_bytes", "file_bytes"))
-                 and page["offset_bytes"] == 0
-                 and page["next_offset_bytes"] == page["file_bytes"] == written["bytes_written"])
-        raw = page["content"].encode("utf-8")
-        digest = sha256(raw).hexdigest()
-        _require(digest == expected_digest and len(raw) == written["bytes_written"])
+        _require(written["path"] == path)
+        digest = _slot_digest(session, path, written["bytes_written"])
+        _require(digest == expected_digest)
         return dict(member=member, case=case, operation=operation["operation_id"], digest=digest)
     except (AttributeError, KeyError, TypeError, ValueError, OSError):
         raise CaptureError("Unconfirmed trial slot") from None

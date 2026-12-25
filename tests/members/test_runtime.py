@@ -63,6 +63,80 @@ os._exit(0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 0)
         self.assertEqual(self.runtime.observe(self.member, operation)["state"], "not_started")
 
+    def test_precommit_exit_and_live_writer_allow_only_committed_inspection(self):
+        self.runtime.prepare(self.member, self.seed, self.binding)
+        path = self.root / self.member / "private.sqlite"
+        journal = path.with_name(path.name + "-journal")
+        changed = "UPDATE meta SET version=2"
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute(changed)
+            self.assertTrue(self.runtime.inspect_prepared(self.member, self.binding))
+            self.assertTrue(writer.in_transaction)
+            writer.rollback()
+        subprocess.run([sys.executable, "-IB", "-c", """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute(sys.argv[2])
+os._exit(0)
+""", str(path), changed], check=True)
+        self.assertGreater(journal.stat().st_size, 512)
+        self.assertEqual(journal.read_bytes()[:12], bytes(12))
+        before = path.read_bytes(), journal.read_bytes()
+        with patch("subprocess.Popen", side_effect=AssertionError("No launch")):
+            self.assertTrue(self.runtime.inspect_private_state(self.member, self.binding)["healthy"])
+            self.assertEqual(self.runtime.observe(self.member, uuid4().hex)["state"], "not_started")
+            for _ in range(2):
+                self.assertTrue(self.runtime.recover_prepared(self.member, self.binding))
+        self.assertEqual((path.read_bytes(), journal.read_bytes()), before)
+
+    def test_preparation_accepts_empty_or_header_only_journals_but_preserves_truncated_records(self):
+        self.runtime.prepare(self.member, self.seed, self.binding)
+        path = self.root / self.member / "private.sqlite"
+        journal = path.with_name(path.name + "-journal")
+        main = path.read_bytes()
+        page = int.from_bytes(main[16:18], "big")
+        page = 65536 if page == 1 else page
+
+        def header(count):
+            fields = (count, 12345, len(main) // page, 512, page)
+            return bytes.fromhex("d9d505f920a163d7") + b"".join(i.to_bytes(4, "big") for i in fields) + bytes(484)
+
+        for raw in (b"", bytes(512), header(0), header(0xffffffff), header(1), b"truncated"):
+            with self.subTest(size=len(raw), count=raw[8:12]):
+                journal.write_bytes(raw)
+                journal.chmod(0o600)
+                if raw in (b"", bytes(512)):
+                    self.assertTrue(self.runtime.inspect_prepared(self.member, self.binding))
+                    self.assertTrue(self.runtime.inspect_private_state(self.member, self.binding)["healthy"])
+                else:
+                    with self.assertRaises(ValueError):
+                        self.runtime.inspect_prepared(self.member, self.binding)
+                if raw in (header(1), b"truncated"):
+                    with self.assertRaises(ValueError):
+                        self.runtime.recover_prepared(self.member, self.binding)
+                    self.assertEqual(journal.read_bytes(), raw)
+                else:
+                    self.assertTrue(self.runtime.recover_prepared(self.member, self.binding))
+                self.assertEqual(path.read_bytes(), main)
+
+    def test_concurrent_journal_retirement_rechecks_private_files(self):
+        self.runtime.prepare(self.member, self.seed, self.binding)
+        path = self.root / self.member / "private.sqlite"
+        journal = path.with_name(path.name + "-journal")
+        resolve = Path.resolve
+        for read in (self.runtime.inspect_prepared, self.runtime.recover_prepared):
+            with closing(sqlite3.connect(path)) as writer:
+                writer.execute("UPDATE meta SET version=2")
+
+                def retire(item, *args, **kwargs):
+                    if item == journal and writer.in_transaction:
+                        writer.rollback()
+                    return resolve(item, *args, **kwargs)
+
+                with patch.object(Path, "resolve", retire):
+                    self.assertTrue(read(self.member, self.binding))
+                self.assertFalse(writer.in_transaction)
+
     def test_recovery_never_uses_an_unsafe_or_orphaned_journal(self):
         path, journal = self.spilled_journal()
         raw = journal.read_bytes()

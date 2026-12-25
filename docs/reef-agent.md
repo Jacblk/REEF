@@ -179,7 +179,14 @@ budget. The separate operator CLI for host filesystem tools keeps its own
 
 Embeddings can bound model steps, context bytes, response bytes, elapsed
 time and observed token usage. Checking usage before the next action cannot
-prevent a provider response from exceeding a local limit. Model request
+prevent a provider response from exceeding a local limit. A new standalone
+turn with no explicit response budget uses the same
+[automatic byte budgets](model-authentication.md#automatic-response-budgets)
+as Core. Omission of `request_policy` keeps the original single-attempt
+behavior. An explicit standalone `max_response_bytes` connection option
+keeps the legacy body-only behavior. To override all three layers, pass
+`ModelRequestPolicy(max_response_bytes=64 * 1024**2, max_event_bytes=12 * 1024**2, max_result_bytes=24 * 1024**2, max_retries=0)`
+to `ReefAgentBackend` as `request_policy`. Model request
 deadlines and [member-managed guest commands](core-habitats.md#guest-execution)
 have separate lifetimes. Automatic compaction is opt-in.
 
@@ -208,6 +215,15 @@ present. The default five percent headroom accounts for instructions, tools and
 model output. There is no fixed byte trigger, fixed replacement size or separate
 per-turn compaction-count limit. [Core configuration](core-habitats.md#configure-context-compaction)
 explicitly enables the policy for new turns.
+
+Standalone `max_context_bytes` can reach the same 32 MiB request ceiling
+as Core. This limit is separate from the response budget.
+`InputBudgetPolicy` charges one token per UTF-8 byte by default. A trusted
+caller with measurements for its tokenizer can set `ascii_bytes_per_token`
+to an integer from 1 to 4 for English and JSON-heavy input. Larger values
+can underestimate tokens. Non-ASCII bytes, item framing, the response
+reserve and the serialized request byte limit retain their original rules.
+The estimate is saved with the turn. It does not change recorded usage.
 
 Current context usage is distinct from cumulative task usage. Reef uses the last
 confirmed provider input-plus-output count for the corresponding history prefix,

@@ -96,6 +96,15 @@ class Session:
         commands = {action: spec.describe() for action, spec in adapter.commands.items()
                     if (spec.lookup_argument is None or lookup_allowed) and self._allowed(name, action, None)
                     and self._applicable(adapter, action)}
+        # A stateful adapter can filter the authorized catalog against one
+        # observation. Never cache a filter across descriptions or execution.
+        visible = getattr(adapter, "applicable_actions", None)
+        if commands and callable(visible):
+            try:
+                selected = frozenset(visible(frozenset(commands)))
+                commands = {key: spec for key, spec in commands.items() if key in selected}
+            except Exception:
+                commands = {}
         if not commands and not lookup_allowed:
             return None
         return {"name": name, "version": adapter.version, "commands": commands,
@@ -191,6 +200,20 @@ class Session:
             return response("rejected", "not_authorized")
         return self._observe(lambda: adapter.lookup(ref["operation_id"]), ref,
                              getattr(adapter, "lookup_fields", None))
+
+    def operation_refused(self, operation_ref, outcome):
+        """Classify a recorded original refusal. A denied lookup alone proves nothing."""
+        try:
+            ref, adapter = self._operation_ref(operation_ref)
+            observed = json_copy(outcome)
+            if (type(observed) is not dict or observed.get("status") != "rejected"
+                    or observed.get("operation") != ref or observed.get("result") is not None
+                    or type(observed.get("reason")) is not str):
+                return False
+            hook = getattr(adapter, "operation_refused", None)
+            return callable(hook) and hook(ref["operation_id"], observed) is True
+        except Exception:
+            return False
 
     def operation_complete(self, operation_ref, outcome):
         """Ask the trusted adapter to classify an already authorized observation.

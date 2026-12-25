@@ -136,6 +136,8 @@ elif command == "exec":
         answer = reply(prompt)
     emit({"type": "thread.started", "thread_id": "thread-fixture"})
     emit({"type": "turn.started"})
+    if mode == "large-event":
+        emit({"type": "item.updated", "item": {"type": "reasoning", "text": "x" * 1024**2}})
     if mode == "command":
         emit({"type": "item.completed", "item": {"type": "command_execution", "command": "local", "status": "in_progress"}})
         time.sleep(2)

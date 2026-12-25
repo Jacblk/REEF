@@ -1,10 +1,14 @@
 """Member-initiated maintenance stays available without a healthy guest."""
 
 import json
+import os
+import socket
+import struct
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from reef.core import GuestChannel
 from tests.core import test_runtime as fixtures
 
 
@@ -135,6 +139,77 @@ class MemberHabitatTests(unittest.TestCase):
             self.assertEqual(stream.read(14), b"fixture-volume")
         self.assertEqual(self.channels, [])
         self.assertEqual(len(self.driver.launches), 1)
+
+    def test_one_habitat_observation_per_description_refreshed_on_next_call(self):
+        member = self.member()
+        session = self.core.workspace(member, discover=False)
+        with patch.object(self.core, "execute", wraps=self.core.execute) as execute:
+            for expected in (1, 2):
+                description = next(item for item in session.describe() if item["name"] == "habitat")
+                self.assertIn("stop", description["commands"])
+                reads = [call for call in execute.call_args_list if call.args[:2] == ("habitats", "read")]
+                self.assertEqual(len(reads), expected)
+
+    def test_confirmed_no_send_can_be_authorized_again_with_only_the_same_arguments(self):
+        from unittest.mock import Mock
+        member = self.member()
+        gate = Mock()
+        gate.guest_send.return_value = False
+        self.core._dispatch_control = gate
+        session = self.core.workspace(member)
+        operation = command("write", path="note", content="authorized")
+        denied = session.execute("workspace", operation)
+        self.assertEqual(denied["reason"], "dispatch_admission_denied")
+        self.assertNotIn("execute", self.channels[-1]["methods"])
+        self.assertEqual(session.lookup(denied["operation"]), denied)
+        gate.guest_send.return_value = True
+        conflict = {**operation, "arguments": {"path": "other", "content": "different"}}
+        self.assertEqual(session.execute("workspace", conflict)["reason"], "operation_conflict")
+        done = session.execute("workspace", operation)
+        self.assertEqual(done["status"], "known", done)
+        self.assertEqual(session.execute("workspace", operation), done)
+        self.assertEqual(self.channels[-1]["methods"].count("execute"), 1)
+        self.assertEqual(gate.guest_send.call_count, 2)
+
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED"), "Linux guest channel peer identity")
+    def test_native_channel_verifies_once_and_distinguishes_no_socket_from_lost_reply(self):
+        member = self.member()
+        allocation = self.core.habitats.allocation(self.core.context, member)
+        self.factories["channel_factory"] = GuestChannel
+        core = self.reopen()
+        with patch.object(GuestChannel, "hello", return_value=self.services[member].context):
+            session = core.workspace(member)
+        operation = command("write", path="note", content="once")
+        with patch.object(core.habitats, "verify", wraps=core.habitats.verify) as verify:
+            absent = session.execute("workspace", operation)
+            self.assertEqual(verify.call_count, 1)
+            self.assertEqual((absent["status"], absent["reason"]), ("rejected", "guest_unavailable"))
+            self.assertEqual(session.lookup(absent["operation"]), absent)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            from reef._foundation import unix_socket_address
+            with unix_socket_address(allocation.control_path) as address:
+                listener.bind(address)
+            with patch("reef.core._impl.guest.socket.socket") as create:
+                peer = create.return_value.__enter__.return_value
+                peer.getsockopt.return_value = struct.pack("3i", allocation.pid, os.getuid(), os.getgid())
+                peer.recv.side_effect = TimeoutError
+                self.assertEqual(session.execute("workspace", operation)["status"], "unknown")
+                self.assertEqual(session.execute("workspace", operation)["status"], "unknown")
+                methods = [json.loads(call.args[0])["method"] for call in peer.sendall.call_args_list]
+                self.assertEqual(methods, ["execute", "lookup"])
+
+    def test_guest_rejection_has_a_durable_receipt_and_does_not_redeliver(self):
+        member = self.member()
+        session = self.core.workspace(member)
+        operation = command("write", path="../outside", content="refuse")
+        rejected = session.execute("workspace", operation)
+        self.assertEqual((rejected["status"], rejected["reason"]), ("rejected", "invalid_workspace_path"))
+        recovered = self.reopen().workspace(member)
+        self.assertEqual(recovered.lookup(rejected["operation"]), rejected)
+        self.assertTrue(recovered.operation_refused(rejected["operation"], rejected))
+        self.assertFalse(recovered.operation_refused(rejected["operation"], {**rejected, "reason": "unrelated"}))
+        self.assertEqual(recovered.execute("workspace", operation), rejected)
+        self.assertNotIn("execute", self.channels[-1]["methods"])
 
     def test_restore_does_not_replay_sent_effects_even_if_the_guest_journal_is_lost(self):
         member = self.member()

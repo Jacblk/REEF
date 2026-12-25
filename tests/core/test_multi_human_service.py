@@ -114,6 +114,87 @@ class MultiHumanServiceTests(unittest.TestCase):
         self.assertTrue(member_id)
         return req_id, member_id
 
+    def test_departure_and_direct_control_release_the_admission_deadline_after_commit(self):
+        from reef._foundation import sqlite_busy_timeout
+        from reef.core._impl import domain_receipts
+
+        core = self._new_core()
+        observed = []
+
+        def settlement(*args):
+            observed.append((domain_receipts.settling(), sqlite_busy_timeout(5)))
+            return {"phase": "purging_members"}
+
+        with CoreService(core) as service:
+            alice = self._add_human(service, "Alice", 2001)
+            bob = self._add_human(service, "Bob", 2002)
+            self._configure_human_mailbox(service, alice, "alice@example.com")
+            _, member = self._birth_member(service, alice, "Personal")
+            with patch.object(core._decisions, "_interrupt", side_effect=settlement):
+                held = service.request_as(alice, "lifecycle_control", member_id=member, operation_id=_op(),
+                    action="suspend", scope="member_execution", reason="Pause", expires_at_ns=self.now_ns + 60_000_000_000)
+                self.assertEqual(held["status"], "known", held)
+            with patch.object(core, "execute_departure", side_effect=settlement):
+                preview = service.request("human_remove_preview", human_id=bob)["result"]
+                removed = service.request("human_remove", human_id=bob, operation_id=_op(),
+                                          confirmation=preview["confirmation"])
+                self.assertEqual(removed["status"], "known", removed)
+                leave = service.request_as(alice, "human_leave_request")["result"]
+                confirm = dict(confirmation=leave["confirmation"], operation_id=_op())
+                for _ in range(2):
+                    left = service.request_as(alice, "human_leave_confirm", **confirm)
+                    self.assertEqual(left["status"], "known", left)
+                    self.assertEqual(service.request_as(alice, "humans")["reason"], "human_not_authorized")
+            self.assertEqual(observed, [(True, 5)] * 4)
+
+    def test_managed_account_wait_does_not_block_an_unrelated_member_creation(self):
+        core = self._new_core()
+        entered, release = threading.Event(), threading.Event()
+
+        def broker(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(8))
+            return {"status": "unknown", "result": None, "reason": "broker_wait"}
+
+        with CoreService(core) as service, ThreadPoolExecutor(max_workers=2) as workers:
+            service.request("connection_register", connection_id="shared", provider="DeepSeek", model="deepseek-chat")
+            with patch.object(core.access, "host", side_effect=broker):
+                pending = workers.submit(service.request, "human_provision", display_name="Alice",
+                                         login_name="alice", operation_id=_op())
+                try:
+                    self.assertTrue(entered.wait(3))
+                    created = service._dispatch(core.humans.admin_id, "member_create",
+                        dict(display_name="Operator", initial_note="Hello", connection_id="shared", operation_id=_op()),
+                        time.monotonic() + 1.5)
+                    self.assertEqual(created["status"], "known", created)
+                finally:
+                    release.set()
+                self.assertEqual(pending.result()["status"], "unknown")
+
+    def test_slow_habitat_and_chat_reads_do_not_hold_the_service_lock(self):
+        core = self._new_core()
+        with CoreService(core) as service, ThreadPoolExecutor(max_workers=1) as workers:
+            for action, args, target in (("habitat", {"member_id": _op()}, "execute"),
+                                         ("conversations", {"cursor": ""}, "chat")):
+                entered, release = threading.Event(), threading.Event()
+
+                def blocked(*args, **kwargs):
+                    entered.set()
+                    self.assertTrue(release.wait(8))
+                    return {"status": "unknown", "result": None, "reason": "unavailable"}
+
+                intercept = (patch.object(core, target, side_effect=blocked) if target == "execute" else
+                             patch("reef.core._impl.chat.handle", side_effect=blocked))
+                with self.subTest(action=action), intercept:
+                    pending = workers.submit(service.request, action, **args)
+                    try:
+                        self.assertTrue(entered.wait(3))
+                        result = service._dispatch(core.humans.admin_id, "humans", {}, time.monotonic() + 1)
+                        self.assertEqual(result["status"], "known", result)
+                    finally:
+                        release.set()
+                    self.assertEqual(pending.result()["status"], "unknown")
+
     def test_id_only_recovery_of_decisions_and_people_is_owner_scoped_and_redacted(self):
         core = self._new_core()
         registration, request_id, approval, control = _op(), _op(), _op(), _op()

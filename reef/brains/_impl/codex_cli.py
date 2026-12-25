@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from reef._client_process import ClientProcess, trusted_client
+from reef._client_process import ClientLineTooLarge, ClientProcess, trusted_client
 from reef._foundation import digest, safe_directory, trusted_ancestors
 from reef.brains.contracts import ClientPreflightInterrupted, ModelRequestBlocked, ModelStepError, valid_model_name
 from .auth import AuthRequired
@@ -185,8 +185,8 @@ class _Client(ClientProcess):
                     data = data[self.process.stdin.write(data) or 0:]
         self.process.stdin.close()
 
-    def execute(self, model, effort, prompt, limit):
-        self.remaining_bytes = limit
+    def execute(self, model, effort, prompt, limit, event_limit):
+        remaining = limit
         args = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
                 "--ignore-rules", "--sandbox", "read-only", "--color", "never", "-m", model]
         if effort is not None:
@@ -199,10 +199,16 @@ class _Client(ClientProcess):
         try:
             while True:
                 try:
-                    raw = self.line(min(self.remaining_bytes, 1048576))
+                    # An exact-size final record still needs an EOF check.
+                    raw = self.line(max(1, min(remaining, event_limit)))
+                except ClientLineTooLarge:
+                    reason = "model_event_too_large" if event_limit < remaining else "model_response_too_large"
+                    raise ModelStepError(reason, uncertain=True, delivery="response_received") from None
                 except ConnectionError:
                     break
-                self.remaining_bytes -= len(raw)
+                if len(raw) > remaining:
+                    raise ModelStepError("model_response_too_large", uncertain=True, delivery="response_received")
+                remaining -= len(raw)
                 if not raw.strip():
                     continue
                 event = json.loads(raw, object_pairs_hook=_json_object, parse_constant=_invalid_number)
@@ -316,7 +322,8 @@ class CodexCLI:
                     client.response_clock = getattr(check, "response_clock", None)
                     client.remaining()
                     sent = True
-                    return client.execute(model, effort, data, limit)
+                    # Older turn snapshots used the original 1 MiB line budget.
+                    return client.execute(model, effort, data, limit, check.max_event_bytes or 1048576)
             except ModelRequestBlocked as error:
                 code = {"codex_account_mismatch": "unauthorized", "codex_chatgpt_required": "unauthorized",
                         "codex_cli_login_required": "unauthorized"}.get(error.reason)

@@ -98,6 +98,21 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(caught.exception.reason, reason)
             self.assertEqual(core.registered_connection_ids(), before)
 
+    def test_chat_presets_allow_all_explicit_adapter_encodings_unless_restricted(self):
+        from dataclasses import replace
+        from reef.core._impl.api_providers import effort_choices, validate_api_route
+
+        rows = [row for row in API_KEY_PROVIDERS if row.protocol == "openai-chat"]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(effort_choices(row.protocol, row), ChatToolsModel.reasoning_efforts)
+            limited = replace(row, reasoning_efforts=("low",))
+            self.assertEqual(effort_choices(row.protocol, limited), ("low",))
+            for effort in ChatToolsModel.reasoning_efforts:
+                route = dict(provider=row.provider, endpoint=row.endpoint, auth_method=row.auth_method,
+                             model=row.default_model or "demo", effort_mode="explicit", reasoning_effort=effort)
+                self.assertEqual(validate_api_route(route, API_KEY_PROVIDERS), "openai-chat")
+
     def test_new_and_legacy_messages_routes_keep_distinct_effort_contracts(self):
         core = self.open()
         core.register_api_key("selected", "Anthropic", reasoning_effort="high")

@@ -10,7 +10,7 @@ import sqlite3
 import stat
 from uuid import uuid4
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 from reef.brains import ModelRequestPolicy
 from .accounts import identifier, replace_metadata
 from .recovery_io import _json as _strict_json
@@ -179,7 +179,7 @@ def _fingerprint(path):
 def _database(path, *, write=False):
     identity = _private(path)[:2]
     check_sqlite_sidecars(path)
-    db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None)
+    db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=sqlite_busy_timeout(5))
     try:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA synchronous=EXTRA")
@@ -329,7 +329,7 @@ def inspect_records(root, bootstrap):
     before = _fingerprint(path)
     if before is None:
         raise PermissionError("Connection store needs exclusive recovery")
-    db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
+    db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=sqlite_busy_timeout(5))
     try:
         db.execute("PRAGMA trusted_schema=OFF")
         records = _read(db, bootstrap)

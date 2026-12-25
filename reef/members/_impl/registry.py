@@ -66,6 +66,7 @@ class MemberRegistry:
             pass
         path.chmod(0o600)
         with closing(sqlite3.connect(path, isolation_level=None)) as database:
+            database.execute("PRAGMA trusted_schema=OFF")
             database.execute("PRAGMA synchronous=FULL")
             database.executescript("""
                 BEGIN IMMEDIATE;

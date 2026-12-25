@@ -12,7 +12,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from reef._foundation import allocated_storage, canonical, check_sqlite_sidecars, digest, safe_directory
+from reef._foundation import allocated_storage, canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
 from .accounts import identifier
 from .control_storage import headroom
 from .recovery_io import _json, _private, _read, _sync, _write
@@ -88,7 +88,7 @@ def _connect(folder, *, write=False):
     _private(path)
     check_sqlite_sidecars(path)
     mode = "rw" if write else "ro"
-    with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=1)) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=sqlite_busy_timeout(1))) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA foreign_keys=ON")

@@ -7,7 +7,7 @@ verify every required fact and log fallback explicitly; member stop requests
 are never approved by fallback. No fallback creates, deletes, or copies.
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 import re
@@ -17,7 +17,7 @@ import threading
 import unicodedata
 from weakref import WeakValueDictionary
 
-from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
+from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout, status_lock
 from reef._state_storage import sync_directory
 
 from .birth_requests import BirthRequestStore
@@ -130,7 +130,7 @@ class DecisionExecutor:
         self.births = BirthRequestStore(
             root, model, clock=clock, principal=principal, commit_birth=commit_birth,
             check_capacity=check_birth_capacity or default_birth_capacity,
-            lock=self._member_lock("birth:global"),
+            lock_for=self._member_lock,
             actor_validator=self._actor,
             reminder_sender=birth_reminder_sender,
             lookup_birth=lookup_birth,
@@ -469,13 +469,13 @@ class DecisionExecutor:
                 raise ValueError("Unexpected Stage A reference")
             stage_a_id = self._identifier(stage_a_id, "Stage A")
         if action in _BIRTH_ACTIONS and action != "edit_birth":
-            with self._member_lock("birth:global"):
+            with status_lock(self._member_lock("birth:global")):
                 self._ensure()
-                return self._execute_birth(
-                    action, operation_id, actor=actor, name=name, note=note,
-                    reason=reason, intent=intent, request_id=request_id,
-                    reviewer_note=reviewer_note, request=request, channel=channel,
-                )
+            return self._execute_birth(
+                action, operation_id, actor=actor, name=name, note=note,
+                reason=reason, intent=intent, request_id=request_id,
+                reviewer_note=reviewer_note, request=request, channel=channel,
+            )
         fingerprint = digest({
             "action": action, "actor": normalized, "member_id": member_id, "name": name,
             "note": note, "reason": reason, "scope": scope, "expires_at_ns": expires_at_ns,
@@ -499,9 +499,13 @@ class DecisionExecutor:
         lock = self._member_lock(key)
         # Never queue a second confirmation that could outlive an intervening
         # stop and then start its review against the new member revision.
-        if not lock.acquire(blocking=action != "termination_stage_b"):
-            return _reply("unknown", reason="termination_review_busy")
-        try:
+        with ExitStack() as locks:
+            if action == "termination_stage_b":
+                if not lock.acquire(blocking=False):
+                    return _reply("unknown", reason="termination_review_busy")
+                locks.callback(lock.release)
+            else:
+                locks.enter_context(status_lock(lock))
             self._ensure()
             # Priority and routine queues can run concurrently, even on different
             # Core instances. Bind the ID before either can invoke a backend or
@@ -569,14 +573,13 @@ class DecisionExecutor:
 
             # Only the original caller can interrupt. If the process exits here,
             # the committed control already records an unconfirmed interruption.
+            domain_receipts.admitted(operation_id)
             effect = result["result"] or {}
             if action in _CONTROLS and effect.get("effective"):
                 self._interrupt(effect)
                 with self._database(write=True) as db:
                     self._finish(db, operation_id, result)
             return result
-        finally:
-            lock.release()
 
     @staticmethod
     def _finish(db, operation_id, result):
@@ -1395,7 +1398,7 @@ class DecisionExecutor:
             "request": request, "hardware": hardware, "model": snapshot.get("model"),
             "reasoning_effort": snapshot.get("reasoning_effort"),
         })
-        with self._member_lock("birth:global"):
+        with self.births.member_review(creator_human_id) as outside_queue:
             prior, row = self.births.record_member_submission(
                 request, member_id=member_id, creator_human_id=creator_human_id,
                 hardware=hardware, snapshot=snapshot, operation_id=operation_id,
@@ -1406,9 +1409,7 @@ class DecisionExecutor:
             if row is None:
                 return _reply("rejected", reason="birth_request_not_found")
             if row["state"] in {"committed", "withdrawn", "rejected"}:
-                reply = self.births.lookup_member_submit(member_id, operation_id)
-                if reply["status"] != "unknown":
-                    return reply
+                return self.births.lookup_member_submit(member_id, operation_id)
             if row.get("approved_at_ns") is not None:
                 return self._finish_member_birth(row, operation_id, fingerprint)
             facts = {}
@@ -1419,22 +1420,33 @@ class DecisionExecutor:
                 return self.births.reject_member_request(
                     request_id, refusal, operation_id=operation_id, fingerprint=fingerprint,
                 )
-            judgment = self._ask(
-                "approve_member_birth",
-                {
-                    "action": "approve_member_birth",
-                    "request_id": request_id,
-                    "requested_by_member_id": member_id,
-                    "display_name": row.get("display_name"),
-                    "hardware": hardware,
-                    "model": snapshot.get("model"),
-                    "reasoning_effort": snapshot.get("reasoning_effort"),
-                    "pending_limit": facts.get("pending_limit"),
-                    "enrollment_admissible": facts.get("enrollment_admissible"),
-                },
-                (("approve_member_birth", "Approve this member-initiated birth after hard guardrails passed."),
-                 ("reject_member_birth", "Reject this member-initiated birth without creating a member.")),
-            )
+            revision = self._resource_revision()
+            with outside_queue():
+                judgment = self._ask(
+                    "approve_member_birth",
+                    {
+                        "action": "approve_member_birth",
+                        "request_id": request_id,
+                        "requested_by_member_id": member_id,
+                        "display_name": row.get("display_name"),
+                        "hardware": hardware,
+                        "model": snapshot.get("model"),
+                        "reasoning_effort": snapshot.get("reasoning_effort"),
+                        "pending_limit": facts.get("pending_limit"),
+                        "enrollment_admissible": facts.get("enrollment_admissible"),
+                    },
+                    (("approve_member_birth", "Approve this member-initiated birth after hard guardrails passed."),
+                     ("reject_member_birth", "Reject this member-initiated birth without creating a member.")),
+                    snapshot_revision="birth:global:ledger:" + str(revision),
+                )
+            current = self.births.member_request_row(request_id)
+            if (current is None or current["origin"] != "member" or current["submit_operation_id"] != operation_id
+                    or current["fingerprint"] != fingerprint):
+                return _reply("unknown", reason="birth_request_not_found")
+            if current["state"] != "submitted" or revision != self._resource_revision():
+                return self.births.reject_member_request(
+                    request_id, "decision_snapshot_changed", operation_id=operation_id, fingerprint=fingerprint,
+                )
             # Strict fail-closed: never fall back to a deterministic auto-commit.
             if judgment is None:
                 return self.births.reject_member_request(
@@ -1454,6 +1466,8 @@ class DecisionExecutor:
                     actor_role="core",
                 )
             approved = self.births.approve_member_request(request_id)
+            if approved is None:
+                return _reply("unknown", reason="decision_snapshot_changed")
             return self._finish_member_birth(approved, operation_id, fingerprint)
 
     def recover_member_births(self):
@@ -1463,7 +1477,7 @@ class DecisionExecutor:
         for row in self.births.incomplete_member_births():
             operation_id = row.get("submit_operation_id")
             fingerprint = self.births.member_operation_fingerprint(operation_id)
-            with self._member_lock("birth:global"):
+            with self.births.member_review(row["requester"]):
                 current = self.births.member_request_row(row["request_id"])
                 if current is None or current["state"] in {"committed", "withdrawn", "rejected"}:
                     continue
@@ -1477,7 +1491,8 @@ class DecisionExecutor:
         if self._complete_member_birth is None:
             return _reply("rejected", reason="member_birth_pipeline_unavailable")
         try:
-            result = self._complete_member_birth(row)
+            with self.births.member_pipeline(row["request_id"]):
+                result = self._complete_member_birth(row)
         except Exception:
             result = _reply("unknown", {
                 "request_id": row["request_id"], "birth_state": row["state"],

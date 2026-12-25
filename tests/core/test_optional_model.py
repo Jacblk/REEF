@@ -274,6 +274,13 @@ class OptionalModelCommandTests(unittest.TestCase):
         report = self.invoke(root, "request-status", "--connection", "b")["policy"]
         self.assertEqual(report["effective"]["max_result_bytes"], 2097152 + 4096)
         self.assertEqual(report["effective"]["max_event_bytes"], 2097152)
+        auto = execute("configure-request", "--connection", "b", "--clear-max-response-bytes",
+                       "--max-event-bytes", "65536")
+        self.assertIsNone(auto["max_response_bytes"])
+        report = self.invoke(root, "request-status", "--connection", "b")["policy"]
+        self.assertEqual(report["effective"]["max_response_bytes"], 4 * 1024**2)
+        self.assertEqual(report["effective"]["max_event_bytes"], 65536)
+        self.assertEqual(report["effective"]["max_result_bytes"], 2 * 1024**2 + 4096)
         self.assertEqual(execute("request-status", "--connection", "a")["max_retries"], 2)
 
     def test_commands_omit_model_then_select_deepseek(self):

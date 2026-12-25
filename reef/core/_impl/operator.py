@@ -86,10 +86,12 @@ def parser():
     serve.add_argument("--pressure-stop-member", action="append", default=[],
                        help="Authorize stopping this member's activity and QEMU under sustained pressure. Repeat per member.")
     serve.add_argument("--decision-endpoint", default=os.environ.get("REEF_DECISION_ENDPOINT"),
-                       help="Existing local Laya endpoint. Omission leaves allocation and birth checks on the "
+                       help="Existing local Laya endpoint (unix:///path/to/decision.sock). Omission leaves allocation and birth checks on the "
                             "deterministic fallback and does not approve member stops or pass termination re-checks")
     serve.add_argument("--managed-systemd", action="store_true",
                        help="Group failure restarts and launch guests in independent user services")
+    serve.add_argument("--restrict-guest-network", action="store_true",
+                       help="Block guest-initiated host and external routing on new launches. Keep explicit forwards.")
     serve.add_argument("--subscription-evidence-dir", type=Path,
                        help="Operator-authorized private directory of verified subscription observations")
     serve.add_argument("--reminder-mailbox-config", type=Path,
@@ -276,13 +278,12 @@ def parser():
     total.add_argument("--total-seconds", type=float, help="Include all attempts and waits")
     total.add_argument("--no-total-timeout", action="store_true")
     request.add_argument("--max-request-bytes", type=int)
-    request.add_argument("--max-response-bytes", type=int)
-    event = request.add_mutually_exclusive_group()
-    event.add_argument("--max-event-bytes", type=int, help="Maximum data bytes per SSE event")
-    event.add_argument("--clear-max-event-bytes", action="store_true", help="Use the response budget for each event")
-    normalized = request.add_mutually_exclusive_group()
-    normalized.add_argument("--max-result-bytes", type=int, help="Maximum normalized result bytes")
-    normalized.add_argument("--clear-max-result-bytes", action="store_true", help="Use the default result budget")
+    for field, label in (("response", "response body including framing"),
+                         ("event", "data per SSE event"), ("result", "normalized model result")):
+        group = request.add_mutually_exclusive_group()
+        group.add_argument(f"--max-{field}-bytes", type=int, help=f"Maximum bytes for {label}")
+        group.add_argument(f"--clear-max-{field}-bytes", action="store_true",
+                           help=f"Restore automatic sizing for {label}")
     request.add_argument("--max-retries", type=int, help="Zero disables retries. An empty attempt can still be billed")
     request.add_argument("--backoff-seconds", type=float)
     commands.add_parser("compaction-status", help="Read the context policy without model or credential access")

@@ -51,14 +51,72 @@ def restore(db, key, document):
             raise ValueError("Original turn evidence unavailable")
         entry.update(payload)
     # Keep the historical inspection format without storing every accepted
-    # summary input again. Failed or interrupted attempts do not advance it.
+    # summary input again. A provider refusal can be marked completed for
+    # delivery accounting but has no summary output and advances no batch.
     for plan in document.get("compactions", ()):
         if "chunks" not in plan and "next_chunk" in plan:
             plan["chunks"] = [step["input_items"] for step in plan["steps"]
-                              if step["phase"] == "completed"][:plan["next_chunk"]]
+                              if step["phase"] == "completed" and step.get("output")][:plan["next_chunk"]]
 
 
-def _project(document, transform):
+def _summary_messages(messages, transform, restoring):
+    """Project only REEF's own summary envelope, preserving its exact input bytes."""
+    marked = any("summary_receipts" in part for part in messages)
+    if restoring != marked:
+        return messages
+    try:
+        if len(messages) != 2 or messages[0].get("role") != "developer" or messages[1].get("role") != "user":
+            raise ValueError()
+        message = messages[1]
+        text = message.get("content")
+        if type(text) is not str or '"function_call_output"' not in text:
+            raise ValueError()
+        material = json.loads(text)
+        if (type(material) is not dict or set(material) != {"previous_summary", "current_request", "historical_items"}
+                or type(material["historical_items"]) is not list
+                or not all(type(part) is dict for part in material["historical_items"])
+                or json.dumps(material, ensure_ascii=False, separators=(",", ":")) != text):
+            raise ValueError()
+    except (ValueError, RecursionError):
+        if marked:
+            raise ValueError("Invalid stored summary envelope") from None
+        # An older unmarked summary may contain arbitrary historical text.
+        return messages
+    references = message.get("summary_receipts")
+    if marked and (type(references) is not dict or not references or "summary_receipts" in messages[0]):
+        raise ValueError("Invalid summary receipt references")
+    refs = {}
+    for index, item in enumerate(material["historical_items"]):
+        if item.get("type") != "function_call_output":
+            continue
+        position = str(index)
+        if restoring:
+            if position in references:
+                ref = references[position]
+                if (type(ref) is not str or type(item.get("call_id")) is not str
+                        or "output" not in item or item["output"] is not None):
+                    raise ValueError("Invalid summary receipt slot")
+                item["output"] = transform({"call_id": item["call_id"], "receipt_hash": ref})["output"]
+                refs[position] = ref
+        elif type(item.get("call_id")) is str:
+            projected = transform(item)
+            if projected is not item and "receipt_hash" in projected:
+                refs[position] = projected["receipt_hash"]
+                # Keep the key's original position in the serialized request.
+                item["output"] = None
+    if restoring and refs != references:
+        raise ValueError("Invalid summary receipt references")
+    if not refs:
+        return messages
+    result = {**message, "content": json.dumps(material, ensure_ascii=False, separators=(",", ":"))}
+    if restoring:
+        del result["summary_receipts"]
+    else:
+        result["summary_receipts"] = refs
+    return [messages[0], result]
+
+
+def _project(document, transform, *, restoring=False):
     """Map protocol items only in trusted journal fields, never inside user JSON."""
     def items(parts):
         return [transform(part) if part.get("type") == "function_call_output" else part for part in parts]
@@ -73,6 +131,10 @@ def _project(document, transform):
                 result[field] = [{**part, "items": items(part["items"])} for part in value[field]]
         if "groups" in value:
             result["groups"] = [items(group) for group in value["groups"]]
+        if value.get("kind") == "compaction" and "input_items" in value:
+            result["input_items"] = _summary_messages(value["input_items"], transform, restoring)
+        if "chunks" in value:
+            result["chunks"] = [_summary_messages(chunk, transform, restoring) for chunk in value["chunks"]]
         for section in ("steps", "compactions", "context_archive"):
             if section in value:
                 result[section] = [record(part) for part in value[section]]
@@ -118,15 +180,27 @@ def pack_receipts(document, previous):
             fingerprint = digest(payload)
             fresh.append((index, canonical(payload)))
         calls.append({**call, "result": {"status": call["result"]["status"]}, "receipt_hash": fingerprint})
-        if outputs.get(name) is not None:
-            references[name] = fingerprint
+        if name not in outputs or outputs[name] is not None:
+            references[name] = (fingerprint, call)
 
     def compact(part):
         name = part["call_id"]
-        if name not in references or part.get("output") != outputs[name]:
+        if name not in references or type(part.get("output")) is not str:
             return part
+        fingerprint, call = references[name]
+        if name in outputs:
+            if part["output"] != outputs[name]:
+                return part
+        else:
+            # After compaction the call can be absent from the active context.
+            # Match the complete receipt, including its durable operation ID.
+            payload = {"operation_id": call["operation_id"], "call_id": name, "result": call["result"]}
+            if part["output"] != canonical(call["result"]):
+                payload["presentation"] = part["output"]
+            if digest(payload) != fingerprint:
+                return part
         return {**{field: value for field, value in part.items() if field != "output"},
-                "receipt_hash": references[name]}
+                "receipt_hash": fingerprint}
 
     stored = _project(document, compact)
     stored["calls"] = calls
@@ -148,7 +222,8 @@ def restore_receipts(db, key, document):
                 or payload["result"]["status"] != item["result"]["status"]):
             raise ValueError("Original tool receipt differs")
         item["result"] = payload["result"]
-        outputs[item.pop("receipt_hash")] = (item["call_id"], payload.get("presentation") or canonical(item["result"]))
+        text = payload["presentation"] if "presentation" in payload else canonical(item["result"])
+        outputs[item.pop("receipt_hash")] = (item["call_id"], text)
     if expected:
         raise ValueError("Original tool receipt unavailable")
 
@@ -160,7 +235,7 @@ def restore_receipts(db, key, document):
             part["output"] = outputs[identity][1]
         return part
 
-    document.update(_project(document, restore_part))
+    document.update(_project(document, restore_part, restoring=True))
 
 
 def expire(db, key):

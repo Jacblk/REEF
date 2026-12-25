@@ -21,6 +21,13 @@ class HostPressureTests(unittest.TestCase):
                 "memory": {"available_bytes": self.memory * 1048576},
                 "storage": {"available_bytes": self.storage * 1048576}}
 
+    def manual_pressure(self, member):
+        # These drills count successive polls. Keep the startup reading and
+        # drive each later sample explicitly, without a racing timer tick.
+        service = CoreService(self.core, pressure_stop_members=[member], pressure_sample=self.sample)
+        self.enterContext(patch.object(service._pressure, "_loop", return_value=None))
+        return service
+
     def test_low_storage_freezes_before_startup_then_waits_for_measured_headroom(self):
         member = self.member()
         self.storage = 64
@@ -162,7 +169,7 @@ class HostPressureTests(unittest.TestCase):
             return test_runtime.CoreRuntimeTests.final("Late response")
 
         self.steps.append(delayed_reply)
-        with CoreService(self.core, pressure_stop_members=[member], pressure_sample=self.sample) as service:
+        with self.manual_pressure(member) as service:
             try:
                 service.request("run", member_id=member, operation_id=uuid4().hex, objective="Wait")
                 self.assertTrue(entered.wait(3))
@@ -224,7 +231,7 @@ class HostPressureTests(unittest.TestCase):
             return test_runtime.CoreRuntimeTests.final("Late provider response")
 
         self.steps.append(delayed_reply)
-        with CoreService(self.core, pressure_stop_members=[member], pressure_sample=self.sample) as service:
+        with self.manual_pressure(member) as service:
             try:
                 result = service.request("run", member_id=member, operation_id=uuid4().hex,
                                          objective="Observe an interruption")

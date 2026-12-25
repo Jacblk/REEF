@@ -36,7 +36,7 @@ def _context_metadata(model):
     return result
 
 
-class OpenAIResponsesModel:
+class OpenAIResponsesModel(inference.BuiltinAdapter):
     """One step with optional reasoning policy selected by the trusted owner.
 
     None preserves the provider default. Explicit values must be supported by
@@ -48,7 +48,7 @@ class OpenAIResponsesModel:
     default_credential_ref = "reef-core-openai-api-key"
 
     catalog_suffix = "/responses"
-    supports_request_policy = True
+    supports_response_limits = True
     supports_controlled_handoff = True
 
     def __init__(self, broker, *, reasoning_effort=None, transport=_exchange,
@@ -72,7 +72,9 @@ class OpenAIResponsesModel:
         self.credential_ref = credential_ref
 
     def _headers(self, reference):
-        target = self.credential_ref if reference is None and self.credential_ref is not None else reference
+        target = self.credential_ref if self.credential_ref is not None else reference
+        if reference is not None and (type(reference) is not str or reference != target):
+            raise ModelError("model_request_invalid", delivery="local")
         lease = self.broker.acquire(target, self.auth_method)
         return {"Authorization": "Bearer " + lease.access_token,
                 "Content-Type": "application/json", "Accept": "text/event-stream"}
@@ -147,11 +149,12 @@ class OpenAIResponsesModel:
         return result
 
     def step(self, *, model, input_items, tools, credential_ref, guard,
-             timeout_seconds=60, max_response_bytes=2097152, interrupted=lambda: False,
-             max_output_tokens=None, attempt=None):
+             timeout_seconds=60, max_response_bytes=None, interrupted=lambda: False,
+             max_output_tokens=None, attempt=None, max_event_bytes=None, max_result_bytes=None):
         if (not valid_api_endpoint(self.endpoint, https_only=True) or not valid_model_name(model, allow_slash=True)
                 or type(input_items) is not list or type(tools) is not list
-                or not inference.valid(timeout_seconds, max_response_bytes, attempt)
+                or not callable(guard) or not callable(interrupted)
+                or not inference.valid(timeout_seconds, max_response_bytes, attempt, max_event_bytes, max_result_bytes)
                 or max_output_tokens is not None and (type(max_output_tokens) is not int
                     or not 1 <= max_output_tokens <= 100000000)):
             raise ModelError("model_request_invalid", delivery="local")
@@ -161,12 +164,15 @@ class OpenAIResponsesModel:
             for item in items:
                 if type(item) is not dict or item.get("role") == "system":
                     raise ValueError()
+            names = set()
             for tool in catalog:
                 if (type(tool) is not dict or tool.get("type") != "function"
                         or set(tool) - {"type", "name", "description", "parameters", "strict"}
                         or type(tool.get("name")) is not str
-                        or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool["name"])):
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool["name"])
+                        or tool["name"] in names):
                     raise ValueError()
+                names.add(tool["name"])
             payload = {"model": model, "input": items, "store": False, "stream": True,
                        "include": ["reasoning.encrypted_content"]}
             if max_output_tokens is not None:
@@ -186,4 +192,6 @@ class OpenAIResponsesModel:
         headers = self._headers(credential_ref)
         return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
                               inference.settings(timeout_seconds, max_response_bytes, attempt),
-                              guard, model, interrupted, _StreamTerminal(), headers["Authorization"][7:])
+                              guard, model, interrupted, _StreamTerminal(), headers["Authorization"][7:],
+                              output_tokens=max_output_tokens, max_event_bytes=max_event_bytes,
+                              max_result_bytes=max_result_bytes)

@@ -60,7 +60,10 @@ def main():
 
     def checkpoint(event):
         if event == args.phase:
-            (root / "barrier.txt").write_text(event, encoding="utf-8")
+            # The parent treats the marker's existence as permission to read it immediately.
+            marker = root / "barrier.pending"
+            marker.write_text(event, encoding="utf-8")
+            marker.replace(root / "barrier.txt")
             threading.Event().wait(30)
             raise TimeoutError("The recovery test did not terminate its fixture")
 

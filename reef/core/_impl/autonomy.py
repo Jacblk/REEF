@@ -169,6 +169,7 @@ class AutonomyStore:
         db = sqlite3.connect(self.path, timeout=sqlite_busy_timeout(10), isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             if not snapshot:
                 db.execute("PRAGMA auto_vacuum=FULL")
             db.execute("PRAGMA secure_delete=ON")
@@ -343,8 +344,9 @@ class AutonomyStore:
         """Lift a migrated invitation stream above previously consumed, deleted rows."""
         _private(self.path)
         check_sqlite_sidecars(self.path)
-        db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)
+        db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=sqlite_busy_timeout(5))
         try:
+            db.execute("PRAGMA trusted_schema=OFF")
             return db.execute("SELECT coalesce(max(watermark),0) FROM streams WHERE kind='invitation'").fetchone()[0]
         finally:
             db.close()
@@ -456,7 +458,7 @@ class AutonomyStore:
     def lookup(self, member_id, operation_id):
         _identifier(member_id)
         _identifier(operation_id)
-        with self._database() as db:
+        with self._database(snapshot=True) as db:
             row = db.execute("SELECT * FROM operations WHERE operation_id=? AND member_id=?",
                              (operation_id, member_id)).fetchone()
             if row is None:

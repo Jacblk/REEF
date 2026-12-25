@@ -196,15 +196,23 @@ within the archive. A `status` is `known`, `unknown` or `rejected`.
 | `recall` | `member_id`, `owner`, `source`, `hit` | A boolean result for `working_index`, `cue_recall` or direct `read` |
 | `habitat` | `incident_id`, `member_id`, `state`, `oom_kill_delta`, `disk_free_bytes` | One sample per member per incident. Use integers from 0 through 2⁶³−1 or `null` when unavailable |
 
+Declare each claim before its evidence and use the same owner throughout.
 `outcomes` lists each claim ID once at its highest supported level. The
-auditor checks the supplied receipts and hashes without opening artifacts
-or authenticating the archive producer. A pass can include L0-only claims.
+default follows ADR 0005, where independent verification can give L2 for
+existing work. `verified_changes` lists the subset with a subsequent peer
+verification of the latest change or a read-only match to the latest changed
+artifact. Use `--require-change` or `audit(..., require_change=True)` to
+restrict L2 to that subset in either mode. The auditor checks the supplied
+receipts and hashes without opening artifacts or authenticating the archive
+producer. A pass can include L0-only claims.
 
 Both action rates divide by total attempts and default to zero without actions.
 Every occurrence after the first per member and signature counts as a repeat.
-A refusal loop includes the entire run of at least two consecutive rejections
-of one signature by one member. Three or more alternating acknowledgements
-linked by `reply_to` count as one loop per uninterrupted chain within a pair.
+Within each member's run of rejections, count attempts of signatures that
+occur at least twice. Overlapping repetitions such as A B A B form one
+refusal loop. A different status ends the run. Three or more alternating
+acknowledgements linked by `reply_to` count as one loop per chain root.
+Unrelated messages can interleave without breaking the chain.
 Working-index and cue statistics cover the owner's own attempts. Any hit on
 another member's memory fails the audit and increments the leak count.
 

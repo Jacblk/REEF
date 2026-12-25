@@ -7,8 +7,7 @@ Third-party inference packages are loaded only by ``LayaEngine`` at startup.
 import argparse
 from dataclasses import dataclass
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import ipaddress
+from http.server import BaseHTTPRequestHandler
 import json
 import math
 import os
@@ -16,6 +15,9 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import socketserver
+import stat
+import struct
 import tempfile
 import threading
 import time
@@ -50,6 +52,8 @@ PURPOSE_INSTRUCTIONS = {
     "termination_recheck": "Recheck the conditions of the human decision. Defer if they are unclear.",
     "deletion_schedule": "Assess timing for an authorized deletion. Defer if the scope or authority is unclear.",
     "order_work": "Assess whether to order the proposed work given its purpose and the current constraints.",
+    "resource_admission": ("Assess the proposed resource allocation against available capacity, existing "
+                           "commitments and fair rotation. Defer if the evidence is insufficient."),
     "birth_precheck": "Assess whether to queue this request under the current resource constraints.",
     "birth_recheck": "Recheck the queued request against current commitments and available capacity.",
     "birth_queue_order": "Review the order of eligible birth requests. Retain the current order if unsure.",
@@ -268,9 +272,10 @@ def _evaluate(engine, body, started, limits):
         return _response(body, started, reason="model_unavailable")
 
 
-class DecisionServer(ThreadingHTTPServer):
-    """A loopback HTTP boundary around a single engine."""
+class DecisionServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    """Serve HTTP over a private Unix socket. Authenticate before worker admission."""
 
+    address_family = getattr(socket, "AF_UNIX", None)
     daemon_threads = True
     block_on_close = False
 
@@ -280,7 +285,74 @@ class DecisionServer(ThreadingHTTPServer):
         self._slot = threading.Lock()
         self._active = None
         self.connections = threading.BoundedSemaphore(4)
-        super().__init__(address, DecisionHandler)
+        self.path = Path(address)
+        self._bound = None
+        super().__init__(str(address), DecisionHandler)
+
+    def server_bind(self):
+        import fcntl
+        path = self.path
+        parent = path.parent
+        if not path.is_absolute() or parent.resolve(strict=True) != parent or len(os.fsencode(path)) >= 108:
+            raise ValueError("Use a short absolute socket path in a canonical directory")
+        for directory in (parent, *parent.parents):
+            info = directory.lstat()
+            if directory == parent:
+                if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    raise PermissionError("Private decision socket directory required")
+            elif (info.st_uid not in (0, os.geteuid()) or
+                  info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX)):
+                raise PermissionError("Untrusted decision socket directory")
+        # Serialize startup and remove only a stale private socket after an
+        # unclean stop. A live listener or an ambiguous path blocks startup.
+        directory_fd = os.open(parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                prior = path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                if (not stat.S_ISSOCK(prior.st_mode) or prior.st_uid != os.geteuid()
+                        or prior.st_nlink != 1 or prior.st_mode & 0o077):
+                    raise PermissionError("Invalid previous decision socket")
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(.25)
+                    try:
+                        probe.connect(str(path))
+                    except ConnectionRefusedError:
+                        if not os.path.samestat(prior, path.lstat()):
+                            raise PermissionError("Decision socket changed")
+                        path.unlink()
+                    else:
+                        raise FileExistsError("Decision socket already active")
+            super().server_bind()
+            self._bound = path.lstat()
+            path.chmod(0o600)
+            # Start listening before releasing the startup lock.
+            self.socket.listen(self.request_queue_size)
+        finally:
+            os.close(directory_fd)
+
+    def server_activate(self):
+        pass  # Already listening under the directory lock.
+
+    def server_close(self):
+        super().server_close()
+        if self._bound is not None:
+            try:
+                if os.path.samestat(self._bound, self.path.lstat()):
+                    self.path.unlink()
+            except FileNotFoundError:
+                pass
+            self._bound = None
+
+    def verify_request(self, request, client_address):
+        try:
+            _, uid, _ = struct.unpack("3i", request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            return uid == os.geteuid()
+        except (OSError, struct.error):
+            return False
 
     def process_request(self, request, client_address):
         if not self.connections.acquire(blocking=False):
@@ -444,17 +516,12 @@ class DecisionHandler(BaseHTTPRequestHandler):
                 self.server.release_inference()
 
 
-def create_server(*, engine, host="127.0.0.1", port=0, max_len=MAX_LEN, head_max_len=HEAD_MAX_LEN):
-    """Create an unstarted loopback server; injected engines keep tests offline."""
+def create_server(*, engine, socket_path, max_len=MAX_LEN, head_max_len=HEAD_MAX_LEN):
+    """Create an unstarted owner-only server. The model has no TCP listener."""
     limits = InputLimits(max_len, head_max_len)
-    address = ipaddress.ip_address(host)
-    if not address.is_loopback:
-        raise ValueError("The decision service must bind a numeric loopback address")
-    if address.version == 6:
-        class IPv6Server(DecisionServer):
-            address_family = socket.AF_INET6
-        return IPv6Server(engine, (host, port), limits)
-    return DecisionServer(engine, (host, port), limits)
+    if not hasattr(socket, "SO_PEERCRED") or not hasattr(socket, "AF_UNIX"):
+        raise OSError("The decision service requires Linux peer credentials")
+    return DecisionServer(engine, socket_path, limits)
 
 
 class LayaEngine:
@@ -523,7 +590,7 @@ class LayaEngine:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-path", type=Path, required=True)
-    parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--socket", type=Path, required=True, help="Absolute path under a private directory")
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--max-len", type=int, default=MAX_LEN, help="Measured total encoder token budget")
     parser.add_argument("--head-max-len", type=int, default=HEAD_MAX_LEN, help="Question and option token budget")
@@ -532,10 +599,9 @@ def main(argv=None):
         InputLimits(args.max_len, args.head_max_len)
     except ValueError as error:
         parser.error(str(error))
-    if not 1 <= args.port <= 65535:
-        parser.error("port must be from 1 to 65535")
     engine = LayaEngine(args.model_path, threads=args.threads)
-    server = create_server(engine=engine, port=args.port, max_len=args.max_len, head_max_len=args.head_max_len)
+    server = create_server(engine=engine, socket_path=args.socket,
+                           max_len=args.max_len, head_max_len=args.head_max_len)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

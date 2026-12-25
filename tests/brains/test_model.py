@@ -173,6 +173,15 @@ class ChatCompletionsTests(unittest.TestCase):
         self.assertEqual(decisions[0][1]["max_output_tokens"], 512)
         self.assertEqual(self.requests, [])
 
+    def test_text_loop_sizes_the_whole_body_from_the_output_allowance(self):
+        self.response["metadata"] = "x" * (2 * 1024**2)
+        connection = self.connection(options={"max_output_tokens": 8192})
+        events = []
+        result = self.backend.submit(self.call(connection), "Question", events.append, lambda *args: True)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(events, [{"kind": "output", "text": "A useful answer"}])
+        self.assertEqual(len(self.requests), 1)
+
     def test_input_and_response_budgets_and_absolute_deadline(self):
         connection = self.connection(options={"max_input_bytes": 1})
         result = self.backend.submit(self.call(connection), "Question", lambda event: None, lambda *args: True)

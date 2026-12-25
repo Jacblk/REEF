@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from reef._foundation import trusted_ancestors
 from reef.brains import AuthRequired, CredentialBroker, DeepSeekResponsesModel
-from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, ModelStepError
+from reef.brains.contracts import MODEL_REQUEST_MAX_BYTES, MODEL_RESPONSE_MAX_BYTES, ModelStepError
 from .model_access import _MemberModelPolicy
 
 
@@ -213,7 +213,8 @@ class CoreApiKeyAccess(_MemberModelPolicy):
     endpoint = DeepSeekResponsesModel.endpoint
 
     def __init__(self, root, *, members, context, models, timeout_seconds=60,
-                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=1048576,
+                 max_context_bytes=MODEL_REQUEST_MAX_BYTES, max_response_bytes=MODEL_RESPONSE_MAX_BYTES,
+                 max_event_bytes=None, max_result_bytes=None,
                  model_factory=DeepSeekResponsesModel, reasoning_effort="max", clock=time.time_ns,
                  auth_method="api_credentials", api_key_env=None, allow_env=False,
                  allowed_efforts=None):
@@ -234,6 +235,7 @@ class CoreApiKeyAccess(_MemberModelPolicy):
             raise ValueError("Unauthenticated local connections cannot read environment keys")
         super().__init__(members=members, context=context, models=models,
             max_context_bytes=max_context_bytes, max_response_bytes=max_response_bytes,
+            max_event_bytes=max_event_bytes, max_result_bytes=max_result_bytes,
             timeout_seconds=timeout_seconds, model_factory=model_factory, clock=clock)
         self._store = _ApiKeyStore(root)
         self._reasoning_effort = reasoning_effort

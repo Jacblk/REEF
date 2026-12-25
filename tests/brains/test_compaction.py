@@ -105,9 +105,16 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(len(model.requests), 3)
 
     def test_failed_summary_write_keeps_usage_without_replacing_history_or_retrying(self):
+        self.check_failed_summary_write(final("Summary payload refused by storage"))
+
+    def test_truncated_summary_write_keeps_verified_usage_if_the_full_receipt_fails(self):
+        self.check_failed_summary_write({**final("Summary payload refused by storage"),
+                                         "status": "incomplete", "stop_reason": "max_tokens"})
+
+    def check_failed_summary_write(self, summary):
         model = ScriptedModel(with_usage(final("Prior " + "x" * 18000),
                                   input_tokens=20, output_tokens=4500),
-                              final("Summary payload refused by storage"), final("Must not run"))
+                              summary, final("Must not run"))
         backend = self.backend(model)
         self.assertEqual(self.submit(backend, self.call, "Prior.").state, "completed")
         with closing(sqlite3.connect(self.root / "harness.sqlite")) as db, db:
@@ -121,6 +128,8 @@ class CompactionTests(unittest.TestCase):
         restarted = self.backend(model)
         saved = restarted.inspect(following)
         self.assertEqual(saved["compactions"][-1]["state"], "failed")
+        self.assertEqual(saved["usage"], result.usage)
+        self.assertEqual(saved["steps"][-1]["usage"], result.usage)
         self.assertNotIn("Summary payload refused", repr(saved))
         self.assertIn("x" * 18000, repr(saved["context"]))
         self.assertEqual(self.submit(restarted, following, "Follow up.").state, "failed")
@@ -199,6 +208,35 @@ class CompactionTests(unittest.TestCase):
                          *db.execute("SELECT payload FROM turn_audit WHERE section='compactions'")]
         for (raw,) in documents:
             self.assertFalse('"chunks":' in raw, "The step already holds the accepted input batch")
+
+    def test_inspection_counts_only_accepted_summary_batches_after_a_rate_limit(self):
+        history = []
+        for index in range(4):
+            history.extend([{"role": "user", "content": "Part %d" % index},
+                            final(str(index) * 12000)["output"][0]])
+        call = replace(self.call, history=tuple(history))
+        accepted = []
+
+        def refuse(request):
+            raise ModelStepError("model_rate_limited", delivery="response_received")
+
+        def respond(request):
+            if request["input_items"][0].get("role") == "developer":
+                accepted.append(request["input_items"])
+                return final("Summary %d" % len(accepted))
+            return final("Done")
+
+        model = ScriptedModel(refuse, *[respond] * 6)
+        limits = {"max_context_bytes": 32768, "max_total_tokens": None}
+        held = self.submit(self.backend(model, execution_limits=limits), call, "Finish.")
+        self.assertEqual(held.state, "held")
+        resumed = self.backend(model, execution_limits=limits).resume(call, self.events.append, lambda *args: True)
+        self.assertEqual(resumed.state, "completed")
+        plan = self.backend(model, execution_limits=limits).inspect(call)["compactions"][0]
+        self.assertGreater(len(accepted), 1)
+        self.assertEqual(plan["steps"][0]["rejection_reason"], "model_rate_limited")
+        self.assertEqual(plan["next_chunk"], len(accepted))
+        self.assertEqual(plan["chunks"], accepted)
 
     def test_single_oversize_exchange_fails_without_discarding_or_sending_it(self):
         call = replace(self.call, history=({"role": "user", "content": "Earlier task."},

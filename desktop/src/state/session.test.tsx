@@ -4,6 +4,34 @@ import { createBrowserClient } from "../api/demoBackend";
 import { AppProvider, useApp } from "./AppContext";
 import type { BridgeStateEvent, ServiceReply } from "../../electron/shared";
 
+it("expires overlapping notifications at their original times and cancels pending expiry on unmount", async () => {
+  function Notifications() {
+    const { pushToast, toasts } = useApp();
+    return <>
+      <button onClick={() => pushToast("info", "First")}>Add first</button>
+      <button onClick={() => pushToast("info", "Second")}>Add second</button>
+      {toasts.map(toast => <span key={toast.id}>{toast.message}</span>)}
+    </>;
+  }
+  const app = render(<AppProvider clientOverride={createBrowserClient()}><Notifications/></AppProvider>);
+  await act(async () => {});
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    fireEvent.click(screen.getByText("Add first"));
+    act(() => { vi.advanceTimersByTime(3000); });
+    fireEvent.click(screen.getByText("Add second"));
+    act(() => { vi.advanceTimersByTime(1499); });
+    expect(screen.getByText("First")).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByText("First")).toBeNull();
+    expect(screen.getByText("Second")).toBeInTheDocument();
+    app.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function SessionProbe() {
   const { snapshot, uncertainOps, recordUncertainOp, connection, request, pushToast, toasts } = useApp();
   return <>

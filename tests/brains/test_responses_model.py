@@ -98,6 +98,17 @@ class ResponsesModelTests(unittest.TestCase):
                     self.step()
                 self.assertNotIn("api-secret", str(caught.exception))
 
+    def test_pinned_route_and_tool_catalog_are_validated_before_dispatch(self):
+        self.model = OpenAIResponsesModel(self.broker, transport=self.transport, credential_ref="key")
+        tool = {"type": "function", "name": "describe", "parameters": {"type": "object"}}
+        for options in ({"credential_ref": "other"}, {"tools": [tool, tool]}, {"guard": None}, {"interrupted": None}):
+            with self.subTest(options=options), self.assertRaisesRegex(ModelStepError, "model_request_invalid"):
+                self.step(**options)
+        with self.assertRaisesRegex(ModelStepError, "model_request_invalid"):
+            self.model.catalog("other")
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.step(credential_ref=None)["usage"]["input_tokens"], 12)
+
     def test_revocation_and_missing_key_stop_before_network(self):
         with self.assertRaisesRegex(ModelStepError, "model_permission_revoked"):
             self.step(guard=lambda *args: False)
