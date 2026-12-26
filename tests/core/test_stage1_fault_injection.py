@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from reef.core import CoreService, GuestChannel
 from reef.core._impl import measurements
+from reef.core._impl.member_birth import member_birth_operation
 from tests.core import test_autonomous_service
 from tests.core import test_runtime as fixtures
 from tests.core.test_birth_requests import ScriptedDecisionBackend
@@ -351,6 +352,149 @@ class Stage1FaultInjectionTests(unittest.TestCase):
                              action(requester, "birth.submit", replay)])
         self.assertEqual(report["metrics"]["repeat_actions"], 1)
 
+    def _approved_requester(self):
+        self.factories["decision_model"] = ScriptedDecisionBackend(lambda *_: "approve_member_birth")
+        self.core = self.reopen()
+        return self.member()
+
+    def _lost_birth_launch(self):
+        requester = self._approved_requester()
+        request = birth_request()
+        self.driver.drop_launch_reply = True
+        lost = self.core.workspace(requester).execute("birth", request)
+        self.assertEqual(lost["status"], "unknown", lost)
+        return requester, request, lost, lost["result"]["member_id"]
+
+    def test_birth_start_reservation_is_closed_without_dispatch_on_recovery(self):
+        requester = self._approved_requester()
+        request = birth_request()
+        op = member_birth_operation(request["arguments"]["request_id"], "start")
+
+        def interrupt(phase):
+            if phase == "start_intent":
+                raise RuntimeError("Process lost before publishing the start")
+
+        with patch.object(self.core.habitats, "checkpoint", interrupt):
+            result = self.core.workspace(requester).execute("birth", request)
+        self.assertEqual(result["status"], "unknown", result)
+        child = result["result"]["member_id"]
+        for _ in range(2):
+            self.core = self.reopen()
+            original = self.core.habitats.lookup(self.core.context, op)
+            self.assertEqual(original.result["operation_state"], "failed")
+            self.assertFalse(original.result["dispatched"])
+            self.assertIsNone(self.core.startup_wake(child))
+            self.assertEqual([vm.member_id for vm in self.driver.launches], [requester])
+
+    def test_registration_before_pipeline_marker_cannot_receive_a_service_wake(self):
+        requester = self._approved_requester()
+        with patch.object(self.core, "_record_birth_creator", side_effect=RuntimeError("Lost registration reply")):
+            result = self.core.workspace(requester).execute("birth", birth_request())
+        self.assertEqual(result["status"], "unknown", result)
+        child, = set(self.member_ids()) - {requester}
+        with patch.object(self.core, "_revalidate_member_birth_snapshot", return_value="credential_revalidation_failed"):
+            with CoreService(self.core) as service:
+                service.poll_startup_wakes()
+                self.assertIsNone(self.core.startup_wake(child))
+                self.assertIsNotNone(self.core.startup_wake(requester))
+
+    def test_unknown_original_launch_cannot_commit_birth_or_offer_a_wake(self):
+        requester, request, lost, child = self._lost_birth_launch()
+
+        for _ in range(2):
+            self.core = self.reopen()
+            self.assertIsNone(self.core.startup_wake(child))
+            receipt = self.core.workspace(requester).lookup(lost["operation"])
+            self.assertEqual(receipt["status"], "unknown", receipt)
+            history = self.core.birth_request_status(request["arguments"]["request_id"])["result"]
+            self.assertEqual(history["request"]["pipeline_step"], "allocated")
+            self.assertEqual([e["pipeline_step"] for e in history["events"] if e["stage"] == "pipeline"],
+                             ["registered", "bound", "allocated"])
+            self.assertEqual([vm.member_id for vm in self.driver.launches], [requester, child])
+
+        with CoreService(self.core) as service:
+            service.poll_startup_wakes()
+            self.assertIsNone(self.core.startup_wake(child))
+
+    def test_failed_original_launch_cannot_commit_birth_or_offer_a_wake(self):
+        requester = self._approved_requester()
+        launch = self.driver.launch
+
+        def exit_during_boot(vm, *, authorize):
+            identity = launch(vm, authorize=authorize)
+            self.driver.inject_state(vm, "stopped")
+            return identity
+
+        with patch.object(self.driver, "launch", exit_during_boot):
+            result = self.core.workspace(requester).execute("birth", birth_request())
+        self.assertEqual(result["status"], "unknown", result)
+        child = result["result"]["member_id"]
+        self.assertEqual(self.core.habitats.allocation(self.core.context, child).state, "stopped")
+        self.assertIsNone(self.core.startup_wake(child))
+        self.core = self.reopen()
+        self.assertIsNone(self.core.startup_wake(child))
+        self.assertEqual(self.core.workspace(requester).lookup(result["operation"])["status"], "unknown")
+        self.assertEqual([vm.member_id for vm in self.driver.launches], [requester, child])
+
+    def test_birth_interrupted_before_scheduler_handoff_keeps_the_initial_wake_id(self):
+        requester = self._approved_requester()
+        request = birth_request()
+        with patch.object(self.core, "_emit_member_birth_wake", side_effect=RuntimeError("Lost before handoff")):
+            lost = self.core.workspace(requester).execute("birth", request)
+        self.assertEqual(lost["status"], "unknown", lost)
+        child, = set(self.member_ids()) - {requester}
+        op = member_birth_operation(request["arguments"]["request_id"], "wake")
+        group = uuid4().hex
+        for _ in range(2):
+            self.core = self.reopen()
+            with CoreService(self.core, startup_group=group) as service:
+                service.poll_startup_wakes()
+                wake = self.wait_for(lambda: self.core.startup_wake(child), lambda w: w and w["state"] == "completed")
+                self.assertEqual(wake["operation_id"], op)
+        self.assertEqual(len(self.startup_requests), 2)
+        self.core = self.reopen()
+        with CoreService(self.core, startup_group=uuid4().hex):
+            self.assertNotEqual(self.core.startup_wake(child)["operation_id"], op)
+
+    def test_confirmed_birth_start_survives_shutdown_before_the_commit_reply(self):
+        requester = self._approved_requester()
+        request = birth_request()
+        with patch.object(self.core._decisions.births, "finish_member_commit", side_effect=OSError("Lost commit")):
+            with self.assertRaisesRegex(OSError, "Lost commit"):
+                self.core.submit_member_birth(requester, request["arguments"], request["operation_id"])
+        child, = set(self.member_ids()) - {requester}
+        self.assertEqual(self.core.startup_wake(child)["state"], "pending")
+        self.driver.inject_state(self.driver.launches[-1], "stopped")
+        self.core = self.reopen()
+        history = self.core.birth_request_status(request["arguments"]["request_id"])["result"]
+        self.assertEqual(history["request"]["state"], "committed")
+        self.assertEqual(self.core.habitats.allocation(self.core.context, child).state, "stopped")
+        self.assertEqual([vm.member_id for vm in self.driver.launches], [requester, child])
+        self.assertEqual(sum(e["stage"] == "pipeline" and e["pipeline_step"] == "started"
+                             for e in history["events"]), 1)
+
+    def test_recovered_birth_and_service_share_the_same_initial_invitation(self):
+        _, request, _, child = self._lost_birth_launch()
+        self.driver.drop_launch_reply = False
+        self.core = self.reopen()
+        wake = self.core.startup_wake(child)
+        self.assertEqual(wake["state"], "pending")
+        episode = uuid4().hex
+        for _ in range(2):
+            with CoreService(self.core, startup_group=episode) as service:
+                service.poll_startup_wakes()
+                offered = self.wait_for(lambda: self.core.startup_wake(child),
+                                        lambda w: w and w["state"] == "completed")
+                self.assertEqual(offered["operation_id"], wake["operation_id"])
+                receipt = service.request("lookup", operation_id=wake["operation_id"])
+                self.assertEqual(receipt["result"]["state"], "settled")
+            self.core = self.reopen()
+        self.assertEqual(len(self.startup_requests), 2)  # Requester and child, once each.
+        self.assertIsNone(self.core.startup_wake(child))
+        events = self.core.birth_request_status(request["arguments"]["request_id"])["result"]["events"]
+        self.assertEqual([e["initial_wake_operation_id"] for e in events if "initial_wake_operation_id" in e],
+                         [wake["operation_id"]])
+
     def test_approved_birth_recovers_the_original_launch_and_wake_once(self):
         backend = ScriptedDecisionBackend(lambda *_: "approve_member_birth")
         self.factories["decision_model"] = backend
@@ -401,6 +545,8 @@ class Stage1FaultInjectionTests(unittest.TestCase):
         self.assertEqual(history["request"]["creator_human_id"], creator)
         stages = [e["stage"] for e in history["events"]]
         self.assertEqual((stages.count("approved"), stages.count("committed")), (1, 1))
+        self.assertEqual([e["pipeline_step"] for e in history["events"] if e["stage"] == "pipeline"],
+                         ["registered", "bound", "allocated", "started"])
         self.assertEqual(sum(e["stage"] == "pipeline" and e["pipeline_step"] == "started"
                              for e in history["events"]), 1)
         self.assertCountEqual(self.member_ids(), [requester, child])

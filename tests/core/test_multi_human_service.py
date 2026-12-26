@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
 from pathlib import Path
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -1382,6 +1383,44 @@ class MultiHumanServiceTests(unittest.TestCase):
             finally:
                 stop.set()
                 server.join(5)
+
+    def test_control_startup_preserves_a_live_owner_on_either_socket(self):
+        core = self._new_core()
+        stop = threading.Event()
+        stop.set()
+        extra = self.folder / "shared.sock"
+        private = core.root / "control.sock"
+        with CoreService(core) as service:
+            for path in (private, extra):
+                with self.subTest(path=path.name), socket.socket(socket.AF_UNIX) as owner:
+                    owner.bind(str(path))
+                    path.chmod(0o600)
+                    owner.listen()
+                    prior = path.lstat()
+                    with self.assertRaises(FileExistsError):
+                        service.serve_forever(stop_event=stop, socket_path=extra, socket_mode=0o660)
+                    self.assertEqual(path.lstat().st_ino, prior.st_ino)
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.connect(str(path))
+                # Only a closed listener can now be reclaimed on startup.
+                service.serve_forever(stop_event=stop, socket_path=extra, socket_mode=0o660)
+                self.assertFalse(private.exists())
+                self.assertFalse(extra.exists())
+
+    def test_control_startup_preserves_a_socket_when_liveness_is_inconclusive(self):
+        core = self._new_core()
+        stop = threading.Event()
+        stop.set()
+        path = core.root / "control.sock"
+        with CoreService(core) as service:
+            with socket.socket(socket.AF_UNIX) as owner:
+                owner.bind(str(path))
+                owner.listen()
+                prior = path.lstat()
+                with patch("socket.socket.connect", side_effect=TimeoutError("probe timed out")):
+                    with self.assertRaises(TimeoutError):
+                        service.serve_forever(stop_event=stop)
+                self.assertEqual(path.lstat().st_ino, prior.st_ino)
 
     def test_shared_socket_transport_and_bridge_socket_mode(self):
         core = self._new_core()

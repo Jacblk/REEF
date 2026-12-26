@@ -91,7 +91,8 @@ def parser():
     serve.add_argument("--managed-systemd", action="store_true",
                        help="Group failure restarts and launch guests in independent user services")
     serve.add_argument("--restrict-guest-network", action="store_true",
-                       help="Block guest-initiated host and external routing on new launches. Keep explicit forwards.")
+                       help="Block guest-initiated host and external routing on new launches. "
+                            "Forwarded ports remain exposed. UDP requests may arrive without replies.")
     serve.add_argument("--subscription-evidence-dir", type=Path,
                        help="Operator-authorized private directory of verified subscription observations")
     serve.add_argument("--reminder-mailbox-config", type=Path,

@@ -139,6 +139,10 @@ class NativeEndpointTests(unittest.TestCase):
             ScopedMessageEndpoint(socket_path, store, contexts, authorize=lambda *args: True,
                                   recover_stale=True).__enter__()
         original.listener.close()
+        # An in-flight accept can retain the listener after another thread
+        # closes its descriptor. Leave the original socket path for recovery.
+        original.thread.join()
+        self.assertEqual(socket_path.lstat().st_ino, original.socket_inode)
         recovered = ScopedMessageEndpoint(socket_path, store, contexts, authorize=lambda *args: True,
                                           recover_stale=True)
         recovered.__enter__()

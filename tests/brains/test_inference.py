@@ -405,6 +405,38 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(adapter.dispatches, [])
 
+    def test_truncated_chunked_trailer_never_releases_a_complete_tool_call(self):
+        self._check_incomplete_tool_response(b"0\r\n")
+
+    def test_spurious_chunk_after_the_last_chunk_never_releases_a_tool_call(self):
+        self._check_incomplete_tool_response(b"0\r\n3\r\nbad\r\n0\r\n\r\n")
+
+    def _check_incomplete_tool_response(self, ending):
+        adapter = CounterAdapter(self.member)
+        self.session = Session(self.member, [adapter], authorize=lambda *args: True)
+
+        def interrupted(peer):
+            tool = json.loads(self.requests[-1])["tools"][0]["function"]["name"]
+            frame = event({"tool_calls": [{"index": 0, "id": "count", "type": "function",
+                "function": {"name": tool, "arguments": '{"amount":7}'}}]})
+            frame += b'data: {"choices":[{"finish_reason":"tool_calls"}]}\n\n' + DONE
+            peer.send_response(200)
+            peer.send_header("Transfer-Encoding", "chunked")
+            peer.end_headers()
+            peer.wfile.write(b"%x\r\n" % len(frame) + frame + b"\r\n" + ending)
+            peer.close_connection = True
+
+        result = self.submit(interrupted, first_response_seconds=3, idle_seconds=3)
+        self.assertEqual(adapter.dispatches, [])
+        self.assertEqual((result.state, result.reason), ("unknown", "model_stream_interrupted"))
+        reopened = ReefAgentBackend(self.root, model=self.model, sessions=lambda _: self.session,
+                                    request_policy=self.policy)
+        replay = reopened.submit(self.call, "Answer.", self.events.append, self.guard)
+        self.assertEqual((replay.state, replay.reason), (result.state, result.reason))
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.events, [])
+        self.assertEqual(adapter.dispatches, [])
+
     def test_stream_progress_outlives_the_first_response_timeout(self):
         def progress(peer):
             peer.send_response(200)
@@ -788,6 +820,21 @@ class InferenceTests(unittest.TestCase):
 
         result = self.submit(heartbeats, ANSWER)
         self.assertEqual((result.state, result.reason), ("unknown", "model_first_response_timeout"))
+        self.assertEqual(len(self.requests), 1)
+
+    def test_standalone_timeout_reports_heartbeat_bytes_without_model_progress(self):
+        heartbeat = b"\xef\xbb\xbf: keepalive\r\n\r\n"
+        self.commands.append(lambda peer: self.stall(peer, heartbeat))
+        with self.assertRaises(ModelStepError) as caught:
+            self.model.step(model="test", input_items=[{"role": "user", "content": "Hello"}],
+                            tools=[], guard=self.guard, timeout_seconds=.5)
+        error = caught.exception
+        self.assertEqual(error.reason, "model_first_response_timeout")
+        self.assertTrue(error.uncertain)
+        self.assertEqual(error.delivery, "response_received")
+        self.assertEqual(error.stream_observation["received_bytes"], len(heartbeat))
+        self.assertEqual(error.stream_observation["event_count"], 0)
+        self.assertNotIn("last_progress_ms", error.stream_observation)
         self.assertEqual(len(self.requests), 1)
 
     def test_sse_signature_counts_toward_the_body_but_is_not_model_progress(self):

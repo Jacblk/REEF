@@ -41,6 +41,7 @@ BIRTH_STATES = frozenset({"submitted", "queued", "committed", "withdrawn", "reje
 TERMINAL_BIRTH_STATES = frozenset({"committed", "withdrawn", "rejected"})
 ACTOR_ROLES = frozenset({"named_human", "core", "laya", "member"})
 CLOCK_STOP_CHANNELS = frozenset({"in_reef", "email_reply"})
+_MEMBER_PIPELINE = ("registered", "bound", "allocated", "started")
 
 BIRTH_REMINDER_WAIT_NS = 24 * 3600 * 1_000_000_000
 BIRTH_TIMEOUT_WAIT_NS = REMINDER_TIMEOUT_NS
@@ -352,6 +353,7 @@ class BirthRequestStore:
                 "account_id": "TEXT",
                 "account_ref": "TEXT",
                 "pipeline_step": "TEXT",
+                "pending_wake_operation_id": "TEXT",
                 "submit_operation_id": "TEXT",
             }
             for name, declaration in member_columns.items():
@@ -2738,6 +2740,34 @@ class BirthRequestStore:
                 ).fetchall()
                 return [dict(row) for row in rows]
 
+    def pending_initial_wakes(self):
+        """Only new births record a pending offer. Never infer one for an older member."""
+        with status_lock(self._lock):
+            if not self.path.exists():
+                return {}
+            self._ensure()
+            with self._database() as db:
+                return dict(db.execute(
+                    """SELECT member_id, pending_wake_operation_id FROM birth_requests
+                       WHERE origin='member' AND state='committed' AND pending_wake_operation_id IS NOT NULL"""
+                ))
+
+    def accept_initial_wakes(self, offers):
+        """Transfer custody to the scheduler before any of these offers can run."""
+        if not offers:
+            return
+        with status_lock(self._lock):
+            self._ensure()
+            with self._database(write=True) as db:
+                for member_id, operation_id in offers.items():
+                    changed = db.execute(
+                        """UPDATE birth_requests SET pending_wake_operation_id=NULL
+                           WHERE member_id=? AND pending_wake_operation_id=? AND origin='member'""",
+                        (member_id, operation_id),
+                    ).rowcount
+                    if changed != 1:
+                        raise ValueError("Initial wake is no longer pending")
+
     def member_status_view(self, member_id, request_id=None):
         with status_lock(self._lock):
             if not self.path.exists():
@@ -2928,23 +2958,28 @@ class BirthRequestStore:
                 updated = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
                 return dict(updated)
 
-    def mark_member_pipeline(self, request_id, step, *, member_id=None):
+    def mark_member_pipeline(self, request_id, step, *, member_id, initial_wake_operation_id=None):
+        """Advance the original birth once, even when recovery rechecks earlier steps."""
         with status_lock(self._lock):
             self._ensure()
             with self._database(write=True) as db:
-                if member_id is not None:
-                    db.execute(
-                        "UPDATE birth_requests SET pipeline_step=?, member_id=? WHERE request_id=?",
-                        (step, member_id, request_id),
-                    )
-                else:
-                    db.execute("UPDATE birth_requests SET pipeline_step=? WHERE request_id=?", (step, request_id))
-                self._append_event(
-                    db, request_id, "pipeline", self._clock(), "core",
-                    {"pipeline_step": step, "member_id": member_id, "fallback_used": False},
+                row = db.execute("SELECT pipeline_step, member_id FROM birth_requests WHERE request_id=?",
+                                 (request_id,)).fetchone()
+                if row is None or row["member_id"] not in (None, member_id):
+                    raise ValueError("Birth identity changed")
+                previous = row["pipeline_step"]
+                if previous is not None and _MEMBER_PIPELINE.index(previous) >= _MEMBER_PIPELINE.index(step):
+                    return False
+                db.execute(
+                    """UPDATE birth_requests SET pipeline_step=?, member_id=?, pending_wake_operation_id=?
+                       WHERE request_id=?""",
+                    (step, member_id, initial_wake_operation_id, request_id),
                 )
-                row = db.execute("SELECT * FROM birth_requests WHERE request_id=?", (request_id,)).fetchone()
-                return dict(row)
+                payload = {"pipeline_step": step, "member_id": member_id, "fallback_used": False}
+                if initial_wake_operation_id is not None:
+                    payload["initial_wake_operation_id"] = initial_wake_operation_id
+                self._append_event(db, request_id, "pipeline", self._clock(), "core", payload)
+                return True
 
     def finish_member_commit(self, request_id, member_id, *, operation_id=None, fingerprint=None):
         now = self._clock()

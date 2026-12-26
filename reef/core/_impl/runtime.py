@@ -68,6 +68,9 @@ from .model_bindings import (ModelBindingError, UNSET as _EFFORT_UNSET, ensure_d
                              snapshot_member_model_binding as _snapshot_member_model_binding)
 
 
+WAKE_WAIT_REASONS = frozenset({
+    "local_capacity_busy", "account_busy", "worker_supply", "host_cpu_capacity", "host_memory_capacity",
+})
 WAKE_STANCE = (
     "This is your own wake. You are not an assistant, and no command has been assigned. "
     "Resting remains valid. Prior context you wrote is labeled Self. "
@@ -1232,8 +1235,7 @@ class Core:
             self._autonomy.block(member, reason)
             if reason is None:
                 result.append(candidate)
-            elif reason in {"local_capacity_busy", "account_busy", "worker_supply",
-                            "host_cpu_capacity", "host_memory_capacity"}:
+            elif reason in WAKE_WAIT_REASONS:
                 waiting.append(candidate)
         return account_reply("known", {"candidates": self._resources.autonomy_batch(result, waiting=waiting)})
 
@@ -2086,28 +2088,59 @@ class Core:
         except ValueError:
             return "preparing"
 
-    def _emit_member_birth_wake(self, member_id, request_id):
+    def _startup_members(self):
+        """Exclude partial births even between registry commit and creator recording."""
+        births = self._decisions.births
+        incomplete = births.incomplete_member_births()
+        blocked = {row["member_id"] for row in incomplete}
+        missing = {row["request_id"] for row in incomplete if row["member_id"] is None
+                   and self._creation_intent(row["request_id"]) is None}
+        pending = births.pending_initial_wakes()
+        return {member: pending.get(member) for member in self._active_member_ids()
+                if member not in blocked and not (
+                    missing and self.members.creation_operation(self.context, member) in missing)}
+
+    def _emit_member_birth_wake(self, member_id, operation_id):
         wake = {
             "state": "pending", "reason": None, "at_ns": self._decision_clock(),
-            "operation_id": member_birth_operation(request_id, "wake"),
+            "operation_id": operation_id,
         }
-        self._startup_wakes[member_id] = wake
         service = self._chat_service
         if service is None:
+            self._startup_wakes[member_id] = wake
             return
         try:
-            if getattr(service, "_startup_group", None) is not None:
-                from reef._foundation import canonical
-                with service._database() as db:
-                    db.execute(
-                        "INSERT OR IGNORE INTO startup_notices VALUES (?,?,?)",
-                        (member_id, service._startup_group, canonical(wake)),
-                    )
-            service._reserve_invitation(member_id, wake)
-            service.poll_startup_wakes()
-        except (OSError, ValueError, RuntimeError, AttributeError):
+            service.offer_birth_wake(member_id, wake)
+        except (OSError, sqlite3.Error, ValueError, RuntimeError):
             logging.getLogger(__name__).warning("Member birth wake deferred")
 
+    def _start_member_birth(self, member_id, request_id, *, recorded):
+        """Confirm this birth's own launch before publishing an initial invitation."""
+        operation_id = member_birth_operation(request_id, "start")
+        # A reservation can survive without a published runtime ID.
+        original = self.habitats.reconcile_start(self.context, member_id, operation_id)
+        allocation = self._member_birth_allocation(member_id)
+        status, result, reason = original.status, original.result or {}, original.reason
+        if (not recorded and status == "unknown" and reason == "operation_not_found"
+                and allocation not in {None, "preparing"}
+                and allocation.state == "ready" and allocation.start_id is None):
+            started = self.execute("habitats", "start", {"member_id": member_id}, operation_id)
+            status, result, reason = started["status"], started.get("result") or {}, started.get("reason")
+            allocation = self._member_birth_allocation(member_id)
+        runtime = result.get("habitat") or {}
+        # A later shutdown does not undo an already recorded launch. Both
+        # the completed receipt and the original runtime must still match.
+        if (status == "known" and result.get("operation_state") == "completed"
+                and runtime.get("member_id") == member_id and runtime.get("state") == "running"
+                and allocation not in {None, "preparing"}
+                and (allocation.state == "running" or recorded and allocation.state == "stopped")
+                and allocation.start_id and allocation.start_id == runtime.get("start_id")):
+            return None
+        return account_reply("rejected" if status == "rejected" else "unknown",
+                             {"member_id": member_id, "pipeline_step": "allocated"},
+                             reason or result.get("reason") or "member_birth_start_unconfirmed")
+
+    @owned_mutation
     def _complete_member_birth(self, row):
         request_id = row["request_id"]
         creator = row["creator_human_id"]
@@ -2181,17 +2214,15 @@ class Core:
                                          allocated.get("reason") or "member_birth_allocate_failed")
         self._decisions.births.mark_member_pipeline(request_id, "allocated", member_id=member_id)
 
-        allocation = self._member_birth_allocation(member_id)
-        if allocation in {None, "preparing"} or allocation.state != "running":
-            started = self.execute("habitats", "start", {"member_id": member_id},
-                                   member_birth_operation(request_id, "start"))
-            allocation = self._member_birth_allocation(member_id)
-            if started.get("status") != "known" and (allocation in {None, "preparing"} or allocation.state != "running"):
-                return account_reply(started.get("status") or "unknown",
-                                     {"member_id": member_id, "pipeline_step": "allocated"},
-                                     started.get("reason") or "member_birth_start_failed")
-        self._emit_member_birth_wake(member_id, request_id)
-        self._decisions.births.mark_member_pipeline(request_id, "started", member_id=member_id)
+        failure = self._start_member_birth(member_id, request_id, recorded=row.get("pipeline_step") == "started")
+        if failure is not None:
+            return failure
+        # Record the offer before handing it to the scheduler. A lost reply
+        # or a later foreground lookup cannot authorize another handoff.
+        wake_id = member_birth_operation(request_id, "wake")
+        if self._decisions.births.mark_member_pipeline(
+                request_id, "started", member_id=member_id, initial_wake_operation_id=wake_id):
+            self._emit_member_birth_wake(member_id, wake_id)
         return account_reply("known", {
             "member_id": member_id,
             "pipeline_step": "started",

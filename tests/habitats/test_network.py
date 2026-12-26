@@ -127,6 +127,10 @@ class LaunchTests(unittest.TestCase):
                 network = command[command.index("-netdev") + 1]
                 self.assertTrue(network.startswith("user,id=reefnet,restrict=on,"))
                 self.assertEqual(network.count("hostfwd="), 256)
+                self.assertEqual(set(network.split(",")[3:]), {
+                    f"hostfwd={protocol}:0.0.0.0:{port}-:{port}"
+                    for protocol in ("tcp", "udp") for port in range(65408, 65536)
+                })
         with self.assertRaises(ValueError):
             LinuxQemuDriver(restrict_network="off")
 
