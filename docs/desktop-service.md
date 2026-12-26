@@ -266,8 +266,10 @@ frozen when the model returns it.
 
 `service habitat --member "$MEMBER_ID"` returns the guest's current state,
 assigned CPU and memory, boot and data disk sizes, and inclusive host port range. The range forwards
-TCP and UDP connections to the same guest ports through QEMU user networking.
-Reachable services can accept inbound connections as soon as they listen.
+TCP and UDP traffic to the same guest ports through QEMU user networking.
+Reachable services can receive traffic as soon as they listen. With
+[restricted guest networking](core-habitats.md), UDP requests can still
+arrive even when the sender receives no reply.
 Members administer their own guests as root. Keep model credentials on the
 Core host.
 

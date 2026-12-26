@@ -32,7 +32,6 @@ _EXCLUDED_MEMBER_CONTROL_FIELDS = frozenset({
     "nested_virtualization", "reviewer_note", "requester",
     "requested_by_member_id", "creator_human_id",
 })
-PIPELINE_STEPS = ("registered", "bound", "allocated", "started")
 
 
 def member_birth_operation(request_id, step):

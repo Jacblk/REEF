@@ -60,6 +60,27 @@ limit that affects control, guest, habitat, or model behavior.
 - Verification covers slow reply fragments, disconnect and original-ID lookup
 - Remaining risk: a slow reply still looks unknown to that client
 
+### Socket startup liveness probe, 0.25 s — C
+
+- Location: `CoreService.serve_forever` and the Laya decision server
+- Protected object: an active private or shared Unix listener and its inode
+- Owner: the non-root Core instance starting under a per-directory startup lock
+- Current limit: 0.25 s for the local connection probe only. The lock remains
+  held through `listen`, and is not a model or operation deadline.
+- Expiry: an active listener raises `FileExistsError`. Only a refused
+  connection with unchanged identity permits stale-path removal. A timeout or
+  any other ambiguous result aborts startup and leaves the original path intact.
+- Recovery: inspect the original listener, confirm it has closed, then retry
+  the original service start. No model request or replacement operation is
+  authorized by this probe.
+- Slow-host evidence: with three KVM guests and the one-hour endurance load
+  active, the native `second-core` and `other-live-laya` checks preserved the
+  original inode and the `closed-owner-reclaimed` check succeeded. A
+  regression also proves that a probe timeout cannot unlink the listener.
+- Remaining risk: a listener that cannot accept within 0.25 s can prevent the
+  new Core instance from starting, but that delay never authorizes deleting
+  its path.
+
 ### Lifecycle admission and settlement
 
 The service's three-second contention budget reserves 100 ms for a reply.
@@ -303,8 +324,15 @@ It releases no tools from an unsaved response. If even that receipt cannot
 be persisted, retain the original dispatch as unresolved.
 
 For a declared HTTP length or chunked transfer, read through the message
-boundary before accepting the terminal event. A contradictory event or
-truncated suffix invalidates the result. A close-delimited SSE peer can
+boundary before accepting the terminal event. Reject invalid or conflicting
+lengths and a length combined with transfer coding. Equal decimal lengths
+can be combined under [RFC 9112 §6.3](https://datatracker.ietf.org/doc/html/rfc9112#section-6.3).
+For a
+[chunked message](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1),
+verify the chunk delimiters, the zero-size chunk and the empty line after
+any trailer fields. EOF inside this framing leaves the dispatch unresolved,
+even after a complete tool call and terminal SSE event. A contradictory
+event or truncated suffix invalidates the result. A close-delimited SSE peer can
 leave the connection open. In that case the adapter stops at a complete
 terminal event once all bytes in the current read have been checked.
 It cannot attest to bytes a peer sends later on that connection.

@@ -49,7 +49,7 @@ from .page_cursor import parse_cursor
 from .routes import (CODING_PROVIDERS, COPILOT, KIMI_CODE, SUBSCRIPTION_PROVIDERS, api_key_route,
                      direct_route, subscription_route)
 from .guest_observations import GuestObservations
-from .runtime import ModelNotConfigured, WAKE_STANCE
+from .runtime import ModelNotConfigured, WAKE_STANCE, WAKE_WAIT_REASONS
 
 
 FRAME_BYTES = 131072
@@ -2948,13 +2948,22 @@ class CoreService:
             return self._pressure.poll()
 
     def _startup_invitations(self):
-        def fresh():
-            return {"state": "pending", "reason": None, "at_ns": self._started_ns,
-                    "operation_id": self.core._resources.fresh_id()}
+        members = self.core._startup_members()
+        wakes = self._load_startup_notices(members)
+        initial = {member: operation for member, operation in members.items()
+                   if operation and wakes[member]["operation_id"] == operation}
+        # A managed restart can recover the notice even if Core exits between
+        # saving the cohort and transferring the pending birth offers.
+        self.core._decisions.births.accept_initial_wakes(initial)
+        return wakes
 
-        members = self.core._active_member_ids()
+    def _load_startup_notices(self, members):
+        def invitation(member):
+            return {"state": "pending", "reason": None, "at_ns": self._started_ns,
+                    "operation_id": members[member] or self.core._resources.fresh_id()}
+
         if self._startup_group is None:
-            return {member: fresh() for member in members}
+            return {member: invitation(member) for member in members}
         wakes = {}
         with self._database() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS startup_notices (
@@ -2963,7 +2972,7 @@ class CoreService:
             for member in members:
                 row = db.execute("SELECT notice FROM startup_notices WHERE member_id=?", (member,)).fetchone()
                 if row is None:
-                    wake = fresh()
+                    wake = invitation(member)
                     db.execute("INSERT INTO startup_notices VALUES (?,?,?)",
                                (member, self._startup_group, canonical(wake)))
                 else:
@@ -2978,6 +2987,17 @@ class CoreService:
                                     reason=outcome.get("reason") if outcome else "startup_handoff_unconfirmed")
                 wakes[member] = wake
         return wakes
+
+    def offer_birth_wake(self, member, wake):
+        """Publish a live birth through the same handoff fence as startup recovery."""
+        if self._startup_group is not None:
+            with self._database() as db:
+                db.execute("INSERT INTO startup_notices VALUES (?,?,?)",
+                           (member, self._startup_group, canonical(wake)))
+        self.core._decisions.births.accept_initial_wakes({member: wake["operation_id"]})
+        with self._lock:
+            self.core._startup_wakes[member] = wake
+        self.poll_startup_wakes()
 
     def _reserve_invitation(self, member, wake):
         """Fence a combined timer or standalone invitation before it can reach a worker."""
@@ -3020,12 +3040,14 @@ class CoreService:
         Nothing after handoff, including a lost acknowledgement, can requeue it.
         """
         wakes = self.core._startup_wakes
-        for member in wakes:
+        with self._lock:
+            members = tuple(wakes)
+        for member in members:
             with self._lock:
                 if self._closing or self._autonomy_stop.is_set():
                     return
-                wake = wakes[member]
-                if wake["state"] != "pending":
+                wake = wakes.get(member)
+                if not wake or wake["state"] != "pending":
                     continue
                 op = wake["operation_id"]
                 try:
@@ -3038,8 +3060,7 @@ class CoreService:
                     else:
                         reason = self.core._wake_block(member, op, require_guest=False)
                     if reason:
-                        waiting = reason in {"account_busy", "local_capacity_busy"}
-                        if waiting:
+                        if reason in WAKE_WAIT_REASONS:
                             wakes[member] = {**wake, "reason": reason}
                         else:
                             self._reserve_invitation(member, {**wake, "state": "blocked", "reason": reason})
@@ -3859,6 +3880,7 @@ class CoreService:
             raise RuntimeError("Service is not open")
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise OSError("The protected service transport requires Linux")
+        import fcntl
         if os.geteuid() == 0:
             raise PermissionError("The service requires a non-root owner")
         if socket_mode not in (0o600, 0o660):
@@ -3886,18 +3908,38 @@ class CoreService:
                                        name="reef-chat-maintenance")
         try:
             for path, mode in paths.items():
-                if path.exists() or path.is_symlink():
-                    info = path.lstat()
-                    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
-                        raise PermissionError("Invalid previous control socket")
-                    path.unlink()
                 listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 listeners.append(listener)
-                with unix_socket_address(path) as address:
-                    listener.bind(address)
-                identities[path] = (path.stat().st_dev, path.stat().st_ino)
-                path.chmod(mode)
-                listener.listen(16)
+                directory_fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+                try:
+                    fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try:
+                        prior = path.lstat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if not stat.S_ISSOCK(prior.st_mode) or prior.st_uid != os.geteuid():
+                            raise PermissionError("Invalid previous control socket")
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                            probe.settimeout(.25)
+                            try:
+                                with unix_socket_address(path) as address:
+                                    probe.connect(address)
+                            except ConnectionRefusedError:
+                                if not os.path.samestat(prior, path.lstat()):
+                                    raise PermissionError("Control socket changed")
+                                path.unlink()
+                            else:
+                                raise FileExistsError("Control socket already active")
+                    # Keep the startup lock through listen so another Core or
+                    # Laya instance cannot reclaim the new listener as stale.
+                    with unix_socket_address(path) as address:
+                        listener.bind(address)
+                    identities[path] = (path.stat().st_dev, path.stat().st_ino)
+                    path.chmod(mode)
+                    listener.listen(16)
+                finally:
+                    os.close(directory_fd)
                 listener.settimeout(.2)
             stable_at = time.monotonic() + 600
             next_accounts = time.monotonic() + 60

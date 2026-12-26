@@ -97,6 +97,95 @@ class StreamDiagnosticTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 parse_responses_sse(data.encode())
 
+    def test_invalid_length_cannot_turn_a_framed_response_into_an_open_stream(self):
+        frame = completed_stream()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(self.server.status)
+                for length in self.server.lengths:
+                    self.send_header(self.server.field, length)
+                if self.server.coding:
+                    self.send_header("Transfer-Encoding", self.server.coding)
+                self.end_headers()
+                self.wfile.write(self.server.body)
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        server = self.serve(Handler)
+        model = self.model_for(server)
+        size = str(len(frame))
+        server.status = 200
+        server.field = "Content-Length"
+        server.coding = None
+        server.body = frame
+        server.lengths = [size + ", " + size]
+        self.assertEqual(self.step(model)["response_id"], "resp_diag")
+        for lengths, coding in ((["-1"], None), (["+" + size], None), (["invalid"], None),
+                                ([size, "1"], None), ([size + ", 1"], None),
+                                ([str(len(frame) + 1)] * 2, None), ([f"{size}0, {size}0"], None),
+                                ([], "unknown"), ([size], "chunked")):
+            with self.subTest(lengths=lengths, coding=coding):
+                server.lengths, server.coding = lengths, coding
+                server.body = b"%x\r\n" % len(frame) + frame + b"\r\n0\r\n\r\n" if coding == "chunked" else frame
+                with self.assertRaises(ModelStepError) as caught:
+                    self.step(model)
+                self.assertEqual(caught.exception.delivery, "response_received")
+                self.assertTrue(caught.exception.uncertain)
+
+        # Email-style parsing can silently discard a malformed field and
+        # every following header. That does not establish an unframed body.
+        server.field = "Content-Length "
+        server.lengths, server.coding, server.body = [str(len(frame) + 1)], None, frame
+        with self.assertRaises(ModelStepError) as caught:
+            self.step(model)
+        self.assertTrue(caught.exception.uncertain)
+
+        server.field, server.status = "Content-Length", 429
+        server.body = b'{"error":{"code":"insufficient_quota"}}'
+        server.lengths = [str(len(server.body)), "1"]
+        with self.assertRaises(ModelStepError) as caught:
+            self.step(model)
+        self.assertTrue(caught.exception.uncertain)
+        self.assertNotEqual(caught.exception.reason, "model_quota_exhausted")
+
+    def test_chunked_end_requires_complete_delimiters_and_accepts_trailers(self):
+        frame = completed_stream()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(b"%X;part=1\r\n" % len(frame) + frame + self.server.ending)
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        server = self.serve(Handler)
+        model = self.model_for(server)
+        server.ending = b'\r\n0;end=yes; note="a;\\"b"\r\nX-Note: complete\r\n\r\n'
+        self.assertEqual(self.step(model)["response_id"], "resp_diag")
+        for ending in (b"\r\n0", b"\r\n0\r", b"\r\n0\r\n", b"\r\n0\r\n\r",
+                       b"\r\n0\r\nX-Note: partial\r\n", b"\n\n0\r\n\r\n",
+                       b"\r\n0\n\r\n", b"\r\n+0\r\n\r\n", b"\r\n0;\r\n\r\n",
+                       b'\r\n0;note="cut\r\n\r\n', b"\r\n0\r\n3\r\nbad\r\n0\r\n\r\n",
+                       b"\r\n0\r\nBad Name: data\r\n\r\n", b"\r\n0\r\nField: a\x00b\r\n\r\n",
+                       b"\r\n0\r\nContent-Length: 1\r\n\r\n"):
+            with self.subTest(ending=ending):
+                server.ending = ending
+                with self.assertRaises(ModelStepError) as caught:
+                    self.step(model)
+                self.assertEqual(caught.exception.delivery, "response_received")
+                self.assertTrue(caught.exception.uncertain)
+
     def model_for(self, server, scheme="http"):
         broker = CredentialBroker()
         broker.register_api("reef-core-deepseek-api-key", lambda: "private-deepseek-fixture-key")

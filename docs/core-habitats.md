@@ -241,10 +241,18 @@ Unix socket. Authenticate other host services independently.
 
 For guests that do not need outbound traffic, start Core with
 `serve --restrict-guest-network`. New QEMU launches use `restrict=on` to
-block guest-initiated access to the host and external networks. Explicit
-incoming port forwards still work and remain public. This option does not
-reconfigure live guests. Apply the same setting to every launcher and restart
-guests under the new policy before relying on it.
+block guest-initiated access to the host and external networks. The option
+leaves the explicit TCP and UDP listeners exposed. It does not reconfigure
+live guests. Apply the same setting to every launcher and restart guests
+under the new policy before relying on it.
+
+Check both directions of each required protocol. With QEMU 10.2.1 and
+[libslirp 4.9.1](https://qemu.googlesource.com/libslirp/+/refs/tags/v4.9.1/src/udp.c#166),
+restricted IPv4 TCP forwards carried replies, but the UDP path discarded
+guest replies even when the original datagram reached the guest. A sender
+timeout cannot prove isolation. Keep inbound access controls in place.
+Require a verified round trip before admitting a workload that needs
+bidirectional UDP under this policy.
 
 A new allocation takes one whole
 128-port block inside 1,024–49,151. Those blocks start on multiples of

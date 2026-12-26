@@ -18,7 +18,9 @@ Neither scheduler path boots a VM on the member's behalf.
 ## One wake per service start
 
 Each normal service start offers one invitation to every registered,
-unsealed member present at startup. This includes members who chose indefinite
+unsealed member present at startup, except a member whose
+[member-initiated birth](adr/0002-member-initiated-birth.md) is still
+incomplete. This includes members who chose indefinite
 rest or a later wake time. Opening a desktop, reading a snapshot, or creating
 a foreground Core client does not produce a new invitation.
 
@@ -43,7 +45,8 @@ during the same fault share the original operation. A clean stop or ten
 minutes of listener uptime ends the episode. A host reboot clears this
 runtime marker. An ordinary foreground start has its own invitations.
 
-An unsubmitted notice can wait for a busy account or worker. Before a
+An unsubmitted notice keeps its operation ID while waiting for a busy
+account, a free worker or enough live CPU and memory headroom. Before a
 standalone or combined submission, Core saves the handoff. A missing
 acknowledgement leaves that original uncertain. Consult its service
 receipt and dispatch journal. Lifecycle holds, missing access and
@@ -55,6 +58,18 @@ the service start time, state, reason and operation ID. The snapshot reports
 `rest_reason` separately from `habitat_reason`. For example, a member can
 choose to rest while its guest remains offline. Check the original activity
 receipt for the outcome of an admitted consultation.
+
+For a member-initiated birth, Core must confirm the original launch and
+its running QEMU identity before recording `started`. A known receipt can
+still describe an unknown or failed launch. Recovery checks the original
+start ID and preserves the highest confirmed step. If the guest shuts
+down after that step, the matching completed launch receipt lets Core
+finish the birth without powering the guest back on. The `started` event in
+`birth_status` records `initial_wake_operation_id` before the scheduler
+handoff. It identifies the offer even after the foreground process exits.
+It does not establish delivery or permit a second handoff. When recovery
+creates a pending offer during service startup, the service uses that ID
+for the newborn's invitation. Later normal starts have their own notices.
 
 ## Rules and opportunities
 

@@ -466,8 +466,10 @@ member activity and need an approved resource budget.
 
 ### Expected result
 
-The second serve exits with `Core execution is owned by another operator`. The
-original PID is still the only `reef.core` `serve` process.
+The second serve exits with code 2. The CLI reports
+`core_configuration_or_access_unavailable` for several failures including
+an ownership conflict. Confirm the original PID still owns the socket,
+answers a request and remains the only `reef.core` `serve` for that profile.
 
 After restart, `boot_id` is unchanged, `core_serve_count` is 1, and lookup
 returns the original receipt. Check that no replacement executed the original
@@ -518,6 +520,11 @@ Use one fresh operation ID per mutation and wait for each original receipt.
    TCP and UDP listeners as guest services on both ends of the assigned range.
    From a separate authorized machine, send test traffic to the corresponding
    host ports and verify replies from the guest. Stop the test services.
+   Repeat with a fresh start under `--restrict-guest-network`. Confirm that
+   guest-initiated routing is blocked. Check receipt of distinct TCP and UDP
+   markers through the serial workspace independently of replies at the
+   sender. Record one-way UDP delivery separately. It fails a round-trip
+   requirement and leaves the [incoming port exposed](core-habitats.md).
 4. Request a disk snapshot and confirm the VM is stopped. Explicitly start
    it, change and sync the marker, then request a restore. Start again and
    check the marker and assigned ports.
@@ -609,6 +616,11 @@ operation ID before each mutation. After a lost reply, look up the original.
    root human, an independent brain binding, one non-nested Habitat with a
    distinct 128-port block, one launch and one initial wake offer. Replay
    the identical submission and verify those identities and counts hold.
+   While the original QMP observation is unavailable, check for a pending
+   birth with no startup invitation. After recovery verify that each
+   pipeline stage appears once. Compare `initial_wake_operation_id` in
+   the `started` event with the offered ID. Reopen a foreground client
+   and read the event again without requesting another wake.
 
 ### Evidence and results
 

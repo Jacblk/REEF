@@ -349,7 +349,9 @@ privacy-safe `stream_observation` with phase, delivery, status, sanitized
 request ID, original operation ID, model, elapsed time, first-byte and last
 progress times, byte count, event count, timeout policy, usage-unknown,
 tool-side-effect flag, cancel source, and error type when those facts exist.
-It does not store bodies, prompts, reasoning text, or credentials. DeepSeek
+SSE comments contribute to the received byte count. A heartbeat by itself
+does not count as model progress, including in a standalone adapter call.
+The observation excludes bodies, prompts, reasoning text and credentials. DeepSeek
 Responses is documented as stateless, so an unconfirmed request cannot be
 fetched later by response ID.
 An empty 408, 503 or 504, a `Retry-After` header, an SSE heartbeat or a closed

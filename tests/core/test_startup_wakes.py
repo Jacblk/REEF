@@ -152,6 +152,28 @@ class StartupWakeTests(unittest.TestCase):
             self.assertEqual(wake, self.read(member)["startup_wake"])
         self.assertEqual(self.model_requests, [])
 
+    def test_unsubmitted_wake_waits_for_live_cpu_and_memory_without_changing_id(self):
+        member = self.member(start=False)
+        group = uuid4().hex
+        self.steps.append(self.final("Keep resting."))
+        with CoreService(self.core, startup_group=group) as service:
+            original = self.core.startup_wake(member)["operation_id"]
+            for reason in ("host_cpu_capacity", "host_memory_capacity"):
+                with patch.object(self.core._resources, "_worker_reason", return_value=reason):
+                    service.poll_startup_wakes()
+                    wake = self.core.startup_wake(member)
+                    self.assertEqual((wake["state"], wake["reason"]), ("pending", reason))
+                    self.assertEqual(wake["operation_id"], original)
+            self.assertEqual(self.model_requests, [])
+        self.core = self.reopen()
+        with CoreService(self.core, startup_group=group) as service:
+            service.poll_startup_wakes()
+            wake = self.wait_for(lambda: self.core.startup_wake(member), lambda w: w["state"] == "completed")
+            self.assertEqual(wake["operation_id"], original)
+            service.poll_startup_wakes()
+            self.assertEqual(len(self.model_requests), 1)
+            self.assertEqual(self.driver.launches, [])
+
     def test_lost_service_insert_reconciles_a_provably_unused_wake_on_restart(self):
         member = self.member()
         with CoreService(self.core) as service:

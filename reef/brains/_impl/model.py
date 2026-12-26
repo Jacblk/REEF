@@ -15,6 +15,7 @@ import ipaddress
 import json
 import math
 import queue
+import re
 import socket
 import ssl
 import sys
@@ -233,6 +234,70 @@ def _connect(endpoint, clock, interrupted):
                 raise
 
 
+# RFC 9110 field names and RFC 9112 chunk extensions. Validate framing in
+# place so there is no need to retain a second copy of the message.
+_TOKEN = rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+_QUOTED = rb'"(?:[\t !#-\[\]-~\x80-\xff]|\\[\t -~\x80-\xff])*"'
+_CHUNK_SIZE = re.compile(rb"([0-9A-Fa-f]+)(?:[ \t]*;[ \t]*" + _TOKEN +
+                         rb"(?:[ \t]*=[ \t]*(?:" + _TOKEN + rb"|" + _QUOTED + rb"))?)*")
+_TRAILER = re.compile(rb"(" + _TOKEN + rb"):[\t -~\x80-\xff]*")
+
+
+class _ModelResponse(http.client.HTTPResponse):
+    """Require the HTTP message boundary before releasing model output."""
+
+    def check_framing(self):
+        # HTTPResponse can treat an invalid length as absent. That would let
+        # an SSE terminal end a response whose framing is still unconfirmed.
+        if self.headers.defects:
+            raise http.client.HTTPException("Invalid response headers")
+        coding = self.getheader("Transfer-Encoding")
+        length = self.getheader("Content-Length")
+        if coding is not None:
+            if length is not None or coding.strip(" \t").lower() != "chunked":
+                raise http.client.HTTPException("Ambiguous or unsupported transfer coding")
+            self.chunked = True
+            self.chunk_left = None
+        elif length is not None:
+            # RFC 9112 §6.3 permits a combined list of identical lengths.
+            values = [part.strip(" \t") for part in length.split(",")]
+            if not all(re.fullmatch("[0-9]+", value) for value in values):
+                raise http.client.HTTPException("Invalid response length")
+            lengths = {int(value) for value in values}
+            if len(lengths) != 1:
+                raise http.client.HTTPException("Conflicting response lengths")
+            self.length = lengths.pop()
+
+    def _chunk_line(self):
+        line = self.fp.readline(http.client._MAXLINE + 1)
+        if len(line) > http.client._MAXLINE:
+            raise http.client.LineTooLong("chunk framing")
+        if not line.endswith(b"\r\n"):
+            raise http.client.IncompleteRead(b"")
+        return line[:-2]
+
+    def _get_chunk_left(self):
+        # HTTPResponse.read1 delegates chunk transitions here. Its default
+        # accepts arbitrary data separators and EOF in the trailer section.
+        # A complete SSE event alone cannot confirm a tool call (RFC 9112 §7.1).
+        if self.chunk_left:
+            return self.chunk_left
+        if self.chunk_left == 0 and self.fp.read(2) != b"\r\n":
+            raise http.client.IncompleteRead(b"")
+        size = _CHUNK_SIZE.fullmatch(self._chunk_line())
+        if size is None:
+            raise http.client.IncompleteRead(b"")
+        self.chunk_left = int(size[1], 16)
+        if self.chunk_left == 0:
+            while line := self._chunk_line():
+                field = _TRAILER.fullmatch(line)
+                if field is None or field[1].lower() in (b"content-length", b"transfer-encoding"):
+                    raise http.client.IncompleteRead(b"")
+            self._close_conn()
+            self.chunk_left = None
+        return self.chunk_left
+
+
 def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, method="POST", interrupted=None,
               read_error_body=False, response_info=None, stop_body=None):
     """At most one HTTP handoff. Address fallback ends at TCP connection."""
@@ -243,7 +308,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
     first_byte = last_progress = None
     events = 0
     phase = "dns"
-    stream = inference.StreamProgress() if attempt and stop_body is not None else None
+    stream = inference.StreamProgress() if stop_body is not None else None
 
     def authorize():
         try:
@@ -273,6 +338,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             transport.settimeout(None)
             with ExitStack() as stack:
                 connection = stack.enter_context(closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port)))
+                connection.response_class = _ModelResponse
                 connection.sock = transport
                 if attempt is not None and attempt.handoff is not None:
                     attempt.handoff()
@@ -289,6 +355,9 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                         response.getheader("x-request-id") or response.getheader("request-id")))
                 if status != 200 and not read_error_body:
                     return status, b""
+                if status < 200 or status in (204, 304):
+                    return status, b""
+                response.check_framing()
                 if response.getheader("Content-Encoding", "identity").lower() != "identity":
                     raise ValueError("Unsupported response compression")
                 limit = settings["max_response_bytes"]
