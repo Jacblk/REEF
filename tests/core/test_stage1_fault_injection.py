@@ -1,9 +1,13 @@
 """Stage 1B acceptance through Core, with offline devices and the production auditor."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from dataclasses import asdict
@@ -14,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
+from reef.brains import AuthRequired
 from reef.core import CoreService, GuestChannel
 from reef.core._impl import measurements
 from reef.core._impl.member_birth import member_birth_operation
@@ -455,6 +460,152 @@ class Stage1FaultInjectionTests(unittest.TestCase):
         self.core = self.reopen()
         with CoreService(self.core, startup_group=uuid4().hex):
             self.assertNotEqual(self.core.startup_wake(child)["operation_id"], op)
+
+    def _hold_activity(self, member):
+        def require_auth(request):
+            raise AuthRequired("credential_required")
+
+        self.steps.append(require_auth)
+        operation = uuid4().hex
+        turn = self.core.brain(member, "run", operation_id=operation, objective="Wait for credentials.")
+        self.assertEqual(turn["result"]["operation_state"], "auth_required", turn)
+        return operation
+
+    def _birth_before_service_open(self):
+        requester = self._approved_requester()
+        request = birth_request()
+        birth = self.core.workspace(requester).execute("birth", request)
+        self.assertEqual(birth["status"], "known", birth)
+        child = birth["result"]["member_id"]
+        return requester, child, self.core.startup_wake(child)["operation_id"]
+
+    def test_failed_service_open_preserves_the_newborns_unsubmitted_invitation(self):
+        requester, child, original = self._birth_before_service_open()
+        with patch.object(self.core, "recover_autonomy", side_effect=OSError("Startup interrupted")):
+            with self.assertRaisesRegex(OSError, "Startup interrupted"):
+                with CoreService(self.core):
+                    self.fail("Service should not have opened")
+        self.assertEqual(self.startup_requests, [])
+
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            self.assertEqual(self.core.startup_wake(child)["operation_id"], original)
+            # The shared account can admit either member first.
+            for member in (requester, child):
+                service.poll_startup_wakes()
+                self.wait_for(lambda: self.core.startup_wake(member), lambda w: w["state"] == "completed")
+            self.wait_for(lambda: service.request("lookup", operation_id=original),
+                          lambda r: (r.get("result") or {}).get("state") == "settled")
+        self.assertEqual(len(self.startup_requests), 2)  # Requester and newborn.
+        self.core = self.reopen()
+        with CoreService(self.core):
+            self.assertNotEqual(self.core.startup_wake(child)["operation_id"], original)
+
+    def test_failed_service_open_cannot_consume_the_invitation_of_a_held_newborn(self):
+        _, child, original = self._birth_before_service_open()
+        self._hold_activity(child)
+        start = threading.Thread.start
+
+        def fail_scheduler(thread):
+            if thread.name == "reef-autonomy":
+                raise RuntimeError("Scheduler unavailable")
+            return start(thread)
+
+        with patch.object(threading.Thread, "start", fail_scheduler):
+            with self.assertRaisesRegex(RuntimeError, "Scheduler unavailable"):
+                with CoreService(self.core):
+                    self.fail("Service should not have opened")
+        self.core = self.reopen()
+        with CoreService(self.core):
+            blocked = self.core.startup_wake(child)
+            self.assertEqual((blocked["state"], blocked["reason"]), ("blocked", "original_operation_unresolved"))
+            self.assertEqual(blocked["operation_id"], original)
+        self.assertEqual(self.startup_requests, [])
+        with CoreService(self.reopen()) as service:
+            self.assertNotEqual(service.core.startup_wake(child)["operation_id"], original)
+
+    def test_a_live_birth_waiting_for_capacity_needs_no_new_birth_write_to_run(self):
+        self.factories["decision_model"] = ScriptedDecisionBackend(lambda *_: "approve_member_birth")
+        self.core = self.reopen()
+        request = birth_request()
+        original = member_birth_operation(request["arguments"]["request_id"], "wake")
+        with CoreService(self.core) as service:
+            requester = self.member()
+            held = self._hold_activity(requester)
+            result = self.core.workspace(requester).execute("birth", request)
+            self.assertEqual(result["status"], "known", result)
+            child = result["result"]["member_id"]
+            pending = self.core.startup_wake(child)
+            self.assertEqual((pending["state"], pending["reason"]), ("pending", "account_busy"))
+            self.assertEqual(pending["operation_id"], original)
+            self.assertEqual(service.request("lookup", operation_id=original)["reason"], "operation_not_found")
+            stop = uuid4().hex
+            service.request("activity_stop", member_id=requester, operation_id=stop, target_operation_id=held)
+            self.wait_for(lambda: service.request("lookup", operation_id=stop),
+                          lambda r: (r.get("result") or {}).get("state") == "settled")
+            with (ThreadPoolExecutor(max_workers=1) as pool,
+                  closing(sqlite3.connect(self.core._decisions.births.path)) as db):
+                db.execute("BEGIN IMMEDIATE")
+                pool.submit(service.poll_startup_wakes).result(3)
+                self.assertEqual(service.request("humans")["status"], "known")
+                admitted = self.wait_for(lambda: self.core.startup_wake(child),
+                                         lambda w: w["state"] in {"accepted", "completed"})
+                self.assertEqual(admitted["operation_id"], original)
+            wake = self.wait_for(lambda: self.core.startup_wake(child), lambda w: w["state"] == "completed")
+            self.assertEqual(wake["operation_id"], original)
+        self.assertEqual(len(self.startup_requests), 1)
+
+    def _shutdown_before_birth_marker(self):
+        requester = self._approved_requester()
+        request = birth_request()
+        request_id = request["arguments"]["request_id"]
+        births = self.core._decisions.births
+        record = births.mark_member_pipeline
+
+        def interrupt(original, step, **fields):
+            if step == "started":
+                raise OSError("Interrupted before recording the birth step")
+            return record(original, step, **fields)
+
+        with patch.object(births, "mark_member_pipeline", interrupt):
+            lost = self.core.workspace(requester).execute("birth", request)
+        self.assertEqual(lost["status"], "unknown", lost)
+        child = self.driver.launches[-1]
+        launch = self.core.habitats.lookup(self.core.context, member_birth_operation(request_id, "start"))
+        self.assertEqual((launch.status, launch.result["operation_state"]), ("known", "completed"))
+        self.assertEqual(launch.result["habitat"]["start_id"], child.start_id)
+        self.assertEqual(launch.result["habitat"]["state"], "running")
+        self.assertIsNone(self.core.startup_wake(child.member_id))
+        self.driver.inject_state(child, "stopped")
+        return requester, request_id, child
+
+    def test_confirmed_launch_survives_shutdown_before_the_birth_marker(self):
+        requester, request_id, child = self._shutdown_before_birth_marker()
+        for _ in range(2):
+            self.core = self.reopen()
+            history = self.core.birth_request_status(request_id)["result"]
+            self.assertEqual(history["request"]["state"], "committed")
+            self.assertEqual([e["pipeline_step"] for e in history["events"] if e["stage"] == "pipeline"],
+                             ["registered", "bound", "allocated", "started"])
+            self.assertEqual([e["initial_wake_operation_id"] for e in history["events"]
+                              if "initial_wake_operation_id" in e], [member_birth_operation(request_id, "wake")])
+            current = self.core.habitats.allocation(self.core.context, child.member_id)
+            self.assertEqual((current.state, current.start_id), ("stopped", child.start_id))
+            self.assertEqual([vm.member_id for vm in self.driver.launches], [requester, child.member_id])
+
+    def test_a_different_stopped_launch_cannot_confirm_the_birth(self):
+        requester, request_id, child = self._shutdown_before_birth_marker()
+        self.assertEqual(self.core.habitats.allocation(self.core.context, child.member_id).state, "stopped")
+        restart = self.core.execute("habitats", "start", {"member_id": child.member_id}, uuid4().hex)
+        self.assertEqual(restart["status"], "known", restart)
+        replacement = self.driver.launches[-1]
+        self.assertNotEqual(replacement.start_id, child.start_id)
+        self.driver.inject_state(replacement, "stopped")
+        self.core = self.reopen()
+        history = self.core.birth_request_status(request_id)["result"]
+        self.assertEqual(history["request"]["pipeline_step"], "allocated")
+        self.assertIsNone(self.core.startup_wake(child.member_id))
+        self.assertEqual([vm.member_id for vm in self.driver.launches], [requester, child.member_id, child.member_id])
 
     def test_confirmed_birth_start_survives_shutdown_before_the_commit_reply(self):
         requester = self._approved_requester()

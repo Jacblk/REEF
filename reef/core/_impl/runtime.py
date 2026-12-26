@@ -2128,12 +2128,12 @@ class Core:
             status, result, reason = started["status"], started.get("result") or {}, started.get("reason")
             allocation = self._member_birth_allocation(member_id)
         runtime = result.get("habitat") or {}
-        # A later shutdown does not undo an already recorded launch. Both
-        # the completed receipt and the original runtime must still match.
+        # Habitat can commit the running receipt before the birth store
+        # records "started". A later shutdown of that same VM preserves it.
         if (status == "known" and result.get("operation_state") == "completed"
                 and runtime.get("member_id") == member_id and runtime.get("state") == "running"
                 and allocation not in {None, "preparing"}
-                and (allocation.state == "running" or recorded and allocation.state == "stopped")
+                and allocation.state in {"running", "stopped"}
                 and allocation.start_id and allocation.start_id == runtime.get("start_id")):
             return None
         return account_reply("rejected" if status == "rejected" else "unknown",

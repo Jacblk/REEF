@@ -3,9 +3,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
+import os
 from pathlib import Path
 import socket
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -13,11 +15,19 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from reef._foundation import unix_socket_address
 from reef.core import Core, CoreService, CoreServiceClient, DecisionModel
 from reef.core._impl.chat import store as conversation_store
 from tests.habitats._image import raw_image
 from tools.reef_desktop_bridge import DesktopBridge
 from tests.tools.test_reef_accounts import AccountBroker, FakeLinux
+
+
+_requires_control_transport = unittest.skipUnless(
+    sys.platform.startswith("linux") and hasattr(socket, "SO_PEERCRED")
+    and hasattr(os, "geteuid") and os.geteuid() != 0,
+    "Requires the production non-root Linux same-UID socket transport",
+)
 
 
 class _AllowAllDecisionModel(DecisionModel):
@@ -72,9 +82,9 @@ class MultiHumanServiceTests(unittest.TestCase):
             principal="uid:1000",
         )
 
-    def _new_core(self):
+    def _new_core(self, root=None):
         return Core(
-            self.root,
+            self.root if root is None else root,
             principal="uid:1000",
             host_boot="11111111-1111-1111-1111-111111111111",
             decision_model=_AllowAllDecisionModel(),
@@ -1350,6 +1360,7 @@ class MultiHumanServiceTests(unittest.TestCase):
             time.sleep(.01)
         self.fail(f"Service did not become ready within five seconds: {last_error}")
 
+    @_requires_control_transport
     def test_blocked_peer_check_does_not_block_the_next_control_connection(self):
         core = self._new_core()
         stop, blocked, release = threading.Event(), threading.Event(), threading.Event()
@@ -1384,16 +1395,82 @@ class MultiHumanServiceTests(unittest.TestCase):
                 stop.set()
                 server.join(5)
 
+    @_requires_control_transport
+    def test_successor_keeps_the_shared_socket_while_the_old_service_drains(self):
+        successor = Core.provision(self.folder / "next", image=self.image, disk_mb=32, principal="uid:1000")
+        private = self.root / "control.sock"
+        shared = self.folder / "shared.sock"
+        stop, stop_next = threading.Event(), threading.Event()
+        with (CoreService(self._new_core()) as first, CoreService(self._new_core(successor)) as second,
+              ThreadPoolExecutor(max_workers=2) as pool):
+            old = pool.submit(first.serve_forever, stop_event=stop, socket_path=shared)
+            new = None
+            try:
+                self._wait_for_service(socket_path=shared)
+                with socket.socket(socket.AF_UNIX) as peer:
+                    with unix_socket_address(shared) as address:
+                        peer.connect(address)
+                    # A second reply on this listener proves the incomplete
+                    # peer was accepted. Keep it open throughout the handoff.
+                    peer.sendall(b"{")
+                    self._wait_for_service(socket_path=shared)
+                    stop.set()
+                    deadline = time.monotonic() + 5
+                    while (private.exists() or shared.exists()) and not old.done() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertFalse(private.exists())
+                    self.assertFalse(shared.exists())
+                    new = pool.submit(second.serve_forever, stop_event=stop_next, socket_path=shared)
+                    self._wait_for_service(socket_path=shared)
+                    bound = shared.lstat()
+                    self.assertFalse(old.done(), "The old peer must still be draining")
+                old.result(5)
+                self.assertTrue(os.path.samestat(bound, shared.lstat()))
+                self.assertEqual(CoreServiceClient(socket_path=shared).request("humans")["status"], "known")
+            finally:
+                stop.set()
+                stop_next.set()
+                old.result(5)
+                if new is not None:
+                    new.result(5)
+
+    @_requires_control_transport
+    def test_shutdown_leaves_a_busy_directory_for_the_next_startup_probe(self):
+        import fcntl
+
+        shared = self.folder / "shared.sock"
+        stop = threading.Event()
+        with CoreService(self._new_core()) as service, ThreadPoolExecutor(max_workers=1) as pool:
+            server = pool.submit(service.serve_forever, stop_event=stop, socket_path=shared)
+            try:
+                self._wait_for_service(socket_path=shared)
+                directory = os.open(shared.parent, os.O_DIRECTORY | os.O_RDONLY)
+                try:
+                    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    stop.set()
+                    server.result(5)
+                    self.assertTrue(shared.is_socket())
+                    self.assertFalse((self.root / "control.sock").exists())
+                finally:
+                    os.close(directory)
+            finally:
+                stop.set()
+            service.serve_forever(stop_event=stop, socket_path=shared)
+            self.assertFalse(shared.exists())
+
+    @_requires_control_transport
     def test_control_startup_preserves_a_live_owner_on_either_socket(self):
         core = self._new_core()
         stop = threading.Event()
         stop.set()
-        extra = self.folder / "shared.sock"
+        extra = self.folder / ("long-" + "a" * 100) / "shared.sock"
+        extra.parent.mkdir(mode=0o700)
         private = core.root / "control.sock"
         with CoreService(core) as service:
             for path in (private, extra):
-                with self.subTest(path=path.name), socket.socket(socket.AF_UNIX) as owner:
-                    owner.bind(str(path))
+                with (self.subTest(path=path.name), socket.socket(socket.AF_UNIX) as owner,
+                      unix_socket_address(path) as address):
+                    owner.bind(address)
                     path.chmod(0o600)
                     owner.listen()
                     prior = path.lstat()
@@ -1401,20 +1478,21 @@ class MultiHumanServiceTests(unittest.TestCase):
                         service.serve_forever(stop_event=stop, socket_path=extra, socket_mode=0o660)
                     self.assertEqual(path.lstat().st_ino, prior.st_ino)
                     with socket.socket(socket.AF_UNIX) as client:
-                        client.connect(str(path))
+                        client.connect(address)
                 # Only a closed listener can now be reclaimed on startup.
                 service.serve_forever(stop_event=stop, socket_path=extra, socket_mode=0o660)
                 self.assertFalse(private.exists())
                 self.assertFalse(extra.exists())
 
+    @_requires_control_transport
     def test_control_startup_preserves_a_socket_when_liveness_is_inconclusive(self):
         core = self._new_core()
         stop = threading.Event()
         stop.set()
         path = core.root / "control.sock"
         with CoreService(core) as service:
-            with socket.socket(socket.AF_UNIX) as owner:
-                owner.bind(str(path))
+            with socket.socket(socket.AF_UNIX) as owner, unix_socket_address(path) as address:
+                owner.bind(address)
                 owner.listen()
                 prior = path.lstat()
                 with patch("socket.socket.connect", side_effect=TimeoutError("probe timed out")):
@@ -1422,6 +1500,7 @@ class MultiHumanServiceTests(unittest.TestCase):
                         service.serve_forever(stop_event=stop)
                 self.assertEqual(path.lstat().st_ino, prior.st_ino)
 
+    @_requires_control_transport
     def test_shared_socket_transport_and_bridge_socket_mode(self):
         core = self._new_core()
         sock_dir = self.folder / "run"

@@ -7,7 +7,7 @@ receipts. Interrupted work is never replayed by the background scheduler.
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, ExitStack, nullcontext
 import json
 import math
 import os
@@ -417,7 +417,7 @@ class CoreService:
             pending = self._recover_habitat_operations()
             self._maintain_accounts()
             self.core._decisions.recover_member_births()
-            self.core._startup_wakes = self._startup_invitations()
+            self.core._startup_wakes, initial = self._startup_invitations()
             self._recovery = model_recovery.AutomaticRecovery(self)
             self._pauses = activity_recovery.PausedActivities(self)
             model_recovery.reconcile(self)
@@ -430,31 +430,19 @@ class CoreService:
                     self._report_conversations_fault(error)
             self.core.recover_autonomy()
             self._guest_observations = GuestObservations(self.core)
-            self._opened = True
-            self.core._chat_service = self
             if self.core._decisions.reminder_sender is None and self._reminder_reply_poller is None:
                 self._mailbox_settings = self.core._mailboxes.settings_for(self.core.humans.admin_id)
                 self._apply_mailbox(self._mailbox_settings.mailbox)
             self._subscriptions.start()
-            self._reminder_stop.clear()
-            self._reminder_worker = threading.Thread(target=self._reminder_loop,
-                name="reef-reminders", daemon=False)
-            self._reminder_worker.start()
-            # Recovery may submit a worker immediately. Start it only after
-            # every other startup step has succeeded.
-            self._autonomy_stop.clear()
-            self._autonomy_worker = threading.Thread(target=self._autonomy_loop,
-                name="reef-autonomy", daemon=False)
-            self._autonomy_worker.start()
-            if pending:
-                self._recovery_worker = threading.Thread(target=self._recover_allocations, args=(pending,),
-                                                         name="reef-installations", daemon=False)
-                self._recovery_worker.start()
+            self._start_workers(pending, initial)
             return self
         except BaseException:
             failure = sys.exc_info()
             self.core._chat_service = None
             self._opened = False
+            if self._recovery_worker is not None and self._recovery_worker.ident is not None:
+                self._recovery_worker.join()
+            self._recovery_worker = None
             self.core._startup_wakes = {}
             self._pressure.close()
             self._subscriptions.close()
@@ -482,6 +470,36 @@ class CoreService:
                 self._detach_mailbox()
                 self._owner.__exit__(*failure)
             raise
+
+    def _start_workers(self, pending, initial):
+        """Keep the original birth offers recoverable until every worker has started."""
+        ready = threading.Event()
+
+        def after_startup(target, *args):
+            ready.wait()
+            if self._opened:
+                target(*args)
+
+        try:
+            self._reminder_stop.clear()
+            self._reminder_worker = threading.Thread(target=after_startup, args=(self._reminder_loop,),
+                                                     name="reef-reminders", daemon=False)
+            self._reminder_worker.start()
+            self._autonomy_stop.clear()
+            self._autonomy_worker = threading.Thread(target=after_startup, args=(self._autonomy_loop,),
+                                                     name="reef-autonomy", daemon=False)
+            self._autonomy_worker.start()
+            if pending:
+                self._recovery_worker = threading.Thread(target=after_startup, args=(self._recover_allocations, pending),
+                                                         name="reef-installations", daemon=False)
+                self._recovery_worker.start()
+            # This is the last fallible startup step. Recovery may already have
+            # blocked a notice, but no worker can have submitted one yet.
+            self.core._decisions.births.accept_initial_wakes(initial)
+            self.core._chat_service = self
+            self._opened = True
+        finally:
+            ready.set()
 
     def __exit__(self, *error):
         with self._lock:
@@ -2952,10 +2970,28 @@ class CoreService:
         wakes = self._load_startup_notices(members)
         initial = {member: operation for member, operation in members.items()
                    if operation and wakes[member]["operation_id"] == operation}
-        # A managed restart can recover the notice even if Core exits between
-        # saving the cohort and transferring the pending birth offers.
-        self.core._decisions.births.accept_initial_wakes(initial)
-        return wakes
+        return wakes, initial
+
+    def _insert_startup_notice(self, db, member, wake):
+        db.execute("INSERT INTO startup_notices VALUES (?,?,?)",
+                   (member, self._startup_group, canonical(wake)))
+
+    @staticmethod
+    def _startup_handoff(db, member, operation_id):
+        """Only a final receipt for this run resolves the recorded handoff."""
+        receipt = db.execute(
+            "SELECT state,outcome FROM receipt_history WHERE operation_id=? AND member_id=? AND action='run'",
+            (operation_id, member),
+        ).fetchone()
+        data = receipt_data(receipt) if receipt else None
+        if data:
+            outcome = receipt_outcome(data)
+            if receipt["state"] == "refused" and outcome.get("status") == "rejected":
+                return "blocked", outcome.get("reason") or "wake_not_admitted"
+            if receipt["state"] == "settled":
+                return outcome.get("operation_state") or outcome.get("status") or "unknown", outcome.get("reason")
+        # Never retry a missing, interrupted or otherwise unconfirmed receipt.
+        return "unknown", "startup_handoff_unconfirmed"
 
     def _load_startup_notices(self, members):
         def invitation(member):
@@ -2973,18 +3009,11 @@ class CoreService:
                 row = db.execute("SELECT notice FROM startup_notices WHERE member_id=?", (member,)).fetchone()
                 if row is None:
                     wake = invitation(member)
-                    db.execute("INSERT INTO startup_notices VALUES (?,?,?)",
-                               (member, self._startup_group, canonical(wake)))
+                    self._insert_startup_notice(db, member, wake)
                 else:
                     wake = json.loads(row[0])
                     if wake["state"] == "accepted":
-                        # The handoff fence precedes submission. Never retry a
-                        # missing, interrupted or otherwise unconfirmed receipt.
-                        receipt = db.execute("SELECT state,outcome FROM receipt_history WHERE operation_id=? "
-                                             "AND member_id=?", (wake["operation_id"], member)).fetchone()
-                        outcome = json.loads(receipt["outcome"]) if receipt and receipt["state"] == "settled" else {}
-                        wake.update(state=outcome.get("operation_state") or outcome.get("status") or "unknown",
-                                    reason=outcome.get("reason") if outcome else "startup_handoff_unconfirmed")
+                        wake["state"], wake["reason"] = self._startup_handoff(db, member, wake["operation_id"])
                 wakes[member] = wake
         return wakes
 
@@ -2992,8 +3021,7 @@ class CoreService:
         """Publish a live birth through the same handoff fence as startup recovery."""
         if self._startup_group is not None:
             with self._database() as db:
-                db.execute("INSERT INTO startup_notices VALUES (?,?,?)",
-                           (member, self._startup_group, canonical(wake)))
+                self._insert_startup_notice(db, member, wake)
         self.core._decisions.births.accept_initial_wakes({member: wake["operation_id"]})
         with self._lock:
             self.core._startup_wakes[member] = wake
@@ -3880,7 +3908,6 @@ class CoreService:
             raise RuntimeError("Service is not open")
         if not sys.platform.startswith("linux") or not hasattr(socket, "SO_PEERCRED"):
             raise OSError("The protected service transport requires Linux")
-        import fcntl
         if os.geteuid() == 0:
             raise PermissionError("The service requires a non-root owner")
         if socket_mode not in (0o600, 0o660):
@@ -3893,7 +3920,7 @@ class CoreService:
             if path not in paths:
                 paths[path] = socket_mode
         listeners = []
-        identities = {}
+        bindings = ExitStack()
         # Independent limits keep slow provider, account and model reviews from
         # consuming another action's capacity. Reserve space for the local owner.
         limits = {action: threading.BoundedSemaphore(2) for action in (
@@ -3908,11 +3935,9 @@ class CoreService:
                                        name="reef-chat-maintenance")
         try:
             for path, mode in paths.items():
-                listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                listener = bindings.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                 listeners.append(listener)
-                directory_fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
-                try:
-                    fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with _control_directory_lock(path):
                     try:
                         prior = path.lstat()
                     except FileNotFoundError:
@@ -3935,11 +3960,11 @@ class CoreService:
                     # Laya instance cannot reclaim the new listener as stale.
                     with unix_socket_address(path) as address:
                         listener.bind(address)
-                    identities[path] = (path.stat().st_dev, path.stat().st_ino)
+                    # Retire the name before closing its listener. A successor
+                    # can reuse even the same inode while old peers drain.
+                    bindings.callback(_retire_control_socket, path, path.lstat())
                     path.chmod(mode)
                     listener.listen(16)
-                finally:
-                    os.close(directory_fd)
                 listener.settimeout(.2)
             stable_at = time.monotonic() + 600
             next_accounts = time.monotonic() + 60
@@ -3968,17 +3993,37 @@ class CoreService:
                 except (OSError, RuntimeError):
                     peer.close()
         finally:
-            for listener in listeners:
-                listener.close()
-            chat_stop.set()
-            if chat_worker.ident is not None:
-                chat_worker.join()
-            workers.close()
-            if maintenance is not None and maintenance.ident is not None:
-                maintenance.join()
-            for path, identity in identities.items():
-                if path.exists() and (path.lstat().st_dev, path.lstat().st_ino) == identity:
-                    path.unlink()
+            try:
+                bindings.close()
+            finally:
+                chat_stop.set()
+                if chat_worker.ident is not None:
+                    chat_worker.join()
+                workers.close()
+                if maintenance is not None and maintenance.ident is not None:
+                    maintenance.join()
+
+
+@contextmanager
+def _control_directory_lock(path):
+    import fcntl
+    directory_fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(directory_fd)
+
+
+def _retire_control_socket(path, bound):
+    try:
+        with _control_directory_lock(path):
+            if os.path.samestat(bound, path.lstat()):
+                path.unlink()
+    except (FileNotFoundError, BlockingIOError):
+        # A concurrent startup owns the directory or the name is already
+        # gone. Leave any stale socket to the next startup's liveness probe.
+        pass
 
 
 class _ControlPeers:

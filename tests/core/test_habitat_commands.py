@@ -1,5 +1,6 @@
 """Offline operator commands for the Debian habitat and its boot disk snapshot."""
 
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from uuid import uuid4
 from reef.core import Core, CoreService
 from reef.habitats import QemuManager
 from tests.core import test_optional_model, test_runtime, test_service_recovery
+from tests.habitats import test_network
 from tests.habitats._image import raw_image
 
 
@@ -48,6 +50,26 @@ class HabitatCommandTests(unittest.TestCase):
             pin.assert_called_once_with(image, 20480)
             profile = json.loads((root / "core.json").read_text(encoding="ascii"))
             self.assertEqual((profile["memory_mb"], profile["disk_mb"]), (1024, 20480))
+
+    def test_linux_acceptance_can_restrict_one_foreground_launcher_without_a_service(self):
+        guide = Path(__file__).resolve().parents[2] / "docs/linux-acceptance.md"
+        steps = guide.read_text(encoding="utf-8").partition("## Member QEMU boot")[2].partition("\n## ")[0]
+        self.assertIn("partial(QemuManager,restrict_network=True)", "".join(steps.split()))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Core.provision(Path(folder) / "core", image=raw_image(folder),
+                                  principal="operator", disk_mb=32)
+            with patch("reef.core._impl.runtime.linux_identity", return_value=("operator", str(uuid4()))):
+                core = Core(root, habitat_factory=partial(QemuManager, restrict_network=True))
+                ordinary = Core(root)
+            guest = test_network._allocation(root)
+            with (patch("shutil.which", return_value="qemu-system-x86_64"),
+                  patch.object(Path, "read_text", return_value="32768 60999")):
+                for instance, restricted in ((core, True), (ordinary, False)):
+                    driver = instance.habitats.driver
+                    self.assertFalse(driver.managed_guests)
+                    command = driver.command(guest)
+                    network = command[command.index("-netdev") + 1]
+                    self.assertEqual("restrict=on" in network.split(","), restricted)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() != 0,
                          "The Core operator requires non-root Linux")

@@ -174,6 +174,50 @@ class StartupWakeTests(unittest.TestCase):
             self.assertEqual(len(self.model_requests), 1)
             self.assertEqual(self.driver.launches, [])
 
+    def test_managed_restart_preserves_a_final_capacity_refusal_without_resubmission(self):
+        member = self.member(start=False)
+        group = uuid4().hex
+        with CoreService(self.core, startup_group=group) as service:
+            original = self.core.startup_wake(member)["operation_id"]
+            # Preview has room, but the actual grant observes a drop in memory.
+            samples = [(4, "fixture", {"total_bytes": 16 * 1024**3, "available_bytes": available})
+                       for available in (8 * 1024**3, 128 * 1024**2)]
+            with patch("reef.core._impl.measurements._cpu_memory", side_effect=samples):
+                service.poll_startup_wakes()
+            refused = service.request("lookup", operation_id=original)["result"]
+            self.assertEqual((refused["state"], refused["outcome"]["reason"]), ("refused", "host_memory_capacity"))
+            notice = self.read(member)["startup_wake"]
+            self.assertEqual((notice["state"], notice["reason"]), ("blocked", "host_memory_capacity"))
+
+        for archived in (False, True):
+            if archived:
+                result = self.core.recover_ledger_capacity("service", actor={"kind": "human"})
+                self.assertEqual(result["status"], "known", result)
+                self.assertEqual(result["result"]["archived"], 1)
+            self.core = self.reopen()
+            with CoreService(self.core, startup_group=group) as service:
+                service.poll_startup_wakes()
+                self.assertEqual(service.request("lookup", operation_id=original)["result"], refused)
+                self.assertEqual(self.read(member)["startup_wake"], notice)
+        self.assertEqual(self.model_requests, [])
+
+    def test_managed_restart_keeps_a_missing_handoff_unknown_without_resubmission(self):
+        member = self.member(start=False)
+        group = uuid4().hex
+        with CoreService(self.core, startup_group=group) as service:
+            original = self.core.startup_wake(member)["operation_id"]
+            with patch.object(service, "_update", side_effect=OSError("Lost service insert")):
+                service.poll_startup_wakes()
+            self.assertEqual(service.request("lookup", operation_id=original)["reason"], "operation_not_found")
+        self.core = self.reopen()
+        with CoreService(self.core, startup_group=group) as service:
+            service.poll_startup_wakes()
+            notice = self.read(member)["startup_wake"]
+            self.assertEqual(notice["operation_id"], original)
+            self.assertEqual((notice["state"], notice["reason"]), ("unknown", "startup_handoff_unconfirmed"))
+            self.assertEqual(service.request("lookup", operation_id=original)["reason"], "operation_not_found")
+        self.assertEqual(self.model_requests, [])
+
     def test_lost_service_insert_reconciles_a_provably_unused_wake_on_restart(self):
         member = self.member()
         with CoreService(self.core) as service:
