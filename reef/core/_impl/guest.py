@@ -234,7 +234,7 @@ class GuestWorkspaceAdapter:
             mutating=True, effects=("member_guest_process_execution",)),
     }
 
-    def __init__(self, context, channel, *, dispatch=None, dispatch_control=None, refusal=None):
+    def __init__(self, context, channel, *, dispatch=None, dispatch_control=None, refusal=None, observe_only=False):
         if context.principal != channel.principal or context.scope != channel.scope:
             raise ValueError("Guest channel belongs to a different member")
         self.context, self.channel = context, channel
@@ -256,6 +256,7 @@ class GuestWorkspaceAdapter:
                     mutating=True, effects=("member_guest_process_execution",))}
         self.dispatch = dispatch
         self.dispatch_control = dispatch_control
+        self.observe_only = observe_only
         self.refusal = refusal
         # A long member session may check many jobs. Retain only the proof
         # of each terminal observation, never another copy of its log text.
@@ -276,10 +277,16 @@ class GuestWorkspaceAdapter:
                             else arguments["command"].get("operation_id"))
             if operation_id is not None:
                 self._terminal.pop(operation_id, None)
-            if method == "execute" and self.dispatch_control is not None:
+            if method == "execute" and (self.dispatch_control is not None or self.observe_only):
                 def before_send():
                     try:
-                        if self.dispatch_control.guest_send(self.context.principal, operation_id) is True:
+                        if self.observe_only:
+                            command = arguments["command"]
+                            if (operation_id is None and command["action"] == "read"
+                                    and self.dispatch_control.observe_read(
+                                        self.context.principal, command["arguments"]["path"]) is True):
+                                return
+                        elif self.dispatch_control.guest_send(self.context.principal, operation_id) is True:
                             return
                     except Exception:
                         pass

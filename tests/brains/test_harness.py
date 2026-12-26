@@ -145,6 +145,25 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(model.requests[1]["input_items"][-1]["type"], "function_call_output")
         self.assertEqual(json.loads(model.requests[2]["input_items"][-1]["output"])["result"], {"total": 11})
 
+    def test_each_successful_dispatch_keeps_its_own_usage_through_tool_followups(self):
+        counter = self.counter()
+
+        def action(request):
+            return {**choose("counter.add", {"amount": 1}, "first")(request),
+                    "usage": {"input_tokens": 13}}
+
+        model = ScriptedModel(action, choose("counter.add", {"amount": 2}, "second"), final("Done"))
+        result = self.backend(model).submit(self.call, "Add.", self.events.append, self.guard)
+        self.assertEqual(result.state, "completed")
+        self.assertEqual(result.usage, {"input_tokens": 17, "output_tokens": 2})
+        reopened = self.backend(model)
+        steps = reopened.inspect(self.call)["steps"]
+        self.assertEqual(len({step["dispatch_id"] for step in steps}), 3)
+        self.assertEqual([step.get("usage") for step in steps],
+                         [{"input_tokens": 13}, {}, {"input_tokens": 4, "output_tokens": 2}])
+        self.assertEqual(reopened.resume(self.call, self.events.append, self.guard).usage, result.usage)
+        self.assertEqual((len(model.requests), counter.total), (3, 3))
+
     def test_client_post_receive_revocation_records_usage_without_disclosing_content_or_replay(self):
         from reef.brains import CopilotModel, ModelRequestPolicy
 
@@ -212,6 +231,32 @@ class HarnessTests(unittest.TestCase):
         self.assertNotIn("withheld-call", repr(saved))
         self.assertEqual(reopened.resume(self.call, self.events.append, self.guard).usage, result.usage)
         self.assertEqual((len(model.requests), counter.dispatches, self.events), (1, [], []))
+
+    def test_withheld_partial_usage_stays_unknown_after_reopening_without_replay(self):
+        from reef.brains import ModelRequestPolicy
+
+        for cause in ("revoked", "overflow"):
+            for usage in ({"input_tokens": 4}, {"output_tokens": 0}, {"input_tokens": 0, "output_tokens": 0}):
+                with self.subTest(cause=cause, usage=usage):
+                    def answer(request):
+                        if cause == "revoked":
+                            error = ModelStepError("model_permission_revoked", uncertain=True,
+                                                   delivery="response_received")
+                            error.verified_usage = usage
+                            raise error
+                        return {**final("withheld" * 512), "usage": usage}
+
+                    ident = uuid4().hex
+                    call = replace(self.call, operation_id=ident, turn_id=ident)
+                    model = ScriptedModel(answer)
+                    options = dict(request_policy=ModelRequestPolicy(max_result_bytes=1024))
+                    result = self.backend(model, **options).submit(call, "One request.", self.events.append, self.guard)
+                    reopened = self.backend(model, **options)
+                    step, = reopened.inspect(call)["steps"]
+                    self.assertEqual(step["usage"], usage)
+                    self.assertIs(step["stream_observation"]["usage_unknown"], len(usage) != 2)
+                    self.assertEqual(reopened.resume(call, self.events.append, self.guard).usage, result.usage)
+                    self.assertEqual((len(model.requests), self.events), (1, []))
 
     def test_observer_failure_does_not_erase_a_confirmed_tool_result(self):
         from reef.brains import ModelRequestPolicy
@@ -818,18 +863,44 @@ class HarnessTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.backend(ScriptedModel(final("No"))).open(self.call, self.events.append, self.guard)
 
+    def test_malformed_usage_never_releases_an_otherwise_valid_tool_batch(self):
+        for usage in (False, 0, "", [], {"output_tokens": True}):
+            with self.subTest(usage=usage):
+                adapter = self.counter()
+
+                def invalid(request):
+                    return {**choose("counter.add", {"amount": 1})(request), "usage": usage}
+
+                ident = uuid4().hex
+                call = replace(self.call, operation_id=ident, turn_id=ident)
+                model = ScriptedModel(invalid, final("Unexpected follow-up"))
+                result = self.backend(model).submit(call, "One request.", self.events.append, self.guard)
+                self.assertEqual(result.reason, "invalid_model_output")
+                self.assertEqual((len(model.requests), adapter.dispatches), (1, []))
+                step, = self.backend(model).inspect(call)["steps"]
+                self.assertEqual((step["phase"], step["dispatch_state"]), ("completed", "settled"))
+                self.assertNotIn("usage", step)
+                self.assertNotIn("output", step)
+
     def test_duplicate_call_ids_fail_closed_before_any_tool_executes(self):
         adapter = self.counter()
 
         def duplicated(request):
             result = choose("counter.add", {"amount": 1})(request)
+            result["usage"] = {"input_tokens": 13, "output_tokens": 2}
             result["output"] *= 2
             return result
 
-        result = self.backend(ScriptedModel(duplicated)).submit(self.call, "Malformed tool sequence.",
-                                                               self.events.append, self.guard)
+        model = ScriptedModel(duplicated)
+        result = self.backend(model).submit(self.call, "Malformed tool sequence.", self.events.append, self.guard)
         self.assertEqual(result.reason, "invalid_model_output")
-        self.assertEqual(adapter.dispatches, [])
+        self.assertEqual(result.usage, {"input_tokens": 13, "output_tokens": 2})
+        reopened = self.backend(model)
+        step, = reopened.inspect(self.call)["steps"]
+        self.assertEqual((step["phase"], step["usage"]), ("completed", result.usage))
+        self.assertNotIn("output", step)
+        self.assertEqual(reopened.resume(self.call, self.events.append, self.guard).usage, result.usage)
+        self.assertEqual((len(model.requests), adapter.dispatches), (1, []))
 
     def test_outer_brain_tool_guard_also_blocks_side_effect(self):
         adapter = self.counter()

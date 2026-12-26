@@ -10,6 +10,9 @@ from verification.ecosystem import verify_ecosystem_proof as ecosystem
 from verification.ecosystem.verify_ecosystem_proof import InvalidProof
 
 
+_WORKSPACE_WRITE = sha256(b"reef-v1/workspace.write").hexdigest()
+
+
 def _require(condition):
     if not condition:
         raise InvalidProof("Invalid Stage 2 evidence")
@@ -119,8 +122,10 @@ def _validate_event(event, sequence, previous):
     if kind == "attempt":
         _require(event.dispatch in ("tool", "model", "compaction"))
         _require(_hex(event.signature, 64) if event.dispatch == "tool" else event.signature == "")
-        if event.digest:
-            _require(event.signature == sha256(b"reef-v1/workspace.write").hexdigest())
+        if event.signature == _WORKSPACE_WRITE:
+            _require(bool(event.case) == bool(event.digest))
+        else:
+            _require(not event.digest)
     else:
         _require(event.dispatch == event.signature == "")
     if kind != "freeze":
@@ -213,19 +218,29 @@ def reconcile(seats, events, independent):
 def _verify_coverage(records, outcomes, events, submissions, baseline):
     """Reconcile the entire session, including superseded and peer writes."""
     receipts = {e.operation: e.status for e in events if e.kind == "receipt"}
-    tools = [e for e in events if e.dispatch == "tool"]
+    # Interleave dispatch and readback. Comparing their counts or their two
+    # orders separately misses a replacement or owner intent before a check.
+    ordered = [e for e in events if e.dispatch == "tool" or e.kind in ("submission", "contribution")]
     offset = 0
+    dispatched = set()
     for record in records:
-        if record["kind"] != "action":
-            continue
-        end = offset + record["count"]
-        _require(end <= len(tools))
-        for attempt in tools[offset:end]:
-            _require(record["member_id"] == attempt.member
-                     and record["status"] == receipts[attempt.operation]
-                     and record["signature_sha256"] == attempt.signature)
-        offset = end
-    _require(offset == len(tools))
+        if record["kind"] == "artifact":
+            _require(record["claim_id"] in dispatched)
+        elif record["kind"] == "artifact_check":
+            _require(offset < len(ordered) and ordered[offset].kind in ("submission", "contribution")
+                     and ordered[offset].operation == record["claim_id"])
+            offset += 1
+        elif record["kind"] == "action":
+            end = offset + record["count"]
+            _require(end <= len(ordered))
+            for attempt in ordered[offset:end]:
+                _require(attempt.kind == "attempt" and record["member_id"] == attempt.member
+                         and record["status"] == receipts[attempt.operation]
+                         and record["signature_sha256"] == attempt.signature)
+                if attempt.digest:
+                    dispatched.add(attempt.operation)
+            offset = end
+    _require(offset == len(ordered))
     writes = [e for e in events if e.kind in ("submission", "contribution")]
     operations = [e.operation for e in writes]
     _require(type(submissions) is dict and submissions.keys() == set(operations))

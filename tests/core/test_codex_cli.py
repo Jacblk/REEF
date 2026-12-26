@@ -337,7 +337,9 @@ class CodexSubscriptionTests(unittest.TestCase):
             op = uuid4().hex
             offset = len((self.control / "requests").read_text())
             service.request("run", member_id=member, operation_id=op, objective="Offline discovery")
-            receipt = self.completed(service, op)["result"]
+            # Allow for three catalog probes and two CLI processes on a slow
+            # host. Keep observing the single original service operation.
+            receipt = self.completed(service, op, timeout_seconds=15)["result"]
             self.assertEqual(receipt["outcome"]["operation_state"], "completed", receipt)
             methods = (self.control / "requests").read_text()[offset:].splitlines()
             self.assertEqual(methods.count("debug/models"), 3)

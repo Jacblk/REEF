@@ -7,7 +7,8 @@ headers, name namespace tools, or map ChatGPT subscription error codes.
 import json
 import re
 
-from reef.brains.contracts import ModelStepError, copy_model_result, provider_diagnostic, stream_diagnostic
+from reef.brains.contracts import (ModelStepError, copy_model_result, provider_diagnostic, stream_diagnostic,
+                                  usage_counters)
 from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.model import (_Denied, _check_authority, _check_cancellation, _check_direct_status,
@@ -373,11 +374,11 @@ class _StreamTerminal(EventStream):
                     raise ValueError("incomplete response output")
                 if item.get("type") == "function_call":
                     tool_arguments(item.get("arguments"))
-        usage = self.completed.get("usage") or {}
-        if type(usage) is not dict:
-            raise ValueError("invalid response usage")
-        usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
-        if any(type(value) is not int or value < 0 for value in usage.values()):
+        usage = self.completed.get("usage")
+        if type(usage) is dict:
+            usage = {key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage}
+        usage = usage_counters(usage)
+        if usage is None:
             raise ValueError("invalid response usage")
         if self.incomplete:
             return incomplete_result(identifier, self.completed["output"], usage, self.incomplete)

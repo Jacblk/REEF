@@ -19,6 +19,35 @@ class PilotGateTests(unittest.TestCase):
         self.profile, seats = self.profiles[0]
         self.member = seats["A"]
 
+    def open_pair(self):
+        self.assertTrue(self.gate.open(self.profile))
+        for case, when in (("A1", 900), ("A2", 4500)):
+            self.now = when * 10**9
+            offer = uuid4().hex
+            self.assertTrue(self.gate.offer(self.profile, self.member, case, offer))
+            self.assertTrue(self.gate.settle(offer, "known"))
+        self.now = 7200 * 10**9
+        self.assertTrue(self.gate.freeze(self.profile))
+        self.assertTrue(self.gate.release(self.profile))
+        pair, seats = self.profiles[1]
+        self.now = self.gate.schedule(pair)["open_ns"]
+        self.assertTrue(self.gate.open(pair))
+        return pair, seats
+
+    def test_observer_reads_follow_the_active_seat_and_stop_with_the_operator(self):
+        solo = self.gate.bind(self.profile)
+        self.assertFalse(solo.observe_read(self.member, "trial-A1.json"))
+        pair, seats = self.open_pair()
+        control = self.gate.bind(pair)
+        self.assertFalse(solo.observe_read(self.member, "trial-A1.json"))
+        for owner, peer in (("A", "B"), ("B", "A")):
+            self.assertTrue(control.observe_read(seats[owner], f"trial-{owner}2.json"))
+            self.assertTrue(control.observe_read(seats[peer], f"trial-{owner}1-peer.json"))
+            self.assertFalse(control.observe_read(seats[owner], f"trial-{owner}1-peer.json"))
+            self.assertFalse(control.observe_read(seats[peer], f"trial-{owner}2.json"))
+        self.gate.stop()
+        self.assertFalse(control.observe_read(seats["A"], "trial-A1.json"))
+
     def test_monotonic_plan_exposes_exact_windows_and_missed_handover_without_reanchoring(self):
         self.now = 123
         self.assertTrue(self.gate.open(self.profile))
@@ -151,7 +180,7 @@ class PilotGateTests(unittest.TestCase):
     def test_uncertainty_stops_admission_and_never_reopens_after_lookup(self):
         self.assertTrue(self.gate.open(self.profile))
         op = uuid4().hex
-        self.assertTrue(self.gate.admit(self.profile, self.member, "model", op))
+        self.assertTrue(self.gate.admit(self.profile, self.member, "tool", op))
         self.assertTrue(self.gate.settle(op, "unknown"))
         self.assertEqual(self.gate.status()["unresolved"], 1)
         self.assertFalse(self.gate.settle(uuid4().hex, "known"))
@@ -162,6 +191,21 @@ class PilotGateTests(unittest.TestCase):
         self.assertFalse(self.gate.admit(self.profile, self.member, "model", uuid4().hex))
         self.now = 8100 * 10**9
         self.assertFalse(self.gate.open(self.profiles[1][0]))
+
+    def test_unconfirmed_provider_post_cannot_be_cleared_by_a_later_lookup(self):
+        for kind in ("model", "compaction"):
+            with self.subTest(kind=kind):
+                gate = PilotGate(self.profiles, clock=lambda: self.now)
+                self.assertTrue(gate.open(self.profile))
+                op, pending = uuid4().hex, uuid4().hex
+                gate.model_handoff(self.profile, self.member, kind, op)
+                gate.model_handoff(self.profile, self.member, kind, pending)
+                self.assertTrue(gate.settle(op, "unknown"))
+                self.assertFalse(gate.settle(op, "known"))
+                self.assertFalse(gate.settle(op, "rejected"))
+                self.assertTrue(gate.settle(pending, "known"))
+                self.assertEqual((gate.status()["pending"], gate.status()["unresolved"]), (1, 1))
+                self.assertFalse(gate.can_dispatch(self.profile, self.member))
 
     def test_closed_pilot_still_records_late_evidence_without_releasing_output(self):
         for stop in ("unknown", "deadline", "operator"):
@@ -183,6 +227,28 @@ class PilotGateTests(unittest.TestCase):
                     self.assertFalse(control.observe(other, "unknown"))
                 self.assertFalse(control.observe(op, "known"))
                 self.assertFalse(gate.settle(op, "known"))
+                self.assertFalse(gate.can_dispatch(self.profile, self.member))
+
+    def test_inconsistent_receipts_stop_new_dispatch_but_preserve_pending_lookups(self):
+        for fault in ("duplicate", "wrong_profile", "missing_attempt", "invalid_status"):
+            with self.subTest(fault=fault):
+                gate = PilotGate(self.profiles, clock=lambda: self.now)
+                self.assertTrue(gate.open(self.profile))
+                op, other = uuid4().hex, uuid4().hex
+                self.assertTrue(gate.admit(self.profile, self.member, "tool", op))
+                self.assertTrue(gate.admit(self.profile, self.member, "tool", other))
+                if fault == "duplicate":
+                    self.assertTrue(gate.settle(op, "known"))
+                profile = self.profiles[1][0] if fault == "wrong_profile" else self.profile
+                status = "missing" if fault == "invalid_status" else "known"
+                observed = uuid4().hex if fault == "missing_attempt" else op
+                self.assertFalse(gate.settle(observed, status, profile=profile))
+                self.assertFalse(gate.admit(self.profile, self.member, "model", uuid4().hex))
+                self.assertEqual(gate.status()["stop_reason"], "invalid_observation")
+                self.assertTrue(gate.settle(other, "known"))
+                if fault != "duplicate":
+                    self.assertTrue(gate.settle(op, "known"))
+                self.assertEqual(gate.status()["pending"], 0)
                 self.assertFalse(gate.can_dispatch(self.profile, self.member))
 
     def test_guest_send_rechecks_control_after_slow_verification_and_peer_identity(self):
@@ -286,6 +352,61 @@ class PilotGateTests(unittest.TestCase):
         self.gate.stop()
         self.assertTrue(self.gate.settle(op, "known"))
         self.assertFalse(self.gate.admit(self.profile, self.member, "tool", uuid4().hex))
+
+    def test_interrupted_pair_response_stops_peer_and_cannot_be_replayed_after_reopen(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from reef.brains import BackendCall, BrainConnection, ModelRequestPolicy, ReefAgentBackend
+        from reef.capabilities import Context, Session
+
+        pair, seats = self.open_pair()
+        posts, output = [], []
+
+        def transport(endpoint, body, headers, settings, guard, arguments, **options):
+            settings["attempt"].handoff()
+            posts.append(json.loads(body)["reasoning"]["effort"])
+            options["response_info"].update(status=200, request_id="fixture-response")
+            self.now += 12_930_000_000
+            raise TimeoutError("Discard this transport detail")
+
+        transport.supports_controlled_handoff = True
+        broker = CredentialBroker()
+        broker.register_api("fixture", lambda: "local-fixture-only")
+        model = DeepSeekResponsesModel(broker, credential_ref="fixture", reasoning_effort="low", transport=transport)
+        connection = BrainConnection("pilot", 1, "fixture", "api_credentials", "fixture", "reef_agent", "1",
+                                     "reef_loop", "remote", model="deepseek-flash", endpoint=model.endpoint)
+        root = Path(self.enterContext(TemporaryDirectory())) / "harness"
+        ReefAgentBackend.provision(root)
+
+        def backend():
+            return ReefAgentBackend(root, model=model, sessions=lambda call: Session(
+                call.context, [], authorize=lambda *args: True), dispatch_control=self.gate.bind(pair),
+                request_policy=ModelRequestPolicy(total_seconds=90, max_retries=0))
+
+        def turn(member):
+            op = uuid4().hex
+            return BackendCall(connection, member, 1, member, op, op, context=Context(member, pair, str(uuid4())))
+
+        def guard(*args):
+            return True
+
+        original = turn(seats["B"])
+        result = backend().submit(original, "Synthetic request.", output.append, guard)
+        self.assertEqual((result.state, result.reason), ("unknown", "model_stream_unconfirmed"))
+        step, = backend().inspect(original)["steps"]
+        observation = step["stream_observation"]
+        self.assertEqual((observation["delivery"], observation["http_status"]), ("response_received", 200))
+        self.assertTrue(observation["usage_unknown"])
+        self.assertNotIn("Discard this", str(observation))
+        peer = backend().submit(turn(seats["A"]), "Peer.", output.append, guard)
+        self.assertEqual(peer.reason, "dispatch_admission_denied")
+        self.assertEqual(backend().resume(original, output.append, guard).state, "unknown")
+        self.assertEqual(self.gate.status()["unresolved"], 1)
+        self.assertEqual(self.gate.status()["stop_reason"], "operation_unconfirmed")
+        self.assertEqual((posts, output), (["low"], []))
+        self.now = self.gate.schedule(pair)["freeze_ns"]
+        self.assertFalse(self.gate.freeze(pair))
+        self.assertFalse(self.gate.release(pair))
 
     def test_slow_connection_setup_cannot_carry_permission_across_cutoff(self):
         self.assertTrue(self.gate.open(self.profile))

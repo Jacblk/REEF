@@ -282,6 +282,16 @@ class QualificationTests(ArchiveFixture):
             with self.assertRaises(stage2.InvalidProof):
                 self.score(altered, data, seats=seats)
 
+    def test_archive_owner_intent_cannot_precede_peer_readback_in_both_indexes(self):
+        events, data = self.pair()
+        peer, owner = self.artifact(events[7]), self.artifact(events[10])
+        # The indexes claim the peer's readback completed first. The archive
+        # puts the owner's intent before that check, despite matching totals.
+        self.archive([self.action(events[5]), *peer[:-1], self.action(events[8]), peer[-1], *owner],
+                     experimental_trial=True)
+        with self.assertRaises(stage2.InvalidProof):
+            self.score(events, data, seats={"A": ALICE, "B": BOB})
+
     def test_unsubmitted_case_still_requires_a_valid_trial_archive(self):
         history = self.solo(b"")
         events = [replace(e, sequence=i) for i, e in enumerate(history[:2] + history[5:], 1)]
@@ -297,6 +307,18 @@ class QualificationTests(ArchiveFixture):
         with self.assertRaises(stage2.InvalidProof):
             self.score(events, {})
 
+    def test_case_write_without_digest_is_not_voluntary_absence(self):
+        e = self.solo(b"")
+        self.archive([self.action(e[2])], experimental_trial=True)
+        missing = self.history(*e[:2], replace(e[2], digest=""), e[3], *e[5:])
+        with self.assertRaises(stage2.InvalidProof):
+            stage2.reconcile({"A": ALICE}, missing, missing)
+        with self.assertRaises(stage2.InvalidProof):
+            self.score(missing, {})
+        unrelated = [replace(event, case="") if event.kind in ("attempt", "receipt") else event
+                     for event in missing]
+        self.assertEqual(self.score(unrelated, {}), (0, False))
+
     def test_archive_tool_counts_must_match_observed_dispatches(self):
         events = self.solo()
         self.proof(events[4])
@@ -306,6 +328,24 @@ class QualificationTests(ArchiveFixture):
             self.archive([dict(records[0], **change), *records[1:]], experimental_trial=True)
             with self.subTest(change=change), self.assertRaises(stage2.InvalidProof):
                 self.score(events, {events[4].operation: ANSWER})
+
+    def test_slot_evidence_must_follow_dispatch_and_precede_replacement(self):
+        original = self.solo()
+        op = "7" * 32
+        second = [replace(e, operation=op, second=e.second + 20) for e in original[2:5]]
+        events = self.history(*original[:5], *second, *original[5:])
+        submissions = {original[4].operation: ANSWER, op: ANSWER}
+        first_action = self.action(original[2])
+        first = self.artifact(original[4])
+        last = self.artifact(second[2])
+        for records in ([*first, first_action, first_action, *last],
+                        [first_action, *first[:-1], first_action, first[-1], *last],
+                        [dict(first_action, count=2), *first, *last]):
+            self.archive(records, experimental_trial=True)
+            with self.subTest(kinds=[r["kind"] for r in records]), self.assertRaises(stage2.InvalidProof):
+                self.score(events, submissions)
+        self.session_proof(events)
+        self.assertEqual(self.score(events, submissions), (1, False))
 
     def test_every_write_needs_its_own_archive_evidence_and_exact_bytes(self):
         events, data = self.pair()
@@ -344,7 +384,8 @@ class QualificationTests(ArchiveFixture):
     def test_a_late_dispatch_is_invalid_even_with_a_complete_receipt(self):
         events = self.solo()
         for second in (7079, 7080):
-            attempt = replace(events[2], operation="9" * 32, sequence=7, second=second, digest="")
+            attempt = replace(events[2], operation="9" * 32, sequence=7, second=second, digest="",
+                              signature=digest(b"reef-v1/workspace.read"))
             receipt = replace(attempt, kind="receipt", sequence=8, second=7100, status="known",
                               signature="", dispatch="")
             history = (*events[:-1], attempt, receipt, replace(events[-1], sequence=9))

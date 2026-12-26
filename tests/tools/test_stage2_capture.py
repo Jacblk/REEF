@@ -8,8 +8,63 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from reef.capabilities import Context, Session, WorkspaceAdapter
+from tests.core import test_runtime as fixtures
 from tools.stage2_capture import CaptureError, observe_foreign_denial, observe_slot
 from tools.stage2_control import PilotGate
+
+
+class ControlledCaptureTests(unittest.TestCase):
+    setUp = fixtures.CoreRuntimeTests.setUp
+    reopen = fixtures.CoreRuntimeTests.reopen
+    member = fixtures.CoreRuntimeTests.member
+
+    def test_controlled_guest_allows_only_slot_observation_through_freeze(self):
+        member = self.member()
+        with self.assertRaises(PermissionError):
+            self.core.workspace(member, observe_only=True)
+        now = 0
+        profile = uuid4().hex
+        gate = PilotGate([(profile, {"A": member}), (uuid4().hex, {"A": uuid4().hex, "B": uuid4().hex}),
+                          (uuid4().hex, {"B": uuid4().hex})], clock=lambda: now)
+        control = gate.bind(profile)
+        self.factories["dispatch_control"] = control
+        core = self.reopen()
+        actor = core.workspace(member, discover=False)
+        observer = core.workspace(member, observe_only=True)
+        self.assertTrue(gate.open(profile))
+        for case, second in (("A1", 900), ("A2", 4500)):
+            now = second * 10**9
+            offer = uuid4().hex
+            self.assertTrue(gate.offer(profile, member, case, offer))
+            self.assertTrue(gate.settle(offer, "known"))
+
+        content = "a🌿" * 3000
+        digest = sha256(content.encode()).hexdigest()
+        path = "trial-A1.json"
+        operation = uuid4().hex
+        write = dict(version=1, action="write", operation_id=operation, arguments=dict(path=path, content=content))
+        self.assertTrue(control.handoff(member, "tool", operation))
+        result = actor.execute("workspace", write)
+        self.assertEqual(result["status"], "known", result)
+        self.assertTrue(control.observe(operation, result["status"]))
+        read = dict(version=1, action="read", arguments=dict(path=path))
+        for second in (4501, 7080, 7200):
+            now = second * 10**9
+            if second == 7200:
+                self.assertTrue(gate.freeze(profile))
+            with self.subTest(second=second):
+                proof = observe_slot(observer, member, "A1", result["operation"], digest)
+                self.assertEqual(proof["digest"], digest)
+                self.assertEqual(actor.execute("workspace", read)["status"], "rejected")
+                self.assertEqual(observer.execute("workspace", dict(write, operation_id=uuid4().hex))["status"],
+                                 "rejected")
+                self.assertEqual(gate.status()["pending"], 0)
+        for other in ("trial-A1-peer.json", "trial-B1.json", "private.json"):
+            denied = observer.execute("workspace", dict(read, arguments=dict(path=other)))
+            self.assertEqual(denied["reason"], "dispatch_admission_denied", denied)
+        self.assertTrue(gate.release(profile))
+        self.assertEqual(observer.execute("workspace", read)["status"], "rejected")
+        self.assertEqual(observer.lookup(result["operation"])["status"], "known")
 
 
 class SlotTests(unittest.TestCase):

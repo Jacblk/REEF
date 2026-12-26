@@ -25,9 +25,20 @@ class HabitatCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             image = Path(folder) / "uninstalled.raw"
             with image.open("xb") as stream:
+                image.chmod(0o600)
                 stream.truncate(32 * 1048576)
             root = Path(folder) / "core"
             with self.assertRaisesRegex(ValueError, "MBR"):
+                Core.provision(root, image=image, principal="operator", disk_mb=32)
+            self.assertFalse(root.exists())
+
+    @unittest.skipUnless(os.name == "posix", "Group write permissions require POSIX file modes")
+    def test_provision_rejects_a_group_writable_boot_image_before_creating_a_profile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image = raw_image(folder)
+            image.chmod(0o664)
+            root = Path(folder) / "core"
+            with self.assertRaisesRegex(ValueError, "Invalid habitat file binding"):
                 Core.provision(root, image=image, principal="operator", disk_mb=32)
             self.assertFalse(root.exists())
 

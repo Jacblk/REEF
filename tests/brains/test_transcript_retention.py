@@ -61,6 +61,7 @@ class HarnessTranscriptTests(unittest.TestCase):
         self.assertEqual(document["state"], "completed")
         self.assertEqual(document["usage"], {"input_tokens": 4, "output_tokens": 2})
         self.assertEqual(document["steps"][0]["phase"], "completed")
+        self.assertEqual(document["steps"][0].get("usage"), document["usage"])
         for secret in ("Private chat input", "Private chat answer", "cedar"):
             self.assertNotIn(secret, json.dumps(document))
             self.assertNotIn(secret.encode(), (self.root / "harness.sqlite").read_bytes())
@@ -74,6 +75,21 @@ class HarnessTranscriptTests(unittest.TestCase):
                                     self.events.append, lambda *args: True)
         self.assertEqual(stopped.state, "completed")
         self.assertEqual(backend.inspect(self.call)["state"], "completed")
+        self.assertEqual(len(model.requests), 1)
+
+    def test_terminal_clear_keeps_only_numeric_usage_with_the_dispatch(self):
+        self.memory.clear_terminal_content = True
+        answer = harness_fixtures.final("Private chat answer")
+        answer.update(usage={"input_tokens": 15}, response_id="private-response-id")
+        model = memory_fixtures.GuardedModel(answer)
+        self.assertEqual(self.submit(self.backend(model)).state, "completed")
+        saved = self.backend(model).inspect(self.call)
+        self.assertTrue(saved["content_cleared"])
+        step, = saved["steps"]
+        self.assertEqual(step.get("usage"), {"input_tokens": 15})
+        self.assertEqual(step["dispatch_state"], "settled")
+        for body in ("Private chat answer", "private-response-id", "Private chat input", "cedar"):
+            self.assertNotIn(body, json.dumps(saved))
         self.assertEqual(len(model.requests), 1)
 
     def test_inflight_result_cannot_restore_swept_body_or_release_the_original_turn(self):

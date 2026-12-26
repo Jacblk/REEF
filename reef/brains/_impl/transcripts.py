@@ -85,6 +85,16 @@ def _keep_uses(document, target):
         target["memory_uses"] = sorted(used)
 
 
+def _step_receipt(step, fields):
+    """Keep exact numeric counters by dispatch without retaining adapter payloads."""
+    kept = {key: step[key] for key in fields if key in step}
+    usage = step.get("usage")
+    if type(usage) is dict:
+        kept["usage"] = {key: value for key in ("input_tokens", "output_tokens")
+                         if type(value := usage.get(key)) is int and value >= 0}
+    return kept
+
+
 def scrub(document, *, terminal=None, reason="transcript_expired"):
     """Retain only identities, observations and accounting; never a resumable body."""
     if document.get("transcript_expired"):
@@ -97,10 +107,10 @@ def scrub(document, *, terminal=None, reason="transcript_expired"):
                   original_phase=document.get("original_phase", document.get("phase")),
                   final="", context=[], reason=reason, transcript_expired=True,
                   transcript_terminal_state=terminal if terminal in TERMINAL else None)
-    values["steps"] = [{key: item[key] for key in (
+    values["steps"] = [_step_receipt(item, (
         "index", "kind", "phase", "dispatch_id", "dispatch_state", "dispatch_reported",
         "dispatch_admitted", "payload_hash", "client_group", "resume_id", "retries", "retry_reason",
-        "possible_duplicate_charge") if key in item} for item in document.get("steps", [])]
+        "possible_duplicate_charge")) for item in document.get("steps", [])]
     values["calls"] = []
     for item in document.get("calls", []):
         retained = {key: item[key] for key in ("binding", "operation_id", "reference",
@@ -126,8 +136,8 @@ def terminal_receipt(document):
     result.update(content_cleared=True, context=[], final="", steps=[], calls=[])
     dispatch = ("phase", "dispatch_state", "dispatch_reported", "dispatch_admitted")
     for step in document["steps"]:
-        kept = {key: step[key] for key in (*dispatch, "index", "kind", "dispatch_id", "resume_id",
-                "client_group", "delivery", "possible_duplicate_charge", "rejection_reason") if key in step}
+        kept = _step_receipt(step, (*dispatch, "index", "kind", "dispatch_id", "resume_id",
+                                    "client_group", "delivery", "possible_duplicate_charge", "rejection_reason"))
         if diagnostic := provider_diagnostic(step.get("provider_observation")):
             kept["provider_observation"] = diagnostic
         if observation := stream_diagnostic(step.get("stream_observation")):

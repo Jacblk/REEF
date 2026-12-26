@@ -104,6 +104,25 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(replay.state, "completed")
         self.assertEqual(len(model.requests), 3)
 
+    def test_malformed_summary_usage_closes_the_original_step_without_replacement_or_replay(self):
+        call = replace(self.call, history=(
+            {"role": "user", "content": "Earlier observations."}, final("x" * 18000)["output"][0]))
+        model = ScriptedModel({**final("Malformed summary."), "usage": []}, final("Unexpected."))
+        result = self.submit(self.backend(model), call, "Finish.")
+        self.assertEqual((result.state, result.reason), ("failed", "invalid_compaction_output"))
+        reopened = self.backend(model)
+        saved = reopened.inspect(call)
+        step, = saved["steps"]
+        nested, = saved["compactions"][-1]["steps"]
+        self.assertEqual(step["dispatch_id"], nested["dispatch_id"])
+        for receipt in (step, nested):
+            self.assertEqual(receipt["phase"], "completed")
+            self.assertNotIn("usage", receipt)
+            self.assertNotIn("output", receipt)
+        self.assertIn("x" * 18000, repr(saved["context"]))
+        self.assertEqual(self.submit(reopened, call, "Finish.").state, "failed")
+        self.assertEqual(len(model.requests), 1)
+
     def test_failed_summary_write_keeps_usage_without_replacing_history_or_retrying(self):
         self.check_failed_summary_write(final("Summary payload refused by storage"))
 

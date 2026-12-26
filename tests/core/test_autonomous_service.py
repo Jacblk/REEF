@@ -100,24 +100,34 @@ class AutonomousServiceTests(unittest.TestCase):
 
         self.steps.append(require_auth)
         with CoreService(self.core) as service:
-            submitted = service.poll_autonomy()
-            original = submitted["result"]["operation_id"]
-            self.wait_for(lambda: service.request("lookup", operation_id=original),
-                          lambda value: value["result"]["state"] == "settled")
+            def scheduled_run(previous=None):
+                # The background worker may already have admitted this timer.
+                # A subsequent poll can legitimately have no selection.
+                service.poll_autonomy()
+
+                def new_runs():
+                    operations = service.request("snapshot")["result"]["operations"]
+                    return [row for row in operations
+                            if row["action"] == "run" and row["operation_id"] != previous]
+
+                receipt, = self.wait_for(new_runs, bool)
+                operation = receipt["operation_id"]
+                self.wait_for(lambda: service.request("lookup", operation_id=operation),
+                              lambda value: value["result"]["state"] == "settled")
+                return operation
+
+            original = scheduled_run()
             self.configure(member, wake_at_ns=time.time_ns(), version=1)
             service.poll_autonomy()
             self.assertEqual(len(self.model_requests), 1)
+            self.steps.append(self.final("A newly scheduled activity"))
             stop = uuid4().hex
             service.request("activity_stop", member_id=member, operation_id=stop,
                             target_operation_id=original)
             self.wait_for(lambda: service.request("lookup", operation_id=stop),
                           lambda value: value["result"]["state"] == "settled")
-            self.steps.append(self.final("A newly scheduled activity"))
-            next_activity = service.poll_autonomy()
-            later = next_activity["result"]["operation_id"]
+            later = scheduled_run(original)
             self.assertNotEqual(later, original)
-            self.wait_for(lambda: service.request("lookup", operation_id=later),
-                          lambda value: value["result"]["state"] == "settled")
         self.assertEqual(len(self.model_requests), 2)
 
     def test_failed_final_authority_check_does_not_keep_selecting_the_same_member(self):

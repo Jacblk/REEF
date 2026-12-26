@@ -34,7 +34,8 @@ from reef.brains._impl.tool_syntax import unparsed_tool_syntax
 from reef.brains.contracts import (BackendResult, ContextCompactionPolicy, INCOMPLETE_STOP_REASONS,
                                   MODEL_REQUEST_MAX_BYTES, MODEL_RESPONSE_MAX_BYTES, InputBudgetPolicy,
                                   LegacyRequestLimits, ModelRequestBlocked, ModelRequestPolicy, ModelStepError,
-                                  copy_model_result, provider_diagnostic, result_failure, stream_diagnostic)
+                                  copy_model_result, provider_diagnostic, result_failure, stream_diagnostic,
+                                  usage_counters)
 from reef.capabilities import Session
 from reef.capabilities.contracts import COMMAND_BYTES, FrameTooLarge, json_copy, response
 
@@ -611,7 +612,7 @@ class ReefAgentBackend:
                     error.confirmed_usage = evidence.confirmed_usage
                     prior = self._stream_observation(error) or {}
                     error.stream_observation = {**evidence.stream_observation, **prior,
-                                                "usage_unknown": not bool(evidence.confirmed_usage)}
+                                                "usage_unknown": evidence.stream_observation["usage_unknown"]}
                 raise
             if sent:
                 status = "unknown"
@@ -1644,7 +1645,9 @@ class ReefAgentBackend:
             except (ValueError, KeyError, TypeError, RecursionError):
                 if self.trace is not None and trace_n is not None:
                     self.trace.response(trace_n, ok=False, error="invalid_model_output")
-                self._stop(key, document, "failed", "invalid_model_output")
+                # The response arrived even when none of its fields are usable.
+                document["steps"][-1]["phase"] = "completed"
+                document.update(state="failed", phase="failed", reason="invalid_model_output")
             self._save_observation(call, key, document, result)
             self._dispatch_finished(call, key, document, "model", dispatch_id, "settled")
             self.checkpoint("model_saved")
@@ -1835,21 +1838,14 @@ class ReefAgentBackend:
             return False
         try:
             result = json_copy(result, settings.get("max_result_bytes", settings["max_response_bytes"]))
-            usage = result.get("usage") or {}
-            if (type(usage) is not dict or set(usage) - {"input_tokens", "output_tokens"}
-                    or any(type(value) is not int or value < 0 for value in usage.values())):
-                raise ValueError("Invalid summary usage")
-            # A completed but unusable summary still consumed inference. Retain
-            # its result and usage without allowing it to replace the context.
-            for name, count in usage.items():
-                document["usage"][name] += count
-            step.update(phase="completed", output=result.get("output"), usage=usage,
-                        response_id=result.get("response_id"))
+            self._record_usage(document, step, result)
+            step.update(output=result.get("output"), response_id=result.get("response_id"))
             if result.get("status") == "incomplete" and result.get("stop_reason") in INCOMPLETE_STOP_REASONS:
                 step.update(status="incomplete", stop_reason=result["stop_reason"])
             document["steps"][-1].update(step)
             summary, _ = accept_summary(result, settings.get("max_result_bytes", settings["max_response_bytes"]))
         except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
+            step["phase"] = document["steps"][-1]["phase"] = "completed"
             plan["state"] = "failed"
             document.update(phase="failed", state="failed", reason="invalid_compaction_output")
             self._save_observation(call, key, document, result)
@@ -2013,7 +2009,23 @@ class ReefAgentBackend:
         with (reader or self._db)() as db:
             return self._read_interruption(db, key)
 
+    @staticmethod
+    def _record_usage(document, step, result):
+        """Retain verified counters even if the completed output is unusable locally."""
+        if type(result) is not dict:
+            raise ValueError("Invalid model result")
+        usage = usage_counters(result.get("usage"))
+        if usage is None:
+            raise ValueError("Invalid model usage")
+        # Keep missing counters absent. Turn totals alone cannot reconcile
+        # individual model requests with the transport's usage records.
+        step.update(phase="completed", usage=usage)
+        for name, count in usage.items():
+            document["usage"][name] += count
+        return usage
+
     def _accept_model(self, key, document, result, bindings, session, settings):
+        usage = self._record_usage(document, document["steps"][-1], result)
         limit = settings.get("max_result_bytes", settings["max_response_bytes"])
         output = result["output"] if "max_result_bytes" in settings else json_copy(result["output"], limit)
         truncated = result.get("status") == "incomplete"
@@ -2069,16 +2081,10 @@ class ReefAgentBackend:
                         raise ValueError("Unsupported message content")
             elif kind != "reasoning":
                 raise ValueError("Unsupported model action")
-        usage = result.get("usage") or {}
-        if (type(usage) is not dict or set(usage) - {"input_tokens", "output_tokens"}
-                or any(type(value) is not int or value < 0 for value in usage.values())):
-            raise ValueError("Invalid model usage")
-        for name, count in usage.items():
-            document["usage"][name] += count
         if truncated:
-            document["steps"][-1].update(phase="completed", status="incomplete", delivery="response_received",
+            document["steps"][-1].update(status="incomplete", delivery="response_received",
                                          stop_reason=result["stop_reason"], output=output,
-                                         usage=usage, response_id=result.get("response_id"))
+                                         response_id=result.get("response_id"))
             joined = "".join(texts)
             if unparsed_tool_syntax(joined):
                 document["diagnostic"] = {"kind": "unparsed_tool_syntax", "text": joined}
@@ -2094,8 +2100,7 @@ class ReefAgentBackend:
                 "item_count": len(document["context"]),
                 "tools_tokens": estimate_tokens([], document["steps"][-1]["tools"])}
         document["calls"].extend(calls)
-        document["steps"][-1].update(phase="completed", output=output,
-                                     response_id=result.get("response_id"))
+        document["steps"][-1].update(output=output, response_id=result.get("response_id"))
         if self.progress_reminder is not None:
             self.progress_reminder.observe("".join(texts))
             if calls:

@@ -7,7 +7,7 @@ It does not assume a provider-native compaction endpoint or transferable reasoni
 import json
 
 from reef.brains._impl.input_budget import envelope_bytes as request_bytes, fits
-from reef.brains.contracts import ModelStepError
+from reef.brains.contracts import ModelStepError, usage_counters
 
 
 SUMMARY_PREFIX = (
@@ -208,8 +208,7 @@ def accept_summary(result, limit):
     if (not summary.strip() or len(summary.encode("utf-8")) > limit
             or any(not character.isprintable() and character not in "\n\r\t" for character in summary)):
         raise ValueError("Summary is empty or too large")
-    usage = result.get("usage") or {}
-    if (type(usage) is not dict or set(usage) - {"input_tokens", "output_tokens"}
-            or any(type(value) is not int or value < 0 for value in usage.values())):
+    usage = usage_counters(result.get("usage"))
+    if usage is None:
         raise ValueError("Invalid summary usage")
     return summary, usage

@@ -244,6 +244,19 @@ class DeepSeekResponsesTests(unittest.TestCase):
         self.assertNotIn("strict", self.requests[-1]["payload"]["tools"][0])
         self.assertIn("strict", tool)
 
+    def test_missing_usage_is_distinct_from_invalid_falsy_usage(self):
+        for usage in (None, {}, {"output_tokens": 0}):
+            with self.subTest(usage=usage):
+                self.response["usage"] = usage
+                self.assertEqual(self.step()["usage"], {} if usage is None else usage)
+        for usage in (False, 0, "", [], {"input_tokens": False}):
+            with self.subTest(usage=usage):
+                self.response["usage"] = usage
+                before = len(self.requests)
+                with self.assertRaises(ModelStepError):
+                    self.step()
+                self.assertEqual(len(self.requests), before + 1)
+
     def test_partial_malformed_and_failed_streams_never_release_calls_or_retry(self):
         self.response["output"] = [{"type": "function_call", "name": "effect", "call_id": "effect_one",
                                     "arguments": "{}", "status": "completed"}]

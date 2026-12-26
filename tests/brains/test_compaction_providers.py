@@ -160,6 +160,11 @@ class ProviderCompactionTests(unittest.TestCase):
                 self.assertIn(scenario.historical_text, json.dumps(audit))
                 self.assertNotIn(scenario.historical_text, json.dumps(audit["context"]))
                 self.assertEqual(result.usage, {"input_tokens": 40, "output_tokens": 20})
+                compact_step, followup = scenario.backend().inspect(scenario.second)["steps"]
+                self.assertEqual(compact_step["kind"], "compaction")
+                self.assertNotEqual(compact_step["dispatch_id"], followup["dispatch_id"])
+                for step in (compact_step, followup):
+                    self.assertEqual(step["usage"], {"input_tokens": 20, "output_tokens": 10})
                 self.assertEqual("".join(event["text"] for event in events if event["kind"] == "output"),
                                  "Continued with the verified result 42.")
 
@@ -192,6 +197,8 @@ class ProviderCompactionTests(unittest.TestCase):
                     self.assertEqual(backend.inspect(scenario.first), original)
                     expected = [*original["context"], {"role": "user", "content": scenario.objective}]
                     self.assertEqual(backend.inspect(scenario.second)["context"], expected)
+                    step, = scenario.backend().inspect(scenario.second)["steps"]
+                    self.assertEqual(step["usage"], result.usage)
                     replay = scenario.backend().resume(scenario.second, lambda item: None, lambda *args: True)
                     self.assertEqual(replay.state, "failed")
                     self.assertEqual(replay.usage, result.usage)

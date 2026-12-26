@@ -212,15 +212,26 @@ class ModelStepError(Exception):
         self.reason, self.uncertain = reason, uncertain
 
 
+def usage_counters(usage):
+    """Return reported counters, {} for absent usage, or None for malformed usage."""
+    if usage is None:
+        return {}
+    if (type(usage) is not dict or not usage.keys() <= {"input_tokens", "output_tokens"}
+            or any(type(value) is not int or value < 0 for value in usage.values())):
+        return None
+    return dict(usage)
+
+
 def result_failure(reason, result):
     """Keep bounded completion evidence without releasing the observed content."""
     error = ModelStepError(reason, delivery="response_received")
     usage = result.get("usage") if type(result) is dict else None
-    if (type(usage) is dict and usage.keys() <= {"input_tokens", "output_tokens"}
-            and all(type(n) is int and 0 <= n < 2**63 for n in usage.values())):
-        error.confirmed_usage = dict(usage)
+    counters = usage_counters(usage)
+    if usage is not None and counters is not None and all(n < 2**63 for n in counters.values()):
+        error.confirmed_usage = counters
+    complete = getattr(error, "confirmed_usage", {}).keys() == {"input_tokens", "output_tokens"}
     error.stream_observation = {"code": error.reason, "phase": "parse" if reason == "model_result_withheld" else "persist",
-        "delivery": error.delivery, "usage_unknown": not bool(getattr(error, "confirmed_usage", None)),
+        "delivery": error.delivery, "usage_unknown": not complete,
         "tool_side_effects": False}
     return error
 

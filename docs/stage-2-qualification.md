@@ -102,6 +102,11 @@ an unknown outcome. A refused lookup cannot settle a write.
 At second 7080 block new work. Drain existing work and freeze at 7200.
 Do not extend a missed window. Keep safety controls and original-ID
 lookups available independently. An unresolved effect closes admission.
+An unexpected receipt, including a duplicate terminal receipt or one
+from another profile, closes admission with `invalid_observation`. The
+controller can still reconcile pending original operations. A model or
+compaction POST already reported unknown stays unresolved. A separate
+request still in flight may report its own terminal observation.
 Read `gate.status()` for the stop reason and the separate pending and
 unresolved counts. Later observation cannot reopen the gate. A process restart cannot supply
 another episode. Verify release externally before advancing the gate.
@@ -109,6 +114,17 @@ The process-local gate cannot authenticate a controller, persist a journal,
 attest a shutdown or enforce isolation on its own.
 
 Use [capture](../tools/stage2_capture.py) on synthetic slots only.
+Keep the controller's observation session separate from member tools.
+With the same controlled Core and execution owner, use
+`observer = core.workspace(member_id, observe_only=True)` and pass
+`observer` to `observe_slot`. The controller permits only the assigned
+owner's `trial-A1.json`-style slots and, in the pair, the other seat's
+`trial-B1-peer.json`-style contributions in this member's guest. It checks
+the path again at the guest send boundary. Readback remains available
+during drain and freeze until stop or release. Original receipt lookup
+remains separate. Never expose the observer to a member or reopen Core
+without its control to read a slot.
+
 Confirm terminal original operations and exact readback before replacement.
 Capture follows advancing byte offsets across pages within the workspace
 text limit. Each page must agree on path and total size. Capture
@@ -126,6 +142,11 @@ Bind each artifact and read-only check to its operation in observer order.
 For every write to a slot, including a replacement, set `before_sha256`
 to the SHA-256 of the slot's original empty bytes. Set `after_sha256`
 and `observed_sha256` to the digest of that write's verified bytes.
+On a `workspace.write` attempt supply both the case and digest for a
+trial slot, or neither for an unrelated file. Record the action before
+its artifact and complete the read-only check before the next write to
+that slot. Preserve the interleaving of tool actions and readbacks
+across members. Do not combine action counts across a readback.
 Use the ordered intents, terminal receipts and readbacks to establish
 replacement order. Keep each superseded submission for the coverage check.
 Both audit modes must agree. L2 alone supplies no arithmetic credit.
@@ -161,6 +182,14 @@ These private fields are separate from the two-file ecosystem archive.
 Reconstruct the two indexes independently. Matching copies of a single
 log cannot establish complete coverage. In particular, also compare
 provider handoffs to transport and billing records outside the scorer.
+Match actual model and compaction handoffs to individual POSTs. A
+reserved dispatch ID alone proves no handoff. Record zero sends for
+`not_sent` and leave uncertain delivery unresolved. Use the top-level
+turn journal's `steps` for the reported input and output token counts.
+Nested compaction steps repeat the same dispatches. Ordinary transcript
+cleanup retains numeric counters by dispatch. An absent counter or an
+older receipt without per-step usage leaves that amount unknown. A turn
+total cannot recover missing counts or establish a charge.
 
 ## Before a new run
 
