@@ -47,7 +47,9 @@ runtime marker. An ordinary foreground start has its own invitations.
 
 An unsubmitted notice keeps its operation ID while waiting for a busy
 account, a free worker or enough live CPU and memory headroom. Before a
-standalone or combined submission, Core saves the handoff. A missing
+standalone or combined submission, Core saves the handoff. If final
+admission refuses the request, a managed restart reports `blocked` with
+the original refusal reason, even after receipt archival. A missing
 acknowledgement leaves that original uncertain. Consult its service
 receipt and dispatch journal. Lifecycle holds, missing access and
 unresolved custody remain visible. No failed or uncertain invitation
@@ -63,13 +65,19 @@ For a member-initiated birth, Core must confirm the original launch and
 its running QEMU identity before recording `started`. A known receipt can
 still describe an unknown or failed launch. Recovery checks the original
 start ID and preserves the highest confirmed step. If the guest shuts
-down after that step, the matching completed launch receipt lets Core
-finish the birth without powering the guest back on. The `started` event in
-`birth_status` records `initial_wake_operation_id` before the scheduler
-handoff. It identifies the offer even after the foreground process exits.
-It does not establish delivery or permit a second handoff. When recovery
-creates a pending offer during service startup, the service uses that ID
-for the newborn's invitation. Later normal starts have their own notices.
+down after Habitat records a completed, running launch, Core can finish
+the birth even if it crashed before saving `started`. The receipt must
+match the member and the same start ID. The guest stays off.
+
+The `started` event in `birth_status` records `initial_wake_operation_id`
+before the scheduler handoff. It identifies the offer even after the
+foreground process exits. It does not establish delivery or permit a
+second handoff. When recovery finds a pending offer, the service uses
+that ID for the newborn's invitation. The birth store keeps the ID until
+initialization succeeds, including worker startup. A failed start leaves
+the same offer available even if recovery found a lifecycle hold.
+Managed restarts preserve the cohort's notices. Later normal starts have
+their own notices.
 
 ## Rules and opportunities
 

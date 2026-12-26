@@ -520,11 +520,28 @@ Use one fresh operation ID per mutation and wait for each original receipt.
    TCP and UDP listeners as guest services on both ends of the assigned range.
    From a separate authorized machine, send test traffic to the corresponding
    host ports and verify replies from the guest. Stop the test services.
-   Repeat with a fresh start under `--restrict-guest-network`. Confirm that
-   guest-initiated routing is blocked. Check receipt of distinct TCP and UDP
-   markers through the serial workspace independently of replies at the
-   sender. Record one-way UDP delivery separately. It fails a round-trip
-   requirement and leaves the [incoming port exposed](core-habitats.md).
+   Stop the guest and confirm the stop receipt. Exit the foreground operator.
+   With `root` set to the same disposable profile directory, reopen it in a
+   foreground Python session with the restricted launcher.
+
+   ```python
+   from functools import partial
+   from reef.core import Core
+   from reef.habitats import QemuManager
+
+   core = Core(root, habitat_factory=partial(QemuManager, restrict_network=True))
+   ```
+
+   Use this `core` for the fresh start and for
+   `core.workspace(member_id, discover=False)`. The setting applies only to
+   new launches through this instance. Keep the profile outside service
+   ownership. Repeat the network checks and confirm that guest-initiated
+   routing is blocked. Check receipt of distinct TCP and UDP markers through
+   the serial workspace independently of replies at the sender. Record
+   one-way UDP delivery separately. It fails a round-trip requirement and
+   leaves the [incoming port exposed](core-habitats.md#network-and-ports).
+   Stop the guest, confirm the stop and exit this session. Reopen the same
+   profile with `Core(root)` for the disk checks.
 4. Request a disk snapshot and confirm the VM is stopped. Explicitly start
    it, change and sync the marker, then request a restore. Start again and
    check the marker and assigned ports.
