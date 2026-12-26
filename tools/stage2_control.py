@@ -142,9 +142,20 @@ class PilotGate:
                 return (member, "tool") in self._pending.values()
             return self._pending.get(operation) == (member, "tool")
 
+    def observe_read(self, profile, member, path):
+        """Allow independent slot readback through freeze, until stop or release."""
+        with self._lock:
+            if not self._active or self._stopped or self._plan[0][0] != profile or type(path) is not str:
+                return False
+            seats = self._plan[0][1]
+            match = re.fullmatch(r"trial-([AB])[12](-peer)?\.json", path)
+            if not match or member not in seats.values() or match[1] not in seats:
+                return False
+            owner = seats[match[1]]
+            return owner != member if match[2] else owner == member
+
     def observe(self, profile, operation, status):
         if not self.settle(operation, status, profile=profile):
-            self.stop()
             return False
         with self._lock:
             return not self._stopped
@@ -164,6 +175,9 @@ class PilotGate:
         with self._lock:
             if (not _identifier(operation) or operation not in self._pending
                     or profile is not None and profile != self._plan[0][0]):
+                # Close in the same critical section. No peer may dispatch
+                # between detecting lost coverage and reporting the refusal.
+                self._halt("invalid_observation")
                 return False
             if self._second() >= 7200:
                 self._halt("settlement_after_cutoff")
@@ -171,7 +185,10 @@ class PilotGate:
                 self._unknown.add(operation)
                 self._halt("operation_unconfirmed")
             elif status in ("known", "rejected"):
-                if operation in self._unknown and status == "rejected":
+                # A subsequent lookup can prove a local effect. It cannot
+                # recover a stateless provider response or its usage.
+                _, kind = self._pending[operation]
+                if operation in self._unknown and (status == "rejected" or kind in ("model", "compaction")):
                     return False
                 del self._pending[operation]
                 self._unknown.discard(operation)
@@ -226,6 +243,9 @@ class _DispatchControl:
 
     def guest_send(self, member, operation):
         return self.gate.guest_send(self.profile, member, operation)
+
+    def observe_read(self, member, path):
+        return self.gate.observe_read(self.profile, member, path)
 
     def handoff(self, member, kind, operation):
         if kind == "tool":

@@ -20,8 +20,8 @@ class PrivateChatTests(unittest.TestCase):
     final = staticmethod(fixtures.CoreRuntimeTests.final)
     choose = staticmethod(fixtures.CoreRuntimeTests.choose)
 
-    def completed(self, service, operation_id):
-        deadline = time.monotonic() + 5
+    def completed(self, service, operation_id, *, timeout_seconds=5):
+        deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             result = service.request("lookup", operation_id=operation_id)
             if (result.get("result") or {}).get("state") in {"settled", "unknown", "refused"}:

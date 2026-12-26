@@ -3800,11 +3800,15 @@ class Core:
     def lookup(self, reference):
         return self._operator.lookup(reference)
 
-    def workspace(self, member_id, *, discover=True, memory_generation=None):
-        """Bind all file/process tools to the verified, assigned guest only."""
+    def workspace(self, member_id, *, discover=True, memory_generation=None, observe_only=False):
+        """Bind the assigned guest. A controller observer has only reads and original lookups."""
+        if type(observe_only) is not bool:
+            raise ValueError("observe_only must be a boolean")
+        if observe_only and not callable(getattr(self._dispatch_control, "observe_read", None)):
+            raise PermissionError("Workspace observation requires a controller")
         if not self._member_available(member_id):
             raise PermissionError("Member unavailable")
-        memory_ready = not self._ensure_private_state_for_continuation(member_id)
+        memory_ready = not observe_only and not self._ensure_private_state_for_continuation(member_id)
         allocation = self.habitats.allocation(self.context, member_id, allow_unallocated=True)
         # Core's tools, including a request to restore a broken guest, do not
         # depend on a healthy dispatcher. Never substitute host file execution.
@@ -3835,6 +3839,8 @@ class Core:
         def authorize(ctx, capability, action, arguments, operation_id):
             if ctx != bound:
                 return False
+            if observe_only and (capability != "workspace" or action not in {"read", "lookup"}):
+                return False
             if capability == "memories":
                 # Memory authority includes the same live member check.
                 return action != "purge_member" and memory_authority(ctx, capability, action, arguments, operation_id)
@@ -3860,17 +3866,18 @@ class Core:
             from .activity import ResourceViewAdapter
             from .autonomy import AutonomyAdapter
             from .member_containment import MemberContainmentAdapter
-            adapters = [MemberHabitatAdapter(bound, self), ResourceViewAdapter(bound, self),
-                        AutonomyAdapter(bound, self), MemberContainmentAdapter(bound, self),
-                        MemberBirthAdapter(bound, self)]
+            adapters = [] if observe_only else [
+                MemberHabitatAdapter(bound, self), ResourceViewAdapter(bound, self),
+                AutonomyAdapter(bound, self), MemberContainmentAdapter(bound, self), MemberBirthAdapter(bound, self)]
             if channel is not None:
                 adapters.append(GuestWorkspaceAdapter(bound, channel, dispatch_control=self._dispatch_control,
+                    observe_only=observe_only,
                     # The native channel verifies QMP inside the disk lock,
                     # immediately before connecting to the pinned process.
                     dispatch=lambda command: self.habitats.guest_dispatch(
                         self.context, allocation, command, channel_verifies=type(channel) is GuestChannel),
                     refusal=lambda op: self.habitats.guest_refusal(self.context, allocation, op)))
-            if self.conversations_enabled:
+            if self.conversations_enabled and not observe_only:
                 from .chat import ConversationAdapter
                 from .collaboration import CollaborationAdapter
                 adapters.append(ConversationAdapter(bound, self))
@@ -3885,6 +3892,7 @@ class Core:
                 adapters.append(MemoriesAdapter(bound, store))
             return adapters
 
+        discover = discover and not observe_only
         return OwnedSession(bound, [] if discover else available(), authorize=authorize,
                             discover=available if discover else None, ownership=self._execution)
 
