@@ -79,12 +79,20 @@ def running_server(path, engine, configuration):
         thread.join(2)
 
 
-def send(server, body=None, *, path="/v1/decision", raw=None):
+@contextmanager
+def decision_connection(server):
     connection = http.client.HTTPConnection("localhost", timeout=3)
-    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.sock.settimeout(3)
-    connection.sock.connect(server.server_address)
     try:
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(3)
+        connection.sock.connect(server.server_address)
+        yield connection
+    finally:
+        connection.close()
+
+
+def send(server, body=None, *, path="/v1/decision", raw=None):
+    with decision_connection(server) as connection:
         if body is None and raw is None:
             connection.request("GET", path)
         else:
@@ -92,8 +100,6 @@ def send(server, body=None, *, path="/v1/decision", raw=None):
             connection.request("POST", path, body=payload, headers={"Content-Type": "application/json"})
         response = connection.getresponse()
         return response.status, json.loads(response.read())
-    finally:
-        connection.close()
 
 
 class LayaServiceTests(unittest.TestCase):
@@ -134,8 +140,29 @@ class LayaServiceTests(unittest.TestCase):
         raw = json.dumps(request_body()).replace('"format":', '"format":"duplicate","format":')
         with service(engine) as server:
             self.assertEqual(send(server, raw=raw.encode())[0], 422)
+        self.assertEqual(engine.calls, [])
+
+    def test_valid_request_at_the_body_limit_reaches_the_engine(self):
+        engine = Engine()
+        # JSON whitespace fills the byte budget without changing the decision.
+        payload = json.dumps(request_body()).encode().ljust(16 * 1024, b" ")
+        self.assertEqual(len(payload), 16 * 1024)
         with service(engine) as server:
-            self.assertEqual(send(server, raw=b"x" * (16 * 1024 + 1))[0], 413)
+            status, result = send(server, raw=payload)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["status"], "selected")
+        self.assertEqual(len(engine.calls), 1)
+
+    def test_oversized_content_length_is_rejected_before_the_body(self):
+        engine = Engine()
+        with service(engine) as server, decision_connection(server) as connection:
+            # The server can reply and close as soon as it reads the headers.
+            # A body write would race that close and hide the 413 response.
+            connection.request("POST", "/v1/decision", headers={
+                "Content-Type": "application/json", "Content-Length": str(16 * 1024 + 1)})
+            response = connection.getresponse()
+            self.assertEqual(response.status, 413)
+            self.assertEqual(json.loads(response.read()), {"error": "body_limit"})
         self.assertEqual(engine.calls, [])
 
     def test_token_budgets_abstain_before_any_model_forward(self):
