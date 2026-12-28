@@ -12,10 +12,10 @@ async function openSettings(page: string, client = createBrowserClient(new DemoC
   return user;
 }
 
-async function startDeviceSignIn(user: ReturnType<typeof userEvent.setup>) {
+async function startDeviceSignIn(user: ReturnType<typeof userEvent.setup>, provider = "Grok Build") {
   await user.click(await screen.findByRole("button", { name: "Add account" }));
   const form = within(screen.getByRole("dialog"));
-  await user.selectOptions(form.getByLabelText("Subscription provider"), "Grok Build");
+  await user.selectOptions(form.getByLabelText("Subscription provider"), provider);
   await user.type(form.getByLabelText("Account label"), "Device");
   await user.click(form.getByRole("button", { name: "Register account" }));
   await user.click(await screen.findByRole("button", { name: "Sign in with device code" }));
@@ -429,6 +429,40 @@ describe("Authorization center", () => {
     expect(calls.mock.calls.some(([action]) => action === "account_register" || action === "connection_register")).toBe(false);
   });
 
+  it("checks the saved Kimi Code session and refreshes the list of verified K2 models", async () => {
+    const client = createBrowserClient(new DemoCoreBackend());
+    const request = client.request;
+    const refreshIds: string[] = [];
+    vi.spyOn(client, "request").mockImplementation(async (action, args, lane) => {
+      if (action === "account_refresh" && typeof args?.operation_id === "string") refreshIds.push(args.operation_id);
+      const reply = await request(action, args, lane);
+      // Only the second refresh reports an empty list. Keep the original receipt intact.
+      const second = refreshIds[1];
+      if (action !== "lookup" || !second || args?.operation_id !== second ||
+          reply.result?.operation_id !== second || reply.result.action !== "account_refresh" ||
+          reply.result.state !== "settled") return reply;
+      const outcome = structuredClone(reply.result.outcome) as {
+        result: { authorization: { eligible_models: string[] } };
+      };
+      outcome.result.authorization.eligible_models = [];
+      return { ...reply, result: { ...reply.result, outcome } };
+    });
+
+    const user = await openSettings("Authorization center", client);
+    await startDeviceSignIn(user, "Kimi Code");
+    await user.click(await screen.findByRole("button", { name: "Simulate approval" }));
+    expect(await screen.findByText("Sign-in complete")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Check session" }));
+    expect(await screen.findByText(/Saved locally/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Refresh session" }));
+    expect(await screen.findByText(/Available K2 models.*kimi-for-coding/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Refresh session" }));
+    expect(await screen.findByText(/No verified K2 model/)).toBeInTheDocument();
+    expect(refreshIds).toHaveLength(2);
+    for (const id of refreshIds) expect(id).toMatch(/^[0-9a-f]{32}$/);
+    expect(refreshIds[1]).not.toBe(refreshIds[0]);
+  });
+
   it.each([
     ["GitHub Copilot", "github-copilot", "auto"],
     ["Grok Build", "grok", "grok-4.7"],
@@ -437,14 +471,15 @@ describe("Authorization center", () => {
     const alias = "Work " + name;
     const client = createBrowserClient(new DemoCoreBackend());
     const calls = vi.spyOn(client, "request");
-    const user = await openSettings("Authorization center", client);
+    const user = (await openSettings("Authorization center", client)).setup({ skipHover: true });
     await user.click(await screen.findByRole("button", { name: "Add account" }));
     const form = within(screen.getByRole("dialog"));
     await user.selectOptions(form.getByLabelText("Subscription provider"), name);
     if (slug !== "github-copilot") {
       expect(form.getByText(/official CLI/)).toHaveTextContent(/subscription/i);
     }
-    await user.type(form.getByLabelText("Account label"), alias);
+    await user.click(form.getByLabelText("Account label"));
+    await user.paste(alias);
     await user.click(form.getByRole("button", { name: "Register account" }));
     const login = await screen.findByRole("button", { name: "Sign in with device code" });
     await user.click(login);
@@ -457,22 +492,6 @@ describe("Authorization center", () => {
     await user.click(screen.getByRole("button", { name: "Simulate approval" }));
     expect(await screen.findByText("Sign-in complete")).toBeInTheDocument();
     expect(screen.queryByText("DEMO-ONLY")).toBeNull();
-    if (slug === "kimi-code") {
-      await user.click(screen.getByRole("button", { name: "Check session" }));
-      expect(await screen.findByText(/Saved locally/)).toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: "Refresh session" }));
-      expect(await screen.findByText(/Available K2 models.*kimi-for-coding/)).toBeInTheDocument();
-      const refresh = calls.mock.calls.find(([action]) => action === "account_refresh")?.[1];
-      expect(refresh?.operation_id).toMatch(/^[0-9a-f]{32}$/);
-      calls.mockImplementationOnce(async () => ({ status: "known", reason: null, result: {} }))
-        .mockImplementationOnce(async (_, args) => ({ status: "known", reason: null, result: {
-          action: "account_refresh", state: "settled", operation_id: args?.operation_id,
-          outcome: { status: "known", result: { account_id: refresh?.account_id,
-            authorization: { state: "ready", eligible_models: [] } } },
-        } }));
-      await user.click(screen.getByRole("button", { name: "Refresh session" }));
-      expect(await screen.findByText(/No verified K2 model/)).toBeInTheDocument();
-    }
     await user.click(screen.getAllByRole("button", { name: "Model providers" })[0]);
     await user.click(await screen.findByRole("button", { name: "Add provider" }));
     const picker = within(screen.getByRole("dialog"));
@@ -484,10 +503,11 @@ describe("Authorization center", () => {
       const input = picker.getByLabelText("Model ID");
       expect(picker.getByText(/Refresh session/)).toHaveTextContent("K2");
       await user.clear(input);
-      await user.type(input, "kimi-k3.1-pro");
+      await user.paste("kimi-k3.1-pro");
+      expect(input).toHaveValue("kimi-k3.1-pro");
       expect(picker.getByRole("button", { name: "Save connection" })).toBeDisabled();
       await user.clear(input);
-      await user.type(input, model);
+      await user.paste(model);
     }
     await user.click(picker.getByRole("button", { name: "Save connection" }));
     expect(await screen.findByRole("article", { name: slug })).toBeInTheDocument();
