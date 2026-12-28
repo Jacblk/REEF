@@ -68,7 +68,9 @@ allocate resources, schedule fairly, or calibrate decisions. Those limits
 belong to this measurement. The current execution contract is
 [local decisions](local-decisions.md). These measurements do not establish
 throughput under saturation or latency while member VMs and other host
-workloads compete for resources.
+workloads compete for resources. The [26 December contention runs](linux-acceptance.md#laya-under-real-contention)
+measured the three standard inputs with a busy KVM guest. Their cgroup
+peaks and the process RSS figures here measure different quantities.
 
 ## Original evidence identities
 

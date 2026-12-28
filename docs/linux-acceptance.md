@@ -65,6 +65,12 @@ sign-in links, tokens, or provider bodies into them.
 
 ## Result summary
 
+The [Stage 1 acceptance record](stage-1-acceptance.md) identifies the
+candidate, evidence manifests and limits for 26–27 December 2026. The
+results below apply to `84fdcbf` unless marked historical. A partial
+result identifies observations still missing for the complete procedure.
+Other desktop, provider and recovery items retain their own status.
+
 Off-host backup is optional for first release and local deployment. For a
 local-only installation, record **Not applicable** for the off-host restore
 row and skip external repository measurements. Keep local disk, receipt and
@@ -74,8 +80,8 @@ host-loss recovery. The collector reports `external_backup_required: false`.
 
 | Item | Result |
 | --- | --- |
-| Core starts at boot before login | Not run |
-| Core's monotonic start is before the later `reef-admin` session | Not run |
+| Core starts at boot before login | [Pass](#core-starts-at-boot-before-login) |
+| Core's monotonic start is before the later `reef-admin` session | Pass from raw session records |
 | Local login leaves Reef closed until manual launch | Not run |
 | SSH login leaves Reef closed and X11 forwarding supports manual launch | Not run |
 | Remote desktop supports manual launch and reconnect | Not run |
@@ -87,14 +93,14 @@ host-loss recovery. The collector reports `external_backup_required: false`.
 | Chinese IME commits into the draft without sending | Not run |
 | Private chat keeps one conversation | Not run |
 | Group chat and structured @ selection | Not run |
-| Service restart does not duplicate an original operation | Not run |
-| Duplicate execution owner is refused | Not run |
-| Host reboot does not duplicate an original operation | Not run |
-| Member QEMU boot, root, networking and single disk snapshot | Not run |
-| [Stage 1B fault injection on Linux KVM](#stage-1b-fault-injection-on-linux-kvm) | Historical pass with limits. New candidate pending |
-| Laya under real Habitat contention | Not run |
-| OS, Core, Laya, and recovery headroom | Not run |
-| Worker preflight and staged host pressure | Not run |
+| Service restart does not duplicate an original operation | [Pass](#service-restart-and-reboot) for a settled registration |
+| Duplicate execution owner is refused | Pass, second serve exited 2 |
+| Host reboot does not duplicate an original operation | Pass for the same registration |
+| Member QEMU boot, root, networking and single disk snapshot | [Partial](#member-qemu-boot-root-networking-and-single-disk-snapshot). Restricted UDP ingress observed. |
+| [Stage 1B fault injection on Linux KVM](#stage-1b-fault-injection-on-linux-kvm) | All five drills passed, including the [native birth follow-up](#birth-follow-up-on-27-december-2026). |
+| Laya under real Habitat contention | [Pass](#laya-under-real-contention) for two local runs |
+| OS, Core, Laya, and recovery headroom | [Partial](#os-core-laya-and-recovery-headroom). Recovery staging peak unmeasured. |
+| Worker preflight and staged host pressure | [Pass](#worker-preflight-and-staged-host-pressure) for the tested envelope. One worker available. |
 | Per-member 1 GiB / 168 h history limits | Not run |
 | Physical disk occupancy and recovery peaks | Not run |
 | Optional off-host backup, isolated read-only restore and old-instance isolation | Not run |
@@ -105,11 +111,10 @@ host-loss recovery. The collector reports `external_backup_required: false`.
 | Total private-state loss disclosure and continuation | Not run |
 | Reminder mailbox default paused state and optional live clock-stop | Not run |
 
-Operator:
-
-Date (UTC):
-
-Evidence directory:
+The non-root Core operator ran the candidate checks on 26–27 December
+2026 (New York). See the [private evidence index](stage-1-acceptance.md#verification-and-custody)
+for the manifest digests. Original UTC times and operator records remain
+with the evidence custodian.
 
 ## Shared preconditions
 
@@ -186,9 +191,13 @@ shared preconditions.
 
 ### Result
 
-Pre-login Core: Not run
-
-Monotonic order after `reef-admin` login: Not run
+**Pass for both checks.** A one-time root collector ran before any user
+session, with Laya excluded. The login prompt was captured independently.
+One enabled Core service was active under the non-root owner, wanted by
+`multi-user.target`, with no graphical dependency. Core entered the active
+state 7.586 s after boot. The first recorded user session began at 61.304 s.
+The post-login collector left its derived ordering field null. The raw
+`loginctl` user-session records establish the order.
 
 ## Manual launch on the host
 
@@ -492,11 +501,17 @@ output for the same ids.
 
 ### Result
 
-Duplicate owner: Not run
+**Pass for duplicate owner, deliberate restart and reboot.** The second
+serve exited 2. The original process retained the socket and answered
+lookup. Restart changed the PID under the same boot ID. Reboot changed
+the boot ID and left one serving process. The original registration
+receipt matched byte for byte across all three observations.
 
-Service restart: Not run
-
-Host reboot: Not run
+The installed profile had one synthetic account and no registered members.
+A separate managed profile retained the original running QEMU process
+across a Core handoff and kept a stopped guest stopped. Repeated transient
+failures, restart backoff and invitation groups on a populated installed
+profile remain untested here.
 
 ## Member QEMU boot, root, networking and single disk snapshot
 
@@ -566,7 +581,19 @@ and a pass/fail marker comparison. Leave private disk contents out of the report
 
 ### Result
 
-Member QEMU: Not run
+**Partial.** P1.5 observed root, Debian 13 amd64, 41,943,040 sectors,
+a 128-port block outside the ephemeral range and the original synced
+marker after restore. On the real guest the observer matched the slot
+digest at drain and freeze. After release a new read was refused and
+original lookup remained available.
+
+P1.6 observed unrestricted TCP and UDP round trips and blocked outbound
+routing under `restrict=on`. A restricted loopback TCP exchange succeeded
+and an incoming UDP marker reached the guest without a reply. Treat
+inbound access as exposed. The later fault drills bound forwarding to
+loopback. Neither observation establishes external filtering. The full
+separate-machine network procedure and graphical console changes remain
+open.
 
 ## Stage 1B fault injection on Linux KVM
 
@@ -647,16 +674,35 @@ checkout in a private directory (`0700`, files `0600`). Exclude credentials,
 private messages, memory and disk contents. Remove test loads and verify
 host headroom and sibling health after each case.
 
-The checklist below is for the next candidate. Keep its results separate
-from the earlier build's evidence.
+### Candidate results on 26 December 2026
+
+The [reviewed host and guest](stage-1-acceptance.md#candidate-and-evidence)
+were used with synthetic accounts and disabled provider dispatch. Times
+are New York time (EST). The birth record predates the four later drills.
 
 | Native check | Result |
 | --- | --- |
-| Member stop and HostPressure fallback | Not run |
-| ENOSPC pause and explicit resume | Not run |
-| Cgroup v2 OOM attribution and sibling isolation | Not run |
-| Offline kernel and serial recovery | Not run |
-| Member birth refusal and idempotent recovery | Not run |
+| Member stop and HostPressure fallback | **Pass**, 22:11 and 22:21. Default stop returned `graceful_stop_timed_out` with the guest still readable. Fresh force and targeted pressure each reached QMP `quit`. The sibling stayed live. |
+| ENOSPC pause and explicit resume | **Pass**, 22:26–22:28. On a separate 60 GiB volume the data drive reported `nospace`, the state drive `ok`, QMP `io-error` and Core `io_error: true`. Resume was refused at 98.33% use and at 94.16% with only 3.5 GiB free against a 4 GiB floor. At 11.96% use, one `cont` preserved the start ID. Guest and host marker checks matched. |
+| Cgroup v2 OOM attribution and sibling isolation | **Pass**, 22:22. A 48 MiB limit with swap disabled applied only to the target. Original unit counters through exit showed `oom_kill` deltas of 1 and 0. The sibling kept its start and marker. The limit was removed. |
+| Offline kernel and serial recovery | **Pass**, 22:12–22:18. Each fault denied workspace access for at least 75 s while Core controls remained available. Both confirmed restores matched the saved disk while stopped. No automatic boot occurred. Explicit starts and fresh sessions restored v2 reads and writes. |
+| Member birth refusal and idempotent recovery | **Integration pass with limits**, 08:13–08:15. Scripted offline and abstaining decisions refused birth. Recovery showed four ordered pipeline events, one recorded wake ID and the same child on replay. See the [native follow-up](#birth-follow-up-on-27-december-2026). |
+
+The scored ENOSPC run quiesced the disposable guest's boot filesystem to
+isolate the data write. Both drives had `werror=enospc`. The host recorded
+errno 28, the sibling stayed readable and both OOM kill deltas were zero.
+Earlier runs in which the boot drive also encountered pressure were excluded.
+
+### Birth follow-up on 27 December 2026
+
+**Drill 5 passed, 22:45:41–22:46:33 EST.** The [birth evidence](stage-1-acceptance.md#birth-evidence)
+records the local CPU decision, two refusals and the independent readback.
+Core withheld the child's invitation through a real QMP gap. After
+recovery the service accepted the same offer ID exactly once. The original
+receipt settled. Replaying the known submission twice preserved both
+members, the binding, distinct port blocks and the original start.
+The service delivered startup notices to an in-process member substitute.
+The first rehearsal ended before replay and was excluded.
 
 ### Historical evidence reviewed on 21 December 2026
 
@@ -732,7 +778,22 @@ list showing the Habitat and Laya together.
 
 ### Result
 
-Not run
+**Pass on 26 December 2026.** Each run used one busy KVM guest, one Core
+service and one temporary local Laya service with a two-CPU quota and a
+4 GiB limit. The pinned model and 45 locked wheels matched. The highest
+observed Laya cgroup peak was 2,825,629,696 bytes. Swap stayed at zero.
+The lowest sampled host available memory was 4,188,889,088 bytes.
+
+| Input | Run 1 end-to-end P95 | Run 2 end-to-end P95 | Protocol selections |
+| --- | ---: | ---: | ---: |
+| Short | 180 ms | 175 ms | 40/40 |
+| Medium | 267 ms | 261 ms | 40/40 |
+| Long | 432 ms | 439 ms | 40/40 |
+
+Each run issued 70 requests including warmup, with 20 measured requests
+per input size. Selection counts establish protocol behavior only. The
+[idle measurement](local-decisions-benchmark.md) and the
+[birth review](#birth-follow-up-on-27-december-2026) have different scopes.
 
 ## OS, Core, Laya, and recovery headroom
 
@@ -777,7 +838,12 @@ The idle report and, when taken, the contention report.
 
 ### Result
 
-Not run
+**Partial.** The post-reboot collector measured 6,406.66 MiB of available
+host memory and 76.93 MiB charged to Core. During the second contention
+run those readings were 4,059.84 and 74.17 MiB. Core's recorded peak then
+stood at 78.66 MiB. The [Laya figures](#laya-under-real-contention) cover
+its separate cgroup. The collector's base staging allowance does not
+measure the actual recovery spool, sealed parts or peak staging demand.
 
 ## Worker preflight and staged host pressure
 
@@ -806,7 +872,21 @@ Record the peak and the time to freeze, stop and restore admission.
 
 ### Result
 
-Not run
+**Pass for the measured workload.** In the second run the guest peaked at
+1.002 CPU cores. The admission calculation rounded the VM allowance up to
+two CPUs, reserved two for Laya and included no external model load.
+`check-resources` returned one available worker. The CPU, memory and permit
+ceilings were 1, 2 and 5. CPU was limiting. The [pilot](stage-2-experiment-plan.md#readiness-and-stop-conditions)
+uses a different workload.
+
+The test polled Core on a separate managed profile with raised thresholds.
+The first low-memory reading froze admission without stop authority.
+Under storage pressure the first low reading froze admission and the
+second stopped only the authorized original guest.
+Measured freeze, stop and restoration times were 0.030 s, 5.130 s and
+0.104 s. Restarting that profile's service preserved the pressure hold.
+Release required fresh safe readings, preserved the independent freeze
+and did not restart the stopped guest.
 
 ## Per-member logical history limits
 
@@ -1242,20 +1322,18 @@ Part (b), optional live delivery and clock-stop: Not run
 
 ## What still requires the target VM
 
-The collector and these pages can be reviewed and tested on any machine. The
-following still require the dedicated host, and this repository change does
-not perform them:
+The [result summary](#result-summary) records the completed candidate
+checks. The following observations remain open on the dedicated host.
 
-- Boot before login, manual host and SSH launches, remote desktop reconnect,
+- Manual host and SSH launches, remote desktop reconnect,
   window close, reopen and graphical logout.
 - Real Xorg focus, CLI account checks in the service environment and a Chinese IME.
 - Private-chat identity, group membership, and structured mention selection.
-- Service restart, duplicate-owner refusal, and reboot, checked with lookup of
-  existing original operation ids.
-- Member QEMU boot, serial root tools, network reach and disk restoration.
-- Laya latency and memory while a member Habitat is consuming the same CPU and
-  memory.
-- Measured OS, Core, Laya, and filesystem headroom on that host.
+- Repeated service failures, backoff and invitation groups with existing
+  members, including a pending or uncertain original result.
+- Separate-machine network checks, external isolation and the QEMU console
+  configuration procedure.
+- Peak recovery staging, spool and sealed-file usage on their actual volumes.
 - A `resources` reading of the 1 GiB and 168-hour limits, and any disposable
   capacity refusal.
 - `du` peaks for the Core root, recovery copies, and Habitat disks, including

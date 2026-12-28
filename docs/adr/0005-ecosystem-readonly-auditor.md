@@ -2,9 +2,15 @@
 
 **18 December 2026 · Implemented (PR-D1 and PR-D2). Stage 2 deferred.**
 
-The [offline checks](../validation.md#stage-1b-offline-fault-injection) and
-[native procedures](../linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm)
-are in place. Native Linux KVM acceptance remains **Not run**.
+At adoption, the [offline checks](../validation.md#stage-1b-offline-fault-injection)
+and [native procedures](../linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm)
+were in place. Native Linux KVM acceptance was **Not run**.
+
+**Follow-up, 27 December 2026.** The [Stage 1 review](../stage-1-acceptance.md)
+records a **Pass** for `84fdcbf` within the zero-spend scope below.
+The [native birth follow-up](../stage-1-acceptance.md#birth-evidence)
+resolved the earlier limited pass. The separate Stage 2 authorization
+requirement stands.
 
 This record defines the independent verification architecture for the four
 empirical risks identified in [peer-projects-research.md](../peer-projects-research.md#mapping-the-four-operational-risks-to-reef-verification):

@@ -161,15 +161,27 @@ has no exact `deepseek-flash` rate.
 
 ## Readiness and stop conditions
 
-**Current decision — deferred.** Live evidence capture and independent
-answer checking still need offline qualification.
+**28 December 2026, New York — deferred (Not run).** The
+[Stage 1 review](stage-1-acceptance.md) accepts the zero-spend scope at
+`84fdcbf` after all five native drills passed. Live pilot admission stays closed.
+The earlier interruption remains [Inconclusive](reliability-timeouts.md#stage-2-pair-b).
+Leave both unknown operations with their original IDs. Keep unresolved
+usage and charges separate from any new trial.
 
-- **Stage 1 and authority.** The [native checklist](linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm)
-  records a historical pass with limits. Review the private drill records against the
-  intended build and corrected template. Keep the five drills on a
-  corrected test copy separate from cold boots of the installed package.
-  Resolve material gaps and document Stage 1 acceptance before seeking
-  a separate explicit grant naming the host, release and image digests,
+| Entry condition | Evidence at review | Still needed before admission |
+| --- | --- | --- |
+| Build and guest | The installed Core and the corrected template matched the [reviewed digests](stage-1-acceptance.md#candidate-and-evidence). The [native birth follow-up](stage-1-acceptance.md#birth-evidence) passed. | Recheck the selected release and [each stopped disk](stage-2-qualification.md#prepare-a-separate-guest). Keep installed-package boots distinct from disposable guest tests. |
+| Workers and ports | The [measured preflight](linux-acceptance.md#worker-preflight-and-staged-host-pressure) allowed one worker with Laya reserved. The birth drill used two disjoint port blocks. The offline rehearsal used four simulated blocks. | Remeasure with Laya offline and the intended reserves. Demonstrate two usable workers and four disjoint 128-port blocks on the host across the run. |
+| Storage and control | [Storage preparation](stage-1-acceptance.md#basis-for-the-decision) passed. The service passed restart and reboot with no registered members. | Recheck free space, copy staging, retention and control reserves on the actual volumes. Verify independent console access, single ownership and release at each handover. |
+| Network isolation | [P1.6](linux-acceptance.md#member-qemu-boot-root-networking-and-single-disk-snapshot) saw inbound UDP delivery despite blocked outbound routing. | Prove external filtering in both directions before exposure. Loopback-only forwarding in later drills does not establish this. |
+| Controller and evidence | The [seven-hour controller rehearsal](stage-2-qualification.md#offline-controller-rehearsal-on-28-december-2026) passed offline for the corrected private copy. Both indexes matched across 221 events. | Follow the [requalification checks](stage-2-qualification.md#before-a-new-run). Seal the [protocol and evidence inputs](#evidence-and-decision) and arrange independent live observations of delivery, usage and shutdown under separate authority. |
+| Authority, data and cost | No new grant. Authorized spend is zero. The estimates above are illustrative. | Agree on evidence custody and retention. Obtain the explicit scope below, including disclosure and authenticated access. Recheck the [model mapping, tariff, currency and route](#model-and-usage) under that authority. |
+
+These requirements apply to a new run.
+
+- **Stage 1 and authority.** Resolve material gaps against the intended
+  build and document acceptance before seeking a separate explicit grant
+  naming the host, release and image digests,
   disposable profiles, VM operations, external disclosure, paid model
   access, billing currency, time window, shutdown and cleanup. Include
   any authenticated catalog access.
