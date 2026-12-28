@@ -51,22 +51,25 @@ class AutonomousHygieneTests(unittest.TestCase):
     def test_autonomous_timer_wake_keeps_protocol_roles_and_member_first_stance(self):
         member = self.member()
         self.configure(member, wake_at_ns=time.time_ns())
-        self.steps.extend((self.final("I will rest after the notice."),
-                           self.final("I choose to remain silent.")))
+        self.steps.append(self.final("I choose to remain silent."))
         with CoreService(self.core) as service:
-            self.wait_for(lambda: service.request("snapshot"), lambda value:
-                sum(item["action"] == "run" and item["state"] == "settled"
-                    for item in value["result"]["operations"]) >= 1
-                and self.core.startup_wake(member)["state"] == "completed")
+            # Drive the due timer now. If the background poll won, the combined
+            # wake still identifies the original run.
             service.poll_autonomy()
-            self.wait_for(lambda: [request for request in self.model_requests
-                                   if "autonomous opportunity" in self.payload_text(request)],
-                          lambda found: len(found) == 1)
-        autonomous = [request for request in self.model_requests
-                      if "autonomous opportunity" in self.payload_text(request)]
-        self.assertEqual(len(autonomous), 1)
-        request = autonomous[0]
+
+            def original_run():
+                wake = self.core.startup_wake(member)
+                if wake["state"] != "completed":
+                    return None
+                return service.request("lookup", operation_id=wake["operation_id"]).get("result")
+
+            receipt = self.wait_for(original_run, lambda row: row and row["state"] == "settled")
+            self.assertEqual(receipt["action"], "run")
+        self.assertEqual(len(self.model_requests), 1)
+        request = self.model_requests[0]
         text = self.payload_text(request)
+        self.assertIn("one-time wake notice", text)
+        self.assertIn("autonomous opportunity", text)
         self.assertEqual(request["input_items"][-1]["role"], "user")
         self.assertIn("Self", text)
         self.assertIn("Other", text)
