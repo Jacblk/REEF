@@ -4,7 +4,8 @@ The [pilot plan](stage-2-experiment-plan.md) remains closed. The previous
 [pair interruption](reliability-timeouts.md#stage-2-pair-b) left an
 incomplete observation. Keep its profiles, operation IDs, disks, evidence
 and accounting separate. The [historical KVM results](linux-acceptance.md#historical-evidence-reviewed-on-21-december-2026)
-apply only to the named build and disposable image.
+and the [27 December Stage 1 review](stage-1-acceptance.md) cover different
+builds and guest images.
 
 ## Offline checks
 
@@ -24,6 +25,14 @@ uses three temporary profiles, four local workspace journals and eight
 matched offers. The test supplies the schedule and wake records. It does
 not independently witness real message delivery. No test authorizes a VM
 or a provider request.
+
+For `84fdcbf`, the Ubuntu jobs for [Python 3.11](https://github.com/Jacblk/REEF/actions/runs/51947687464/job/160612247617)
+and [Python 3.14](https://github.com/Jacblk/REEF/actions/runs/51947687464/job/160612247232)
+passed product and offline ecosystem checks. The [dedicated Linux run](stage-1-acceptance.md#verification-and-custody)
+also exercised the archive suite. Windows is outside the Python acceptance
+environment. On the unmodified candidate the Habitat file-mode checks
+failed on Windows with both interpreters. Python 3.14 also encountered
+unconfirmed workspace slots there.
 
 ## Prepare a separate guest
 
@@ -190,6 +199,43 @@ Nested compaction steps repeat the same dispatches. Ordinary transcript
 cleanup retains numeric counters by dispatch. An absent counter or an
 older receipt without per-step usage leaves that amount unknown. A turn
 total cannot recover missing counts or establish a charge.
+
+## Readiness review on 27 December 2026
+
+**New pilot — Not run. Authorized spend remains zero.** The
+[Linux acceptance record](linux-acceptance.md#result-summary) covers
+`84fdcbf6e14b067cc7a4b8288597087b44ae1408`. The earlier attempt remains
+**Inconclusive**. [Pair B](reliability-timeouts.md#stage-2-pair-b) received
+HTTP headers. Completion, usage and the final charge remain unconfirmed.
+Preserve the original IDs and do not retry the provider request under
+[ADR 0006](adr/0006-wait-unknown-and-member-lifetime.md).
+
+The [gate tests](../tests/tools/test_stage2_control.py) exercise cutoff
+after slow connection setup and block further sends after an uncertain
+response. The [capture tests](../tests/tools/test_stage2_capture.py) check
+original-ID lookup, paged readback and denial of a foreign receipt lookup.
+The [scorer tests](../tests/verification/ecosystem/test_stage2.py) recompute
+all 12 integers, give unchanged or incorrect answers zero credit, reject
+duplicate receipts and check the order of peer contributions.
+
+The [candidate guest](linux-acceptance.md#member-qemu-boot-root-networking-and-single-disk-snapshot)
+also passed the observer readback checks from [PR #135](https://github.com/Jacblk/REEF/pull/135)
+at drain and freeze.
+Release closed new reads while preserving original lookup. A local
+substitute separately exercised unknown delivery, refusal of a replacement
+handoff and usage accounting. Neither exercise reconciled a provider bill.
+
+The [virtual pilot](../tests/verification/ecosystem/test_stage2_pilot.py)
+supplies its own wake events and derives both indexes from a shared event
+stream. It passes coverage, billing and shutdown assurances to the
+[verifier](../verification/ecosystem/stage2.py#L334-L363) as inputs.
+The reviewed tree constructs `PilotGate` in tests. The next offline check
+is to run the actual external controller against substitutes through all
+three sessions. Reconcile two independent observations of four startup
+offers, eight case offers, access, dispatches, receipts and frozen slots.
+Exercise chat and memory denials separately. The [other entry conditions](stage-2-experiment-plan.md#readiness-and-stop-conditions)
+include two available workers with Laya offline, external network isolation,
+privacy review and a separate operator grant.
 
 ## Before a new run
 

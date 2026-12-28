@@ -96,9 +96,9 @@ sparse disk copies, snapshot replacement, rollback and recovery authorization.
 They also simulate missing guest evidence and repeated operation IDs after a
 rollback. The tests substitute build tools, QEMU and model transports.
 
-Boot, kernel and service behavior, network reachability and isolation on a
-KVM host require separate [Linux acceptance](linux-acceptance.md). The older
-guest experiments do not validate the Debian profile.
+The [Linux acceptance record](linux-acceptance.md#member-qemu-boot-root-networking-and-single-disk-snapshot)
+separates the observed Debian guest behavior from the remaining network
+and console checks. The older guest experiments do not validate that profile.
 
 ## Evidence availability
 
@@ -255,11 +255,20 @@ An operation with a known failure still has receipt status `known`. The test
 checks the failure and QMP commands directly. The archive contains no raw
 guest contents, messages, credentials or model inputs.
 
-These observations apply to the offline fixtures only. The separate
-[historical Linux KVM drills](linux-acceptance.md#historical-evidence-reviewed-on-21-december-2026)
-have a limited pass on the earlier build. A new Stage 2 run remains deferred. The proposed
-[solo and paired pilot](stage-2-experiment-plan.md) defines a comparison,
-cost estimates and acceptance criteria for separate review.
+These observations apply to the offline fixtures only. In particular, the
+single-VM pause above differs from the [26 December KVM drill](linux-acceptance.md#candidate-results-on-26-december-2026),
+which recorded a running sibling and both kill counters. The
+[21 December review](linux-acceptance.md#historical-evidence-reviewed-on-21-december-2026)
+remains specific to the earlier build.
+
+## Stage 1 acceptance decision
+
+The [27 December review](stage-1-acceptance.md) closes the zero-spend
+scope of ADR 0005 at `84fdcbf` with a limited pass. It records the Linux
+suite counts, the limits of the [native birth evidence](stage-1-acceptance.md#birth-evidence)
+and the [24-hour Core run](stage-1-acceptance.md#continuous-core-run).
+The [next pilot](stage-2-experiment-plan.md#readiness-and-stop-conditions)
+remains deferred.
 
 ## First-version stable-operation bar (`B48`)
 
