@@ -264,10 +264,11 @@ remains specific to the earlier build.
 ## Stage 1 acceptance decision
 
 The [27 December review](stage-1-acceptance.md) closes the zero-spend
-scope of ADR 0005 at `84fdcbf` with a limited pass. It records the Linux
-suite counts, the limits of the [native birth evidence](stage-1-acceptance.md#birth-evidence)
+scope of ADR 0005 at `84fdcbf`. It records the Linux suite counts,
+all five KVM drills including [native birth recovery](stage-1-acceptance.md#birth-evidence)
 and the [24-hour Core run](stage-1-acceptance.md#continuous-core-run).
-The [next pilot](stage-2-experiment-plan.md#readiness-and-stop-conditions)
+The [seven-hour controller rehearsal](stage-2-qualification.md#offline-controller-rehearsal-on-28-december-2026)
+passed with substitutes. The [live pilot](stage-2-experiment-plan.md#readiness-and-stop-conditions)
 remains deferred.
 
 ## First-version stable-operation bar (`B48`)

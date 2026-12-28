@@ -1,17 +1,17 @@
 # Stage 1 acceptance at 84fdcbf
 
-**27 December 2026, New York. Pass with limits for the zero-spend
-engineering scope of [ADR 0005](adr/0005-ecosystem-readonly-auditor.md).**
-The offline auditor, four native fault drills and scripted birth integration
-support closing that scope for the candidate below. **Full native sign-off
-remains open.** The [birth record](#birth-evidence) shows all four pipeline
-stages, but independent observation of the initial offer is missing.
+**27 December 2026, New York. Stage 1 passed for the candidate below.**
+The offline auditor, substitute tests and all five native KVM drills
+meet the zero-spend criteria in [ADR 0005](adr/0005-ecosystem-readonly-auditor.md).
+The [follow-up birth drill](#birth-evidence) closed the last evidence gap
+by confirming the original guest start and matching the initial offer ID
+to the scheduler receipt.
 The [Linux checklist](linux-acceptance.md#result-summary) also tracks
 deployment checks outside Stage 1.
 
 **All eight handoff checks passed.** They covered drills 1–4, installed
 Core through restart and reboot, storage preparation, local Laya contention
-and the 24-hour Core run. Drill 5 came from an earlier run on the same
+and the 24-hour Core run. Drill 5 was scored separately on the same
 revision and image. Labels such as P0.1 and P1.8 identify private records.
 The eight results do not sign off the entire Linux deployment or authorize
 the [Stage 2 pilot](stage-2-experiment-plan.md#readiness-and-stop-conditions).
@@ -20,8 +20,8 @@ The new pilot remains **Not run**, with zero authorized spend.
 ## Candidate and evidence
 
 The non-root operator used a dedicated Linux KVM host on 26–27 December
-2026. Accounts were synthetic. The only live inference was local Laya
-contention. External model calls and paid spend were both zero. Times
+2026. Accounts were synthetic. Local Laya ran for the contention tests
+and birth review. External model calls and paid spend were both zero. Times
 below are New York time (EST, UTC−05:00). Original UTC timestamps remain
 in the private records. This sanitized summary omits host locations,
 account material, operation IDs and guest contents.
@@ -47,7 +47,7 @@ existing disk needs its [own verification](stage-2-qualification.md#prepare-a-se
 | --- | --- |
 | Stage 1A | The [offline auditor](validation.md#offline-ecosystem-audit) passed its synthetic cases for loops, evidence levels, leakage and privacy. |
 | Stage 1B, drills 1–4 | The [native results](linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm) cover forced stop and staged pressure, data-drive ENOSPC, per-VM OOM, and separate kernel and serial restores. All six archives passed the production-mode auditor. Both restores also passed the durable-change check. |
-| Stage 1B, drill 5 | P0.1 recorded two refusals and four ordered pipeline events under one recovered birth request. The [offline suite](validation.md#stage-1b-offline-fault-injection) checks additional launch and invitation cases with substitutes. |
+| Stage 1B, drill 5 | The [native follow-up](#birth-evidence) recorded two refusals, one local approval and one recovered child invitation, including a service restart within the same startup group. The [offline suite](validation.md#stage-1b-offline-fault-injection) covers additional failure cases. |
 | Service and first wake | P0.2 exercised scheduler interruption and capacity waits with substitutes. P0.3 used Linux processes and Unix sockets. The [installed service](linux-acceptance.md#service-restart-and-reboot) retained the same original receipt through restart and host reboot. |
 | Resources and guests | P1.4 checked host and cgroup limits. P1.5 checked guest boot, rollback and slot readback. P1.6 recorded blocked guest egress and one-way UDP ingress. [Contention](linux-acceptance.md#laya-under-real-contention) and [pressure](linux-acceptance.md#worker-preflight-and-staged-host-pressure) were measured separately. |
 | Storage preparation | Eight private directories and the earlier hard-link probe were verified. The trial volume had 383.7 GiB free against a 260 GiB preparation budget. Only storage was prepared. |
@@ -64,6 +64,39 @@ service. The installed Core remained enabled and active.
 
 ### Birth evidence
 
+**Pass on 27 December, 22:45:41–22:46:33 EST.** The operator rechecked
+the installed Core inventory, template and 45 locked dependency files.
+Each of the two KVM guests had one vCPU, 1,024 MiB of memory and
+restricted networking with loopback forwarding. A local substitute
+answered member startup notices. Only the birth decision used Laya.
+
+| Check | Observation |
+| --- | --- |
+| Refusal | With the decision socket absent, Core rejected the request. A separate request to Laya with a reduced input budget produced `token_budget_exceeded` before inference. Each refusal left only the requester registered and running. |
+| Approval and interruption | At the normal budget the local CPU model selected `approve_member_birth`. After QMP confirmed a running child the runner withheld the launch reply and moved that child's private QMP socket for 0.791 s. |
+| Pending state | Three observations, including a Core reopen, showed a queued birth at `allocated` and an unknown runtime state. The service excluded the child. No child notice, run receipt or run event existed during the gap. |
+| Identity | Both members belonged to the active root human. The child had its own brain binding, separate disk, non-nested Habitat and 128-port block disjoint from the requester's block. Each guest launched once. |
+| Recovery | After the same socket inode returned, original lookup confirmed the same start without Laya. One approval, one ordered `registered` → `bound` → `allocated` → `started` sequence and one commit survived. |
+| Invitation and replay | The recorded wake ID matched the single child invitation and its `accepted` → `running` → `settled` receipt. Two identical submissions after settlement returned the same result. Reopening the service in the same group and reading from a fresh foreground client produced no extra offer. |
+
+The [runtime](../reef/core/_impl/runtime.py#L2217-L2226) records the ID
+before handoff. The [scheduler](../reef/core/_impl/service.py#L2975-L3019)
+persists the accepted notice and recovers completion from the original
+receipt. The first rehearsal incorrectly expected a completed notice in
+storage and ended before replay. It received no credit. The scored run
+used fresh identities, operations and disks.
+
+A separate verifier checked 16 read-only queries across the member,
+human, brain, Habitat, birth and service stores. The production auditor
+passed the six-action archive. Both guests still answered serial v2 reads
+after replay. Both exited gracefully and released their port blocks.
+After removing the temporary profiles and inference environment, the
+verifier reproduced its result from the retained query outputs. The
+installed service stayed active. These starts are separate from the
+20 starts counted above.
+
+#### Earlier integration evidence
+
 From 08:13 to 08:15 on 26 December the P0.1 runner used a scripted decision
 backend with real KVM. Unavailable and abstaining decisions left the
 registry unchanged. For approval the runner interrupted the write of
@@ -76,17 +109,10 @@ initial-wake ID. The guest stayed stopped under its original start ID.
 Identical submission returned the same member. A different start failed
 to confirm the original birth. No member model ran.
 
-The [runtime](../reef/core/_impl/runtime.py#L2217-L2226) records the wake
-ID before scheduler handoff. The native record alone cannot confirm a
-matching observed offer, a pending interval with the original QMP endpoint
-unavailable, or every creator, binding and allocation invariant in
-[ADR 0002](adr/0002-member-initiated-birth.md). Those assertions have
+The initial limited pass relied on P0.1 and
 [substitute coverage](../tests/core/test_stage1_fault_injection.py#L627-L716).
-To close [drill 5](linux-acceptance.md#stage-1b-fault-injection-on-linux-kvm),
-retain those observations together for an authorized disposable birth.
-Verify that the parent and child port blocks are disjoint and that replay
-leaves the offer ID and count unchanged. The Laya latency runs exercised
-a separate workload.
+The follow-up supplied the missing direct observations for
+[ADR 0002](adr/0002-member-initiated-birth.md).
 
 ### Continuous Core run
 
@@ -126,3 +152,5 @@ is outside their scope.
 | `STATIC.sha256` covering 250 files | `3182cdc87ee8aed96c06286a9219dcca8788e19f65d064bcad72b3f3043ed787` |
 | `CLOSEOUT.sha256` covering 40 entries including the static manifest | `a01eb1128362ea92176e18a097707f904279b5771a7f20529c58276d8010538a` |
 | `Final.sha256` for the seven exported files, including `Summary.json` and `Reconciliation.json` | `364079415b1118ce7b7566a78719d9a74b14e8c78b7d559da5599e53e49a3e48` |
+| `BIRTH.sha256` for 35 private follow-up files, including the unscored rehearsal | `cbd4123a3defdd6357f3a4d0b6c29853522284946c8800af9095c02dba575360` |
+| Scored birth reconciliation | `d07a0ccf5a64a00313eb7c84be889e843dd56f071f80b8ca89bf6ab332c4fa6c` |

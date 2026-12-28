@@ -1,8 +1,9 @@
 # Stage 2 candidate qualification
 
-The [pilot plan](stage-2-experiment-plan.md) remains closed. The previous
-[pair interruption](reliability-timeouts.md#stage-2-pair-b) left an
-incomplete observation. Keep its profiles, operation IDs, disks, evidence
+The [offline controller rehearsal](#offline-controller-rehearsal-on-28-december-2026)
+passed. The [live pilot](stage-2-experiment-plan.md#readiness-and-stop-conditions)
+remains closed. The [previous pair interruption](reliability-timeouts.md#stage-2-pair-b)
+left an incomplete observation. Keep its profiles, operation IDs, disks, evidence
 and accounting separate. The [historical KVM results](linux-acceptance.md#historical-evidence-reviewed-on-21-december-2026)
 and the [27 December Stage 1 review](stage-1-acceptance.md) cover different
 builds and guest images.
@@ -229,17 +230,81 @@ The [virtual pilot](../tests/verification/ecosystem/test_stage2_pilot.py)
 supplies its own wake events and derives both indexes from a shared event
 stream. It passes coverage, billing and shutdown assurances to the
 [verifier](../verification/ecosystem/stage2.py#L334-L363) as inputs.
-The reviewed tree constructs `PilotGate` in tests. The next offline check
-is to run the actual external controller against substitutes through all
-three sessions. Reconcile two independent observations of four startup
-offers, eight case offers, access, dispatches, receipts and frozen slots.
-Exercise chat and memory denials separately. The [other entry conditions](stage-2-experiment-plan.md#readiness-and-stop-conditions)
-include two available workers with Laya offline, external network isolation,
-privacy review and a separate operator grant.
+At this review, the external controller still needed a complete rehearsal
+with substitutes. The following run covered all three sessions.
+
+## Offline controller rehearsal on 28 December 2026
+
+**Offline result — Pass. Live pilot — Not run.** A non-root operator ran
+an isolated copy of the external controller against `84fdcbf` on Linux
+with Python 3.14.4. Core, its scheduler and the Responses parser ran with
+scripted replies, an in-memory HTTP transport and a substitute QEMU driver.
+The service allowed only Unix sockets. No native guest, provider request,
+account lookup or paid charge was involved.
+
+The older controller passed its 33 tests but misread the candidate's
+startup return value. The operator adapted the private copy and connected
+Core to [profile-bound admission](../tools/stage2_control.py). Five new
+checks exposed gaps involving missing and duplicate dispatches, a second
+send, missing response evidence and a receipt without a send. All 38
+checks passed after correction. An earlier seven-hour run used separate
+identities and operation IDs. Only the corrected copy counts below.
+
+The final run lasted **25,200.008451 monotonic seconds** from 27 December
+23:08:24 to 28 December 06:08:24 New York time (EST, UTC−05:00). It
+skipped no time. All 16 marks fell within their scheduled second, with a
+maximum delay of 15.017 ms. Each session closed new dispatches at minute
+118, froze at minute 120 and released its resources before handover.
+
+| Session | Startups | Offers with a wake | Simulated POSTs | Tools | Receipts | Writes | Frozen reads | Events per index |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Solo A | 1 | 2 | 12 | 9 | 21 | 3 | 2 | 49 |
+| Pair | 2 | 4 | 32 | 26 | 58 | 7 | 8 | 132 |
+| Solo B | 1 | 2 | 10 | 7 | 17 | 2 | 2 | 40 |
+| Total | 4 | 8 | 54 | 42 | 96 | 12 | 12 | 221 |
+
+The observer index matched a second reconstruction from boundary signals,
+transport records, slot readbacks and five Core stores per session. The
+two paths shared a clock and event hooks. A separate reader checked 11
+hash chains and matched all 96 dispatches to receipts. It reconciled all
+54 simulated POSTs individually, totaling 918 input tokens and 270 output
+tokens. All 12 resource grants ended. The gate released all three profiles
+normally. It finished inactive with no stop, pending work or unresolved
+operations.
+
+Both [archive audit modes](validation.md#offline-ecosystem-audit) passed
+for every session. The pair denied eight foreign receipt lookups, two
+chat reads and two memory reads across both directions. Acceptance
+remained verifiable after the invitation text expired. The reader
+regenerated the sealed numeric inputs and checked all 12 writes in memory,
+including four replacements and one peer contribution. The [scorer](../verification/ecosystem/stage2.py)
+rejected 936 altered inputs or event sequences. The scripted totals of
+one solo point, three paired points and one joint credit test the decision
+rule. They provide no evidence of a collaboration advantage.
+
+Two separate loss drills interrupted a simulated response after HTTP 200.
+The peer stopped before connection in one and after connection in the
+other. Each recorded a single simulated send for the fault, unknown usage,
+one held grant with no worker, no replacement and no subsequent tool
+effect. These drills leave the [original interruption](reliability-timeouts.md#stage-2-pair-b)
+and its unresolved charges unchanged.
+
+This sanitized record covers the private rehearsal copy only. The
+operator retained the controller, checks and evidence outside Git.
+Physical isolation, independent live observations, actual usage and
+shutdown still require verification under separate authority.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Final controller manifest, 15 files | `4087595c2ba190e9c25f4837578cc27755d5884458e17bdbe5a417538b0c725b` |
+| `OFFLINE.sha256`, 167 files including the source inventory | `a71b9229ba2edb5cccf796cf60efbd6a54baab18e479c7de848ac00b7ccbb1d3` |
+| Independent readback, `Summary.json` | `3d79bff6ad8a0042e84164e2941334fac6c3e35de25d3a8f591d1e0c6fff27b2` |
+| Loss, expiry and regression checks, `ControlChecks.json` | `653d58d8bbf10fe0e4ce0920f9eb87553bcd4fd8c87166cde1b7a9c1079b9d03` |
 
 ## Before a new run
 
-Requalify the actual external controller with substitutes. Check the final
+Requalify the intended controller with substitutes after any change to
+the build, controller, transport or evidence inputs. Check the final
 send boundary during slow connection setup, concurrent owners, lost replies,
 independent wake and dispatch counts, late or duplicate evidence, slot
 freeze, telemetry loss and orderly shutdown. Test the selected build and

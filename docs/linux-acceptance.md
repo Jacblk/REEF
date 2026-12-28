@@ -97,7 +97,7 @@ host-loss recovery. The collector reports `external_backup_required: false`.
 | Duplicate execution owner is refused | Pass, second serve exited 2 |
 | Host reboot does not duplicate an original operation | Pass for the same registration |
 | Member QEMU boot, root, networking and single disk snapshot | [Partial](#member-qemu-boot-root-networking-and-single-disk-snapshot). Restricted UDP ingress observed. |
-| [Stage 1B fault injection on Linux KVM](#stage-1b-fault-injection-on-linux-kvm) | Drills 1–4 passed. Drill 5 passed scripted integration with limits. |
+| [Stage 1B fault injection on Linux KVM](#stage-1b-fault-injection-on-linux-kvm) | All five drills passed, including the [native birth follow-up](#birth-follow-up-on-27-december-2026). |
 | Laya under real Habitat contention | [Pass](#laya-under-real-contention) for two local runs |
 | OS, Core, Laya, and recovery headroom | [Partial](#os-core-laya-and-recovery-headroom). Recovery staging peak unmeasured. |
 | Worker preflight and staged host pressure | [Pass](#worker-preflight-and-staged-host-pressure) for the tested envelope. One worker available. |
@@ -686,12 +686,23 @@ are New York time (EST). The birth record predates the four later drills.
 | ENOSPC pause and explicit resume | **Pass**, 22:26–22:28. On a separate 60 GiB volume the data drive reported `nospace`, the state drive `ok`, QMP `io-error` and Core `io_error: true`. Resume was refused at 98.33% use and at 94.16% with only 3.5 GiB free against a 4 GiB floor. At 11.96% use, one `cont` preserved the start ID. Guest and host marker checks matched. |
 | Cgroup v2 OOM attribution and sibling isolation | **Pass**, 22:22. A 48 MiB limit with swap disabled applied only to the target. Original unit counters through exit showed `oom_kill` deltas of 1 and 0. The sibling kept its start and marker. The limit was removed. |
 | Offline kernel and serial recovery | **Pass**, 22:12–22:18. Each fault denied workspace access for at least 75 s while Core controls remained available. Both confirmed restores matched the saved disk while stopped. No automatic boot occurred. Explicit starts and fresh sessions restored v2 reads and writes. |
-| Member birth refusal and idempotent recovery | **Integration pass with limits**, 08:13–08:15. Scripted offline and abstaining decisions refused birth. Recovery showed four ordered pipeline events, one recorded wake ID and the same child on replay. See the [remaining native observations](stage-1-acceptance.md#birth-evidence). |
+| Member birth refusal and idempotent recovery | **Integration pass with limits**, 08:13–08:15. Scripted offline and abstaining decisions refused birth. Recovery showed four ordered pipeline events, one recorded wake ID and the same child on replay. See the [native follow-up](#birth-follow-up-on-27-december-2026). |
 
 The scored ENOSPC run quiesced the disposable guest's boot filesystem to
 isolate the data write. Both drives had `werror=enospc`. The host recorded
 errno 28, the sibling stayed readable and both OOM kill deltas were zero.
 Earlier runs in which the boot drive also encountered pressure were excluded.
+
+### Birth follow-up on 27 December 2026
+
+**Drill 5 passed, 22:45:41–22:46:33 EST.** The [birth evidence](stage-1-acceptance.md#birth-evidence)
+records the local CPU decision, two refusals and the independent readback.
+Core withheld the child's invitation through a real QMP gap. After
+recovery the service accepted the same offer ID exactly once. The original
+receipt settled. Replaying the known submission twice preserved both
+members, the binding, distinct port blocks and the original start.
+The service delivered startup notices to an in-process member substitute.
+The first rehearsal ended before replay and was excluded.
 
 ### Historical evidence reviewed on 21 December 2026
 
@@ -781,8 +792,8 @@ The lowest sampled host available memory was 4,188,889,088 bytes.
 
 Each run issued 70 requests including warmup, with 20 measured requests
 per input size. Selection counts establish protocol behavior only. The
-[idle measurement](local-decisions-benchmark.md) and the scripted birth
-drill have different scopes.
+[idle measurement](local-decisions-benchmark.md) and the
+[birth review](#birth-follow-up-on-27-december-2026) have different scopes.
 
 ## OS, Core, Laya, and recovery headroom
 
@@ -1320,7 +1331,6 @@ checks. The following observations remain open on the dedicated host.
 - Private-chat identity, group membership, and structured mention selection.
 - Repeated service failures, backoff and invitation groups with existing
   members, including a pending or uncertain original result.
-- The [remaining native birth observations](stage-1-acceptance.md#birth-evidence).
 - Separate-machine network checks, external isolation and the QEMU console
   configuration procedure.
 - Peak recovery staging, spool and sealed-file usage on their actual volumes.

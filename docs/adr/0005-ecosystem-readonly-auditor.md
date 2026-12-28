@@ -7,9 +7,10 @@ and [native procedures](../linux-acceptance.md#stage-1b-fault-injection-on-linux
 were in place. Native Linux KVM acceptance was **Not run**.
 
 **Follow-up, 27 December 2026.** The [Stage 1 review](../stage-1-acceptance.md)
-records a **Pass with limits** for `84fdcbf` within the zero-spend scope
-below. It distinguishes the scripted birth integration from the outstanding
-native observations. The separate Stage 2 authorization requirement stands.
+records a **Pass** for `84fdcbf` within the zero-spend scope below.
+The [native birth follow-up](../stage-1-acceptance.md#birth-evidence)
+resolved the earlier limited pass. The separate Stage 2 authorization
+requirement stands.
 
 This record defines the independent verification architecture for the four
 empirical risks identified in [peer-projects-research.md](../peer-projects-research.md#mapping-the-four-operational-risks-to-reef-verification):
