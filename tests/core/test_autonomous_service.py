@@ -1,7 +1,10 @@
 """Autonomous service activity uses member rules and original execution receipts."""
 
-import time
+from contextlib import closing, contextmanager
+from functools import partial
+import sqlite3
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -73,6 +76,106 @@ class AutonomousServiceTests(unittest.TestCase):
             observed = service.request("lookup", operation_id=original)
             self.assertEqual(observed["result"]["state"], "settled")
         self.assertEqual(len(self.model_requests), 1)
+
+    @contextmanager
+    def hold_receipt_reader(self, service, member):
+        with closing(sqlite3.connect(self.root / "service" / "receipts.sqlite3")) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM receipt_history").fetchone()
+            # Selection reserves this ID before the managed invitation
+            # or the run intent can commit to the service database.
+            grant, = self.wait_for(lambda: self.core.resource_snapshot(member)["activities"], bool)
+            snapshot = service.request("snapshot")
+            self.assertEqual(snapshot["status"], "known", snapshot)
+            self.assertEqual(self.model_requests, [])
+            yield grant["operation_id"]
+
+    def test_timer_waiting_for_a_receipt_reader_keeps_snapshots_available(self):
+        self.check_timer_with_reader(startup_group=None)
+
+    def test_managed_timer_waiting_to_record_its_invitation_keeps_snapshots_available(self):
+        self.check_timer_with_reader(startup_group=uuid4().hex)
+
+    def check_timer_with_reader(self, *, startup_group):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+        self.steps.append(self.final("Done"))
+        with CoreService(self.core, startup_group=startup_group) as service:
+            with self.hold_receipt_reader(service, member) as original:
+                self.assertEqual(service.request("lookup", operation_id=original)["status"], "unknown")
+            observed = self.wait_for(lambda: service.request("lookup", operation_id=original),
+                                     lambda value: (value.get("result") or {}).get("state") == "settled")
+            self.assertEqual(observed["result"]["outcome"]["operation_state"], "completed", observed)
+            self.assertEqual(self.core.startup_wake(member)["operation_id"], original)
+        self.assertEqual(len(self.model_requests), 1)
+
+    def test_receipt_reader_outlasting_timer_admission_never_replays_the_grant(self):
+        self.check_expired_timer(startup_group=None)
+
+    def test_managed_timer_expiry_keeps_status_available_and_blocks_a_second_invitation(self):
+        self.check_expired_timer(startup_group=uuid4().hex)
+
+    def expire_timer(self, startup_group):
+        member = self.member()
+        self.configure(member, wake_at_ns=time.time_ns())
+        with CoreService(self.core, startup_group=startup_group) as service:
+            with self.hold_receipt_reader(service, member) as original:
+                expired = self.wait_for(lambda: self.core.autonomous_snapshot(member),
+                                        lambda value: value["state"] == "recovery_needed")
+                self.assertEqual(expired["operation_id"], original)
+                self.assertEqual(expired["startup_wake"]["state"], "unknown")
+                self.assertEqual(service.request("snapshot")["status"], "known")
+            self.assertEqual(service.request("lookup", operation_id=original)["status"], "unknown")
+            service.poll_autonomy()
+        return member, original, expired["startup_wake"]["operation_id"]
+
+    def check_expired_timer(self, *, startup_group):
+        member, original, notice = self.expire_timer(startup_group)
+        self.core = self.reopen()
+        with CoreService(self.core, startup_group=startup_group) as service:
+            service.poll_autonomy()
+            if startup_group is not None:
+                service.poll_startup_wakes()
+                wake = self.core.startup_wake(member)
+                self.assertEqual((wake["operation_id"], wake["state"], wake["reason"]),
+                                 (notice, "blocked", "original_operation_unresolved"))
+            grant, = self.core.resource_snapshot(member)["activities"]
+            self.assertEqual((grant["operation_id"], grant["state"]), (original, "ended"))
+        self.assertEqual(self.model_requests, [])
+        if startup_group is not None:
+            self.assertEqual(self.startup_requests, [])
+
+    def test_interrupted_new_startup_group_keeps_its_own_invitation_after_an_old_timer_expires(self):
+        member, original, notice = self.expire_timer(uuid4().hex)
+        group = uuid4().hex
+
+        class LostNoticeAcknowledgement(sqlite3.Connection):
+            inserted = False
+
+            def execute(self, sql, *args):
+                if sql.startswith("INSERT INTO startup_notices"):
+                    self.inserted = True
+                return super().execute(sql, *args)
+
+            def __exit__(self, *args):
+                result = super().__exit__(*args)
+                if self.inserted:
+                    raise OSError("Lost notice acknowledgement")
+                return result
+
+        # The new group saved its notice but has not yet reconciled the old grant.
+        connect = partial(sqlite3.connect, factory=LostNoticeAcknowledgement)
+        with patch.object(sqlite3, "connect", connect), self.assertRaisesRegex(OSError, "Lost notice"):
+            with CoreService(self.reopen(), startup_group=group):
+                self.fail("Expected interrupted startup")
+        self.core = self.reopen()
+        with CoreService(self.core, startup_group=group) as service:
+            wake = self.core.startup_wake(member)
+            self.assertEqual(wake["state"], "pending", wake)
+            self.assertNotIn(wake["operation_id"], (original, notice))
+            service.poll_startup_wakes()
+        self.assertEqual(self.model_requests, [])
+        self.assertEqual(len(self.startup_requests), 1)
 
     def test_scheduler_start_failure_closes_service_and_releases_execution_ownership(self):
         service = CoreService(self.core)

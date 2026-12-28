@@ -2554,23 +2554,29 @@ class CoreService:
             return self._recovery.pending(member)
 
     def _submit(self, action, arguments, *, expected_target=None, startup=False, owner_human_id=None,
-                recovery_attempt=None):
+                recovery_attempt=None, pending_wake=None):
         # A busy service database must not hold the control lock for the
         # SQLite default wait. Retry the original admission until the control
         # reply reserve; never invent a replacement operation.
         deadline = status_deadline(_CONTROL_WAIT_SECONDS - _MIN_CLIENT_WAIT_SECONDS)
-        return self._retry_control_write(deadline, lambda: self._admit_submit(
-            action, arguments, deadline=deadline, expected_target=expected_target, startup=startup,
-            owner_human_id=owner_human_id, recovery_attempt=recovery_attempt))
+        # Background runs have no client context. Their nested stores must
+        # also use zero SQLite waits while the receipt connection is locked.
+        with control_waits(deadline) if action == "run" and not startup else nullcontext():
+            return self._retry_control_write(deadline, lambda: self._admit_submit(
+                action, arguments, deadline=deadline, expected_target=expected_target, startup=startup,
+                owner_human_id=owner_human_id, recovery_attempt=recovery_attempt, pending_wake=pending_wake))
 
     def _admit_submit(self, action, arguments, *, deadline, expected_target=None, startup=False, owner_human_id=None,
-                      recovery_attempt=None):
+                      recovery_attempt=None, pending_wake=None):
         op, member = arguments["operation_id"], arguments["member_id"]
         receipt_owner = owner_human_id or self.core.humans.member_creator(member)
         fingerprint = digest([action, arguments])
         account = None
         target = arguments.get("target_operation_id")
         with status_lock(self._lock):
+            if pending_wake is not None and self.core._startup_wakes.get(member) is pending_wake:
+                self._reserve_invitation(member, {**pending_wake, "operation_id": op,
+                                                  "state": "accepted", "reason": None})
             if action in {"run", "resume", "interrupt", "activity_stop"}:
                 recorded = self.core._resources.lookup(op)
                 retired = recorded.get("reason") == "operation_retired"
@@ -2715,6 +2721,10 @@ class CoreService:
                     # databases. A crash here leaves an intent, never a runnable job.
                     intent = {**accepted, "status": "unknown", "reason": "service_admission_interrupted",
                               "next_action": "lookup_original_operation"}
+                    # Keep this connection's write lock across both commits.
+                    # A snapshot can delay the intent, but cannot slip between
+                    # the intent and acceptance. Closing releases the lock.
+                    db.execute("PRAGMA main.locking_mode=EXCLUSIVE")
                     db.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?)",
                                (op, fingerprint, action, member, "unknown", now, now, canonical(intent)))
                     db.execute("INSERT INTO receipt_owners VALUES (?,?)", (op, receipt_owner))
@@ -3001,19 +3011,32 @@ class CoreService:
         if self._startup_group is None:
             return {member: invitation(member) for member in members}
         wakes = {}
+        owners = dict(self.core._resources.unfinished_activities())
         with self._database() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS startup_notices (
                 member_id TEXT PRIMARY KEY, cohort TEXT NOT NULL, notice TEXT NOT NULL)""")
             db.execute("DELETE FROM startup_notices WHERE cohort!=?", (self._startup_group,))
             for member in members:
+                owner = owners.get(member)
                 row = db.execute("SELECT notice FROM startup_notices WHERE member_id=?", (member,)).fetchone()
                 if row is None:
                     wake = invitation(member)
-                    self._insert_startup_notice(db, member, wake)
+                    # A crash before activity recovery must not attach an
+                    # earlier group's grant to this new invitation.
+                    saved = {**wake, "prior_activity": owner} if owner else wake
+                    self._insert_startup_notice(db, member, saved)
                 else:
                     wake = json.loads(row[0])
+                    prior = wake.pop("prior_activity", None)
                     if wake["state"] == "accepted":
                         wake["state"], wake["reason"] = self._startup_handoff(db, member, wake["operation_id"])
+                    elif wake["state"] == "pending" and owner and owner != prior:
+                        # A timer selected while the notice was pending carries
+                        # it. Fence it before recovery releases the unused grant.
+                        attempt = self.core._autonomy.lookup(member, owner).get("result") or {}
+                        if attempt.get("source") and attempt["state"] != "pending":
+                            wake.update(state="blocked", reason="original_operation_unresolved")
+                            self._write_invitation(db, member, wake)
                 wakes[member] = wake
         return wakes
 
@@ -3027,14 +3050,17 @@ class CoreService:
             self.core._startup_wakes[member] = wake
         self.poll_startup_wakes()
 
+    def _write_invitation(self, db, member, wake):
+        changed = db.execute("UPDATE startup_notices SET notice=? WHERE member_id=? AND cohort=?",
+                             (canonical(wake), member, self._startup_group)).rowcount
+        if not changed:
+            raise ValueError("Original startup notice unavailable")
+
     def _reserve_invitation(self, member, wake):
         """Fence a combined timer or standalone invitation before it can reach a worker."""
         if self._startup_group is not None:
             with self._database() as db:
-                changed = db.execute("UPDATE startup_notices SET notice=? WHERE member_id=? AND cohort=?",
-                                     (canonical(wake), member, self._startup_group)).rowcount
-                if not changed:
-                    raise ValueError("Original startup notice unavailable")
+                self._write_invitation(db, member, wake)
         self.core._startup_wakes[member] = wake
 
     def _block_startup_invitation(self, member, reason):
@@ -3757,8 +3783,11 @@ class CoreService:
             # If a member's own opportunity is already due, deliver the
             # startup notice in that same consultation without a second turn.
             wakes = self.core._startup_wakes
+            pending = {}
             for candidate in candidates:
-                if wakes.get(candidate["member_id"], {}).get("state") == "pending":
+                wake = wakes.get(candidate["member_id"])
+                if wake and wake["state"] == "pending":
+                    pending[candidate["member_id"]] = wake
                     candidate["startup"] = True
             decision = self.core.select_autonomous(candidates, self.core._resources.fresh_id(),
                                                     commit_guard=commit_guard)
@@ -3768,15 +3797,17 @@ class CoreService:
                     self._autonomy_status = {"state": "observing", "reason": decision.get("reason")}
                 return decision
             member, op = selected["member_id"], selected["operation_id"]
+            wake = pending.get(member)
             try:
-                with self._lock:
-                    wake = wakes.get(member)
-                    if wake and wake["state"] == "pending":
-                        self._reserve_invitation(member, {**wake, "operation_id": op,
-                                                          "state": "accepted", "reason": None})
-                    result = self._submit("run", selected)
+                result = self._submit("run", selected, pending_wake=wake)
             except Exception:
-                self._observe_startup_wake(member, op, "unknown", "autonomous_dispatch_unknown")
+                with self._lock:
+                    if wake is not None and wakes.get(member) is wake:
+                        # The combined handoff could not be recorded. Do not
+                        # offer its notice as an independent turn on this tick.
+                        wakes[member] = {**wake, "state": "unknown", "reason": "startup_handoff_unconfirmed"}
+                    else:
+                        self._observe_startup_wake(member, op, "unknown", "autonomous_dispatch_unknown")
                 self.core._autonomy.reconcile(member, op, "unknown", reason="autonomous_dispatch_unknown")
                 raise
             receipt = result.get("result") or {}
