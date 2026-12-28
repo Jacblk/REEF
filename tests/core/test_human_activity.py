@@ -456,6 +456,51 @@ class HumanActivityTests(unittest.TestCase):
             writer.execute("BEGIN IMMEDIATE")
             return grant(*args, **options)
 
+    def test_receipt_reader_cannot_turn_a_granted_run_into_a_refusal(self):
+        receipts = self.root / "service" / "receipts.sqlite3"
+        connect = sqlite3.connect
+        caller = threading.current_thread()
+        attempted = threading.Event()
+
+        class ReceiptWriter(sqlite3.Connection):
+            commits = 0
+
+            def commit(self):
+                self.commits += 1
+                if self.commits != 2:
+                    return super().commit()
+                # The intent is durable. Try to keep a real snapshot open
+                # across the commit that hands the grant to the worker.
+                with closing(connect(receipts, timeout=0)) as reader:
+                    reader.execute("BEGIN")
+                    try:
+                        reader.execute("SELECT count(*) FROM receipt_history").fetchone()
+                    except sqlite3.OperationalError as error:
+                        if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                            raise
+                    attempted.set()
+                    super().commit()
+
+        def with_reader(database, *args, **kwargs):
+            if database == receipts and threading.current_thread() is caller:
+                kwargs["factory"] = ReceiptWriter
+            return connect(database, *args, **kwargs)
+
+        with CoreService(self.core) as service:
+            member, op = self.member(), uuid4().hex
+            args = dict(member_id=member, operation_id=op, objective="One run")
+            self.steps.append(self.final("Done"))
+            with patch.object(sqlite3, "connect", with_reader):
+                accepted = service.request("run", **args)
+            self.assertTrue(attempted.is_set())
+            self.assertEqual(accepted["result"]["state"], "accepted", accepted)
+            done = self.wait_receipt(service, op, "settled")
+            self.assertEqual(done["outcome"]["operation_state"], "completed", done)
+            self.assertEqual(service.request("run", **args)["result"], done)
+        with CoreService(self.reopen()) as service:
+            self.assertEqual(service.request("lookup", operation_id=op)["result"], done)
+        self.assertEqual(len(self.model_requests), 1)
+
     def test_one_busy_grant_before_handoff_keeps_the_original_run(self):
         with CoreService(self.core) as service:
             member, op = self.member(), uuid4().hex
