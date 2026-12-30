@@ -308,6 +308,7 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
     first_byte = last_progress = None
     events = 0
     phase = "dns"
+    connecting = True
     stream = inference.StreamProgress() if stop_body is not None else None
 
     def authorize():
@@ -324,11 +325,15 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
         with clock:
             transport = _connect(endpoint, clock, interrupted)
             phase = "tcp"
+            connecting = False
             if endpoint.scheme == "https":
                 phase = "tls"
+                # Loading local trust policy is separate from network I/O.
                 transport = clock.track(ssl.create_default_context().wrap_socket(
                     transport, server_hostname=endpoint.hostname, do_handshake_on_connect=False))
+                connecting = True
                 transport.do_handshake()
+                connecting = False
             authorize()
             clock.check_interruption()
             clock.remaining()
@@ -340,8 +345,8 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 connection = stack.enter_context(closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port)))
                 connection.response_class = _ModelResponse
                 connection.sock = transport
-                if attempt is not None and attempt.handoff is not None:
-                    attempt.handoff()
+                if attempt is not None and attempt.begin_http is not None:
+                    attempt.begin_http()
                 sent = True
                 phase = "send"
                 connection.request(method, endpoint.path or "/", body=body, headers=headers)
@@ -460,8 +465,11 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             observation["first_byte_ms"] = max(0, int((first_byte - started) * 1000))
         if last_progress is not None:
             observation["last_progress_ms"] = max(0, int((last_progress - started) * 1000))
-        def fail(reason, *, uncertain):
-            failure = ModelStepError(reason, uncertain=uncertain, delivery=delivery)
+        def fail(reason, *, uncertain, temporary=False):
+            if temporary and connecting and not sent and attempt is not None:
+                failure = inference.Transient(reason, sent=False, exchange=response_info)
+            else:
+                failure = ModelStepError(reason, uncertain=uncertain, delivery=delivery)
             diagnostic = stream_diagnostic({**observation, "code": reason})
             if diagnostic is not None:
                 failure.stream_observation = diagnostic
@@ -470,12 +478,16 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             fail("model_interruption_check_unavailable", uncertain=sent)
         if clock.cancelled:
             fail("model_interrupted", uncertain=sent)
+        # Only the exchange can prove the failure preceded both admission
+        # handoff and HTTP. Never infer non-delivery from an exception alone.
+        handshake_eof = connecting and phase == "tls" and isinstance(error, ssl.SSLEOFError)
+        if isinstance(error, ssl.SSLError) and not handshake_eof:
+            fail("model_tls_failed", uncertain=sent)
         if isinstance(error, TimeoutError) or clock.expired:
-            if not sent and attempt is not None:
-                raise inference.Transient("model_first_response_timeout", sent=False) from None
             received = stream.received if stream is not None else total
             partial = received or getattr(error, "partial", None) or status not in (None, 200)
-            fail("model_response_timeout" if partial else "model_first_response_timeout", uncertain=sent)
+            fail("model_response_timeout" if partial else "model_first_response_timeout",
+                 uncertain=sent, temporary=not partial)
         if isinstance(error, ValueError):
             message = str(error)
             if message == "Response limit exceeded":
@@ -486,8 +498,6 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
                 fail("model_response_encoding_unsupported", uncertain=True)
             if message == "Incomplete response":
                 fail("model_response_incomplete", uncertain=True)
-        if isinstance(error, ssl.SSLError):
-            fail("model_tls_failed", uncertain=sent)
         if sent:
             if isinstance(error, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError,
                                   http.client.IncompleteRead, http.client.RemoteDisconnected)):
@@ -495,12 +505,11 @@ def _exchange(endpoint, body, headers, settings, guard, guard_arguments, *, meth
             fail("model_stream_unconfirmed", uncertain=True)
         if isinstance(error, socket.gaierror) and error.errno != socket.EAI_AGAIN:
             fail("model_dns_resolution_failed", uncertain=False)
-        if (isinstance(error, (ConnectionRefusedError, ConnectionResetError, socket.gaierror))
+        if (handshake_eof or isinstance(error, (ConnectionRefusedError, ConnectionResetError,
+                                                 ConnectionAbortedError, BrokenPipeError, socket.gaierror))
                 or isinstance(error, OSError) and error.errno in {
-                    errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH}):
-            if attempt is not None:
-                raise inference.Transient("model_connection_unavailable", sent=False) from None
-            fail("model_connection_unavailable", uncertain=False)
+                    errno.ENETDOWN, errno.ENETRESET, errno.ENETUNREACH, errno.EHOSTUNREACH}):
+            fail("model_connection_unavailable", uncertain=False, temporary=True)
         fail("model_connection_failed", uncertain=False)
 
 

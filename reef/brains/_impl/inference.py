@@ -9,6 +9,7 @@ import time
 
 from reef.brains.contracts import (MODEL_REQUEST_MAX_BYTES, ClientPreflightInterrupted,
                                    ModelRequestPolicy, ModelStepError)
+from .auth import AuthRequired, RefreshUnknown
 from .request_clock import read_observer
 
 
@@ -22,7 +23,13 @@ class BuiltinAdapter:
 class Attempt:
     policy: ModelRequestPolicy
     deadline: float | None
-    handoff: Callable[[], None] | None = None
+    begin_http: Callable[[], None] | None = None
+    controlled: bool = True
+
+    @property
+    def handoff(self):
+        """Only controlled transports must participate in external admission."""
+        return self.begin_http if self.controlled else None
 
 
 class SerializedOverflow(ModelStepError):
@@ -36,9 +43,11 @@ class SerializedOverflow(ModelStepError):
 class Transient(ModelStepError):
     """A temporary transport failure. Only an unsent attempt can be repeated."""
 
-    def __init__(self, reason, *, sent):
+    def __init__(self, reason, *, sent, exchange=None):
         super().__init__(reason, uncertain=sent, delivery="possibly_sent" if sent else "not_sent")
         self.sent = sent
+        # Live identity only. A previous exchange cannot vouch for this one.
+        self.exchange = exchange
 
 
 def valid(timeout, response, attempt, event=None, result=None):
@@ -119,6 +128,17 @@ def wait(delay, stopped):
     return False
 
 
+def check_delivery(error, delivery):
+    """Positive HTTP evidence overrides any adapter claim of a local rejection."""
+    if isinstance(error, ModelStepError):
+        if error.delivery not in {"local", "not_sent"}:
+            return
+    elif isinstance(error, AuthRequired) and str(error) == "model_credential_rejected":
+        # A provider can explicitly reject the credential after handoff.
+        return
+    raise ModelStepError("model_handoff_unconfirmed", uncertain=True, delivery=delivery) from None
+
+
 def infer(adapter, policy, *, remaining, record, handoff=None, **request):
     if policy is None:
         if handoff is not None:
@@ -126,7 +146,17 @@ def infer(adapter, policy, *, remaining, record, handoff=None, **request):
         return adapter.step(**request)
     budgets = [item for item in (remaining, policy.total_seconds) if item is not None]
     deadline = time.monotonic() + min(budgets) if budgets else None
-    attempt = Attempt(policy, deadline, handoff)
+    handoff_started = False
+
+    def begin_handoff():
+        nonlocal handoff_started
+        if handoff_started:
+            raise ModelStepError("model_handoff_unconfirmed", uncertain=True)
+        if handoff is not None:
+            handoff()
+        handoff_started = True
+
+    attempt = Attempt(policy, deadline, begin_handoff, controlled=handoff is not None)
     retries = 0
     delay = policy.backoff_seconds
 
@@ -143,9 +173,14 @@ def infer(adapter, policy, *, remaining, record, handoff=None, **request):
         if stop_reason():
             return False
         try:
-            return read_observer(request["guard"], "model_request", {"model": request["model"]}) is True
+            permitted = read_observer(request["guard"], "model_request", {"model": request["model"]}) is True
         except Exception:
             raise ModelStepError("model_authority_unavailable", delivery="local") from None
+        if not permitted:
+            # Let the harness preserve any specific admission/disclosure hold.
+            # A refusal must not become a scheduled network recovery.
+            raise ModelStepError("model_permission_revoked", delivery="not_sent")
+        return True
 
     while True:
         try:
@@ -153,16 +188,21 @@ def infer(adapter, policy, *, remaining, record, handoff=None, **request):
             if reason:
                 raise ModelStepError(reason, delivery="local")
             return adapter.step(**request, attempt=attempt)
-        except (Transient, ClientPreflightInterrupted) as error:
-            # Never start a later attempt that could erase evidence of an
-            # earlier handoff, even if no response bytes have arrived yet.
-            if error.uncertain or isinstance(error, Transient) and error.sent:
+        except (ModelStepError, AuthRequired, RefreshUnknown) as error:
+            if handoff_started:
+                check_delivery(error, "possibly_sent")
+            if not isinstance(error, (Transient, ClientPreflightInterrupted)) or error.uncertain:
                 raise
+            if error.delivery != "not_sent" or isinstance(error, Transient) and error.sent:
+                raise ModelStepError("model_handoff_unconfirmed", uncertain=True) from None
             if (retries >= policy.max_retries or deadline is not None and time.monotonic() + delay >= deadline
                     or not allowed() or not wait(delay, stop_reason) or not allowed()):
                 if isinstance(error, ClientPreflightInterrupted):
                     raise
-                raise ClientPreflightInterrupted(error.reason) from None
+                blocked = ClientPreflightInterrupted(error.reason)
+                if hasattr(error, "stream_observation"):
+                    blocked.stream_observation = error.stream_observation
+                raise blocked from None
             retries += 1
-            record(retries, error.reason, False)
+            record(retries, error)
             delay = min(2 * delay, max(60, policy.backoff_seconds))

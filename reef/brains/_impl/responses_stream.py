@@ -7,8 +7,8 @@ headers, name namespace tools, or map ChatGPT subscription error codes.
 import json
 import re
 
-from reef.brains.contracts import (ModelStepError, copy_model_result, provider_diagnostic, stream_diagnostic,
-                                  usage_counters)
+from reef.brains.contracts import (ModelRequestBlocked, ModelStepError, copy_model_result, provider_diagnostic,
+                                  stream_diagnostic, usage_counters)
 from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.model import (_Denied, _check_authority, _check_cancellation, _check_direct_status,
@@ -83,6 +83,16 @@ def direct_request(transport, endpoint, body, headers, settings, guard, model, i
         # The harness checks the pinned result budget for managed attempts.
         return copy_model_result(result, limits.result_limit) if attempt is None else result
     except (AuthRequired, RefreshUnknown, ModelStepError) as error:
+        if status is not None or info.get("status") is not None or info.get("request_id"):
+            inference.check_delivery(error, "response_received")
+        # A client-process preflight claim cannot prove what an HTTP transport
+        # did with the body. The native exchange supplies its own Transient.
+        # A refusal at the dispatch gate still precedes the actual write.
+        if isinstance(error, inference.Transient) and error.exchange is not info:
+            inference.check_delivery(error, "possibly_sent")
+        if isinstance(error, ModelRequestBlocked) and not (
+                type(error) is ModelRequestBlocked and error.reason == "dispatch_admission_denied"):
+            inference.check_delivery(error, "possibly_sent")
         for field in ("stream_observation", "provider_observation"):
             _omit_secret_id(getattr(error, field, None), secret)
         if secret and secret in (getattr(error, "request_id", None) or ""):

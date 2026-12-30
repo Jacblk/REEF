@@ -14,6 +14,13 @@ settings? The decision is whether a larger replication is worth proposing.
 and separate operator approval. Reviewing or merging this plan grants neither.
 The schedule, cost estimates and decision criteria below apply to this pilot.
 
+The [29 December Pair startup interruption](reliability-timeouts.md#stage-2-pair-startup-on-29-december-2026)
+also left an Inconclusive run. The [connection policy](#connection-recovery)
+below applies only to a fresh, separately approved trial. Preserve every
+earlier policy, verdict and operation in its original evidence set.
+The [seven-hour offline recovery rehearsal](stage-2-qualification.md#offline-tls-recovery-on-30-december-2026)
+qualifies the revised policy with substitutes. Live admission stays closed.
+
 | Decision | Proposed first run |
 | --- | --- |
 | Participants | Four new synthetic identities. Two work alone in separate sessions and two work together. At most two concurrent guests. |
@@ -122,7 +129,7 @@ for `deepseek-flash`. Keep the trial key private to Core. Set
 to `max`. Retain the adapter default of 8,192 output tokens per response including
 [reasoning](https://api-docs.deepseek.com/api/create-response/).
 Set the [total request timeout](model-authentication.md#inference-timeouts-and-retry)
-to 90 seconds with zero retries. Use a common 65,536-token
+to 90 seconds including connection setup and all retries. Use a common 65,536-token
 [compaction window](core-habitats.md#configure-context-compaction).
 This window governs how the model handles its history.
 
@@ -132,6 +139,38 @@ each session. The name can move. Recheck the selected account's currency,
 rates, [catalog limits](https://api-docs.deepseek.com/api/list-models/)
 and route before opening admission. A changed mapping or tariff requires
 review. Do not substitute another model.
+
+### Connection recovery
+
+Pin [`PILOT_REQUEST_POLICY`](../tools/stage2_control.py) before opening
+admission. Use the same settings for all four seats, including compaction.
+The first-response, idle and total limits are each 90 seconds. Core may
+make at most two further connection attempts, after 1 s and 2 s, only on
+[proven temporary pre-send failures](model-authentication.md#transport-progress).
+This uses Core's normal retry allowance. Even three five-second losses and
+both waits consume only about 18 s of the original budget. A longer outage
+still ends at the attempt limit or the original deadline, whichever comes
+first. Never override an explicit zero. A different policy needs a new
+qualification before launch.
+
+Core alone schedules retries. The controller keeps the original dispatch,
+payload digest, resource grant and monotonic deadline. It verifies the
+[separate connection evidence](stage-2-qualification.md#connection-evidence)
+before allowing any retry. Each connection must use the approved route
+and verify TLS again. Fail closed if either observer cannot distinguish
+a handshake from a possible POST. No additional offer, wake, tool call,
+model step, usage entry or score follows from reconnecting.
+
+Keep the session clock running throughout. Recheck admission before opening
+the route and at the actual HTTP send. Reject any new send at or after
+second 7080 in that session, even if a retry would fit the request budget.
+Keep both offers, the freeze at second 7200, handovers and scoring fixed.
+Do not carry a paused dispatch across closure or invoke a separate resume.
+An exhausted budget, a security or configuration error, any unconfirmed
+send or result, or loss of evidence triggers the
+[stop procedure](#readiness-and-stop-conditions). Record the cause and
+preserve the original IDs. A security breach still overrides an incomplete
+result under the [decision rules](#evidence-and-decision).
 
 ### Cost estimate
 

@@ -431,3 +431,45 @@ class PilotGateTests(unittest.TestCase):
         self.assertEqual(sends, [])
         self.assertEqual(caught.exception.delivery, "not_sent")
         self.assertFalse(caught.exception.uncertain)
+
+    def test_pilot_policy_allows_only_preflight_retries_before_the_original_cutoff(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from reef.brains import BackendCall, BrainConnection, ChatToolsModel, ReefAgentBackend
+        from reef.capabilities import Context, Session
+        from tests.brains._tls_peer import TLSPeer
+        from tests.brains.test_inference import ANSWER
+        from tools.stage2_control import PILOT_REQUEST_POLICY
+
+        policy = PILOT_REQUEST_POLICY
+        self.assertEqual((policy.total_seconds, policy.max_retries, policy.backoff_seconds), (90, 2, 1))
+        pair, seats = self.open_pair()
+        schedule = self.gate.schedule(pair)
+        self.now = schedule["cutoff_ns"] - 10 * 10**9
+
+        def drop(number):
+            if seat == "B":
+                self.now = schedule["cutoff_ns"]
+            return number == 1
+
+        for seat in ("A", "B"):
+            peer = TLSPeer(self, lambda _: ANSWER, drops=drop)
+            member, operation = seats[seat], uuid4().hex
+            ctx = Context(member, pair, str(uuid4()))
+            conn = BrainConnection("local", 1, "fixture", "none", None, "reef_agent", "1",
+                                   "reef_loop", "local", model="test/model", endpoint=peer.endpoint)
+            call = BackendCall(conn, member, 1, "session", operation, operation, context=ctx)
+            root = Path(self.enterContext(TemporaryDirectory())) / "harness"
+            ReefAgentBackend.provision(root)
+            backend = ReefAgentBackend(root, model=ChatToolsModel(None, endpoint=peer.endpoint, auth_method="none"),
+                sessions=lambda _: Session(ctx, [], authorize=lambda *args: True),
+                request_policy=policy, dispatch_control=self.gate.bind(pair))
+            result = backend.submit(call, "Fixture.", lambda _: None, lambda *args: True)
+            if seat == "A":
+                self.assertEqual(result.state, "completed", result)
+                self.assertEqual((len(peer.connections), len(peer.posts)), (2, 1))
+            else:
+                self.assertEqual(result.reason, "dispatch_admission_denied")
+                self.assertEqual((len(peer.connections), peer.posts), (1, []))
+            self.assertEqual(self.gate.status()["pending"], 0)
+            self.assertEqual(self.gate.schedule(pair), schedule)

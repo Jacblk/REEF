@@ -16,7 +16,13 @@ Run from the candidate checkout on Python 3.11 and 3.14 where available.
 python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 python -B -m unittest discover -s tests/verification/ecosystem -t .
+python -B -m unittest tests.brains.test_tls_recovery tests.core.test_model_recovery tests.tools.test_stage2_control
 ```
+
+The TLS tests need the OpenSSL command for ephemeral local certificates.
+Check the skip count on the intended platform. An authenticated local TLS
+receiver counts complete POSTs and separately observes request headers.
+It never contacts a provider.
 
 The product suite exercises admission, capture, model delivery and a
 synthetic guest filesystem. The filesystem tests require Linux and
@@ -200,6 +206,97 @@ Nested compaction steps repeat the same dispatches. Ordinary transcript
 cleanup retains numeric counters by dispatch. An absent counter or an
 older receipt without per-step usage leaves that amount unknown. A turn
 total cannot recover missing counts or establish a charge.
+
+### Connection evidence
+
+Before a fresh pilot, seal the [request policy](stage-2-experiment-plan.md#connection-recovery)
+and verify the effective settings on every connection. Record the approved
+source and controller digests. Core owns retries within a live inference.
+The controller owns the absolute schedule, independent observations and
+stop decision. The route observer must never retry on its own.
+
+1. Before connecting, bind a one-use connection ID and ordinal to the
+   original operation, turn, profile, seat, member, dispatch type, request
+   digest and absolute deadline. Record monotonic instants and source time
+   zones. A retry may change only connection identity and observation times.
+2. Require both the native exchange's sanitized `not_sent` evidence and a
+   matching independent route record. Verify phase, failure class, no HTTP
+   admission or write, no response or usage, recorded transport closure
+   and the prior attempt's confirmation. TLS handshake bytes can flow in
+   either direction. Encrypted byte counts or a missing HTTP reply alone
+   cannot establish non-delivery.
+3. Reject a missing, reordered, altered or duplicate record. Check backoff,
+   deadline, operator stop, current policy and the active session before
+   connecting again. Only the final HTTP boundary consumes a model or
+   compaction admission. Link the POST and its verified receipt to exactly
+   one attempt. Reconcile all connections with both operation indexes and
+   the separate usage record. Count only observed handoffs as requests.
+4. On a terminal fault close admission first, preserve outstanding operations
+   and follow the [stop procedure](stage-2-experiment-plan.md#readiness-and-stop-conditions).
+   Record a possible send as unresolved. Never infer a zero charge from a
+   missing receipt. An exhausted unsent dispatch cannot wake another worker
+   to extend the trial.
+
+For offline qualification, repeat a no-fault run with the same scripted
+choices and inject two concurrent five-second ClientHello losses at Pair
+startup. Also interrupt the follow-up to a confirmed write. Compare the
+offer, wake, POST, tool, receipt, submission, score and token counts.
+Require a clean freeze and release at each handover. Exercise exhaustion,
+certificate refusal, operator stop, cutoff during backoff, missing and
+contradictory observations, and loss after headers or during a stream.
+Use a separate process to count requests. Record whether idle time was
+skipped, whether guests were substitutes and whether billing was simulated.
+
+## Offline TLS recovery on 30 December 2026
+
+**Offline qualification passed. Live admission stays closed.** This
+sanitized record covers a working copy based on `2ca6cab`, the shared
+[request policy](stage-2-experiment-plan.md#connection-recovery) and
+a separate controller copy. The earlier
+[Pair interruption](reliability-timeouts.md#stage-2-pair-startup-on-29-december-2026)
+remains Inconclusive.
+
+The rehearsal ran from 20:04:36 on 29 December to 03:04:36 on
+30 December, New York time. The controller met all 16 scheduled seconds
+over seven hours without skipping idle time. The largest delay was
+0.960 ms. All three sessions kept their original offers, cutoff, freeze
+and handover windows.
+
+Both Pair members completed a startup inference and a tool call. Their
+next TLS handshakes failed concurrently after 5,002 and 5,005 ms.
+Solo A lost two consecutive handshakes after a completed write. Solo B
+lost one. All five losses preceded HTTP handoff.
+
+| Observation | Matching offline baseline | Timed recovery |
+| --- | ---: | ---: |
+| Model connections | 24 | 29 |
+| Model POSTs at the independent TLS receiver | 24 | 24 |
+| Startup invitations / case offers | 4 / 8 | 4 / 8 |
+| Tool calls / workspace writes | 12 / 4 | 12 / 4 |
+| Attempts / receipts | 36 / 36 | 36 / 36 |
+| Events per index | 92 | 92 |
+| Synthetic input / output tokens | 3,288 / 168 | 3,288 / 168 |
+
+The matched baseline and five shorter fault runs skipped idle gaps.
+All six matched the timed run in action counts, usage and fixture scores.
+Solo and Pair each scored 2/4 with no joint credit. Both indexes matched
+per session. All 12 grants were released. The synthetic statement excluded
+failed connections and 12 local metadata GETs. The checker rejected seven
+altered settlement samples.
+
+Separate checks covered DNS and TCP setup, reset, compaction, revocation,
+stop and restart. Eleven injected stop scenarios closed admission and
+released all workers. Two of these lost a response after a POST. Each
+kept one unconfirmed operation with unknown usage and no replay.
+An 89,308 ms handshake loss left less than one second in the original
+request budget and produced no POST.
+
+The tests used verified loopback TLS, a second receiving process,
+substitute guest channels and simulated billing. No provider, live
+account, installed service or KVM guest participated. These results
+qualify the recovery logic only. Repeat the [release, isolation and
+authority checks](stage-2-experiment-plan.md#readiness-and-stop-conditions)
+before considering any new trial.
 
 ## Readiness review on 27 December 2026
 
