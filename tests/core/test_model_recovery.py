@@ -17,6 +17,7 @@ from reef.brains import AuthRequired, ContextCompactionPolicy, DeepSeekResponses
 from reef.core import CoreService
 from reef.core._impl.api_keys import CoreApiKeyAccess
 from reef.core._impl.api_providers import API_KEY_PROVIDERS, build_adapter_factory, protocol_for
+from tests.brains._tls_peer import TLSPeer
 from tests.core import test_runtime as fixtures
 from tests.core import test_private_chat as chat
 from tests.core import test_multi_human_service as people
@@ -65,6 +66,81 @@ class DirectRecoveryTests(unittest.TestCase):
                 time.sleep(.05)
             self.assertEqual(result["operation_state"], "completed", result)
             self.assertEqual(len(sent), 1)
+
+    def tls_route(self, peer, *, retries):
+        member = self.member(bind_account=False)
+        self.core.register_api_key("loop", "Custom", model="offline-test", auth_method="none",
+            endpoint=peer.endpoint.replace("/responses", "/v1/chat/completions"))
+        self.core.configure_request("loop", total_seconds=90, max_retries=retries, backoff_seconds=.05)
+        self.core.bind_model(member, "loop")
+        return member
+
+    def test_tls_outage_preserves_one_turn_and_backoff_across_service_restart(self):
+        complete = b'data: {"id":"ok","choices":[{"delta":{"content":"Done"}}]}\n\ndata: [DONE]\n\n'
+        peer = TLSPeer(self, lambda _: complete, drops=4)
+        member = self.tls_route(peer, retries=1)
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=original, objective="Answer once.")
+            outcome = self.completed(service, original)["result"]["outcome"]
+            self.assertEqual((outcome["operation_state"], outcome["reason"]), ("held", "model_connection_unavailable"))
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                pending = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+                if pending and pending["attempt"] == 2:
+                    break
+                time.sleep(.05)
+            self.assertEqual((pending["operation_id"], pending["attempt"]), (original, 2))
+            self.assertEqual((len(peer.connections), peer.posts), (4, []))
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            self.assertEqual(service.request("snapshot")["result"]["members"][0]["activity_recovery"], pending)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                result = self.core.brain(member, "lookup", operation_id=original)["result"]
+                if result["operation_state"] == "completed":
+                    break
+                time.sleep(.05)
+            self.assertEqual((result["operation_state"], result["brain"]["turn_id"]), ("completed", original))
+            self.assertEqual((len(peer.connections), len(peer.posts)), (5, 1))
+            self.assertGreaterEqual(peer.connections[2] - peer.connections[1], 1.9)
+            self.assertGreaterEqual(peer.connections[4] - peer.connections[3], 3.9)
+            self.assertIn("Answer once.", str(peer.posts[0]["messages"]))
+
+    def test_operator_stop_cancels_tls_recovery_across_restart(self):
+        peer = TLSPeer(self, lambda _: None, drops=2)
+        member = self.tls_route(peer, retries=1)
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=original, objective="Answer once.")
+            self.assertEqual(self.completed(service, original)["result"]["outcome"]["operation_state"], "held")
+            pending = service.request("snapshot")["result"]["members"][0]["activity_recovery"]
+            self.assertEqual(pending["operation_id"], original)
+            stop = uuid4().hex
+            service.request("activity_stop", member_id=member, operation_id=stop, target_operation_id=original)
+            self.assertEqual(self.completed(service, stop)["result"]["outcome"]["operation_state"], "cancelled")
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            member_state, = service.request("snapshot")["result"]["members"]
+            self.assertEqual(member_state["member_id"], member)
+            self.assertIsNone(member_state["activity_recovery"])
+            self.assertEqual(self.core.brain(member, "lookup", operation_id=original)["result"]["operation_state"],
+                             "cancelled")
+            self.assertEqual((len(peer.connections), peer.posts), (2, []))
+
+    def test_zero_tls_retries_never_install_a_background_watch(self):
+        peer = TLSPeer(self, lambda _: None)
+        member = self.tls_route(peer, retries=0)
+        original = uuid4().hex
+        with CoreService(self.core) as service:
+            service.request("run", member_id=member, operation_id=original, objective="Once.")
+            outcome = self.completed(service, original)["result"]["outcome"]
+            self.assertEqual((outcome["operation_state"], outcome["reason"]), ("held", "model_connection_unavailable"))
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+        self.core = self.reopen()
+        with CoreService(self.core) as service:
+            self.assertIsNone(service.request("snapshot")["result"]["members"][0]["activity_recovery"])
+            self.assertEqual((len(peer.connections), peer.posts), (1, []))
 
     def test_http_responses_cannot_trigger_automatic_resubmission(self):
         delivered = []

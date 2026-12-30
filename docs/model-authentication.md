@@ -338,9 +338,21 @@ The total deadline still caps a stream with continuous progress.
 
 **Automatic retries require proof that no member input was sent.** Both
 member steps and compaction summaries follow this rule. The direct transport
-can retry temporary DNS and connection failures before HTTP handoff. Each
-retry rechecks authorization, disclosure, interruption and resource admission.
-A permanent resolution failure ends the step without charging model work.
+can retry temporary DNS failures, lost connections and unexpected TLS EOF
+during connection setup. It must still be before both the controlled handoff
+and the first HTTP send. Each attempt opens a fresh socket and checks current
+authorization, disclosure, interruption and resource admission. The request
+keeps its original total deadline when configured and its remaining turn
+budget. Permanent DNS errors, certificate or hostname failures and other TLS
+errors stop the step. Verification stays enabled on every connection.
+See the [transport rules](reliability-timeouts.md#stage-2-pair-startup-on-29-december-2026).
+
+DeepSeek Responses, OpenAI Responses, Anthropic Messages and Chat Tools
+share this exchange. A custom HTTP wrapper must preserve the native
+preflight evidence for that specific attempt. An exception from a client
+process or a failure from a different connection cannot authorize a POST.
+The standalone [text protocol](reef-agent.md) and bare adapter calls
+keep their single-attempt contract.
 
 Once the HTTP request starts, even a timeout before the first response byte
 can represent billable work. Core never resends that POST automatically.
@@ -366,7 +378,11 @@ permission and model checks for that route before sending anything. Losing
 a client after handoff remains uncertain even if no output reached Core.
 An expired login, explicit refusal or changed account cannot authorize retry.
 
-The harness records retry intent and the safe reason under the original dispatch. It does not estimate unreported usage.
+The harness records the retry count, safe reason and most recent available
+sanitized `retry_observation` under the original dispatch. A terminal
+`stream_observation` describes the final attempt separately. Neither an
+unsent attempt nor a nested copy of a compaction receipt adds token usage.
+Core does not estimate unreported usage.
 Tool effects are never repeated by this loop. If every attempt stopped
 before handoff, Core records a resumable pause for temporary connection
 failures and eligible client checks. The service can [continue that step

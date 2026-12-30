@@ -523,8 +523,11 @@ class ReefAgentBackend:
                 return "dispatch_control_unavailable"
 
     def _infer(self, call, key, document, settings, model_guard, payload, *, summary_step=None):
-        def record(retries, reason, unconfirmed):
-            evidence = {"retries": retries, "retry_reason": reason, "possible_duplicate_charge": unconfirmed}
+        def record(retries, error):
+            evidence = {"retries": retries, "retry_reason": error.reason, "possible_duplicate_charge": False}
+            # Bound journal growth even if the owner chose a large retry limit.
+            if observation := self._stream_observation(error, call):
+                evidence["retry_observation"] = observation
             document["steps"][-1].update(evidence)
             if summary_step is not None:
                 summary_step.update(evidence)

@@ -342,8 +342,11 @@ available body chunks, and again before releasing a completed body. It
 does not start a second request after a failed check. Distinguish a revoked
 permission, an unavailable authority and an unavailable interruption check.
 A blocked read remains subject to the response clock and interruption.
-A TLS failure during the handshake records `model_tls_failed` and
-`not_sent`. The same code after HTTP handoff leaves delivery uncertain.
+The direct exchange records a confirmed connection loss during TLS setup
+as `model_connection_unavailable` with `not_sent`. Other TLS failures,
+including certificate and hostname checks, retain `model_tls_failed`.
+A TLS exception after HTTP handoff leaves delivery uncertain. See the
+[Pair startup incident](#stage-2-pair-startup-on-29-december-2026).
 
 If a memory disclosure is withdrawn at release, the adapter may still
 validate a complete body locally. It discards the output, records only
@@ -439,6 +442,39 @@ Not confirmed from retained evidence:
 Future failures now keep phase, HTTP status, sanitized request ID, elapsed
 time, received bytes, and error type when those facts exist. Bodies, keys,
 prompts, and reasoning text stay out of the diagnostic.
+
+## Stage 2 Pair startup on 29 December 2026
+
+Sanitized readback from `2ca6cab` shows two separate Pair dispatches at
+10:01 New York time. Both reported `SSLEOFError` during TLS setup. Seat A
+stopped after 5,005 ms with 84.841 s remaining and seat B after 5,004 ms
+with 84.883 s remaining. Both recorded `not_sent`, with no HTTP handoff.
+The native exchange mapped both to `model_tls_failed`. The pilot also
+disabled retries and stopped the trial on transport loss. The evidence
+does not identify the network component that closed the connections.
+Keep this Inconclusive run separate from the [earlier response
+loss](#stage-2-pair-b). Neither run may be resumed.
+
+[Python's TLS EOF](https://docs.python.org/3.14/library/ssl.html#ssl.SSLEOFError)
+requires discarding that connection. The native exchange can establish
+non-delivery only from its own state. Apply the
+[HTTP retry rule](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2)
+to each direct model step and compaction.
+
+| Evidence | Action |
+| --- | --- |
+| Temporary DNS failure, refused or reset connection, broken pipe, network loss or unexpected EOF during the TLS handshake, all before handoff | Close the socket. Consume only the existing live retry allowance under the same dispatch and total deadline. Recheck all guards. |
+| Certificate validation, hostname, other TLS or permanent resolution failure | Record the cause and stop this step. Leave the member registered. No automatic reconnect. |
+| HTTP send begun, headers or partial stream received, or evidence contradicts a preflight claim | Preserve the original operation. Leave unconfirmed delivery or usage unknown. Never send a replacement POST or release incomplete tool proposals. |
+| A valid terminal result was saved before acknowledgement was lost | Reconcile the original receipt locally. Do not repeat inference, usage accounting or completed tools. |
+
+After all live attempts prove non-delivery, ordinary Core may schedule
+[the existing recovery check](desktop-service.md#continue-a-paused-activity)
+on the same turn. A durable hold, matching original receipt and binding,
+settled prior effects, a positive retry policy and fresh admission are
+required. Restart cannot turn an in-flight intent into proof of non-delivery.
+A manual stop cancels recovery. The [pilot](stage-2-experiment-plan.md#connection-recovery)
+closes admission on exhaustion and never starts a second episode.
 
 ## Guest write unknown
 

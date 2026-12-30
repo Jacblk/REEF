@@ -9,7 +9,13 @@ from threading import Lock
 from time import monotonic_ns
 from uuid import uuid4
 
-from reef.brains.contracts import ModelRequestBlocked, ModelStepError
+from reef.brains.contracts import ModelRequestBlocked, ModelRequestPolicy, ModelStepError
+
+
+# Freeze the same transport policy for every seat and compaction. Only the
+# product owns retries. A connection attempt never consumes a gate handoff.
+PILOT_REQUEST_POLICY = ModelRequestPolicy(first_response_seconds=90, idle_seconds=90,
+                                          total_seconds=90, max_retries=2, backoff_seconds=1)
 
 
 def _identifier(value):
