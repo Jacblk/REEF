@@ -473,3 +473,100 @@ class PilotGateTests(unittest.TestCase):
                 self.assertEqual((len(peer.connections), peer.posts), (1, []))
             self.assertEqual(self.gate.status()["pending"], 0)
             self.assertEqual(self.gate.schedule(pair), schedule)
+
+    def test_witnessed_model_loss_blocks_only_its_seat_and_preserves_peer_drain(self):
+        pair, seats = self.open_pair()
+        control = self.gate.bind(pair)
+        lost, peer = uuid4().hex, uuid4().hex
+        self.assertTrue(control.handoff(seats["A"], "model", lost))
+        self.assertTrue(control.handoff(seats["B"], "compaction", peer))
+        schedule = self.gate.schedule(pair)
+        self.now = schedule["cutoff_ns"] - 1
+        self.assertTrue(self.gate.isolate_response(pair, seats["A"], "model", lost,
+                                                   delivery="response_received", tool_side_effects=False))
+        self.assertEqual((self.gate.status()["pending"], self.gate.status()["unresolved"]), (1, 1))
+        self.assertEqual(self.gate.isolated_operation(pair, seats["A"]), lost)
+        self.assertIsNone(self.gate.isolated_operation(pair, seats["B"]))
+        self.assertFalse(self.gate.can_dispatch(pair, seats["A"]))
+        self.assertFalse(self.gate.can_submit(pair, seats["A"]))
+        self.assertFalse(control.guest_send(seats["A"], None))
+        self.assertTrue(control.observe_read(seats["A"], "trial-A1.json"))
+        for kind in ("model", "compaction", "tool"):
+            self.assertFalse(control.check(seats["A"], kind, uuid4().hex))
+            self.assertFalse(self.gate.admit(pair, seats["A"], kind, uuid4().hex))
+            self.assertTrue(control.check(seats["B"], kind, uuid4().hex))
+        self.now += 1
+        self.assertFalse(self.gate.can_dispatch(pair, seats["B"]))
+        self.assertTrue(control.check(seats["B"], "compaction", peer))
+        self.assertTrue(control.observe(peer, "known"))
+        self.assertFalse(self.gate.status()["stopped"])
+        self.assertEqual(self.gate.schedule(pair), schedule)
+        self.assertFalse(self.gate.settle(lost, "known"))
+        self.assertEqual(self.gate.isolated_operation(pair, seats["A"]), lost)
+        self.assertTrue(self.gate.status()["stopped"])
+
+    def test_isolated_seat_slots_are_witnessed_without_offers_or_a_replacement_owner(self):
+        pair, seats = self.open_pair()
+        original = uuid4().hex
+        self.gate.model_handoff(pair, seats["A"], "compaction", original)
+        self.assertTrue(self.gate.isolate_response(pair, seats["A"], "compaction", original,
+                                                   delivery="possibly_sent", tool_side_effects=False))
+        clock = self.gate.schedule(pair)
+        self.assertFalse(self.gate.withhold_offer(pair, seats["A"], "A1", original))
+        for number, when in enumerate(clock["offers_ns"], 1):
+            self.now = when
+            a, b = f"A{number}", f"B{number}"
+            self.assertFalse(self.gate.withhold_offer(pair, seats["B"], b, original))
+            self.assertFalse(self.gate.withhold_offer(pair, seats["A"], a, uuid4().hex))
+            self.assertFalse(self.gate.offer(pair, seats["A"], a, uuid4().hex))
+            self.assertTrue(self.gate.withhold_offer(pair, seats["A"], a, original))
+            self.assertFalse(self.gate.withhold_offer(pair, seats["A"], a, original))
+            op = uuid4().hex
+            self.assertTrue(self.gate.offer(pair, seats["B"], b, op))
+            self.assertTrue(self.gate.settle(op, "known"))
+        self.now = clock["freeze_ns"]
+        self.assertFalse(self.gate.freeze(pair))
+        self.assertTrue(self.gate.freeze(pair, observational=True))
+        self.assertFalse(self.gate.release(pair))
+        self.assertTrue(self.gate.release(pair, observational=True))
+        final, members = self.profiles[2]
+        self.now = 16200 * 10**9
+        self.assertTrue(self.gate.open(final))
+        self.assertTrue(self.gate.can_dispatch(final, members["B"]))
+        self.assertFalse(self.gate.admit(final, members["B"], "model", original))
+        self.assertEqual(self.gate.isolated_operation(pair, seats["A"]), original)
+        self.assertEqual(self.gate.status()["unresolved"], 1)
+
+    def test_unmatched_or_unsafe_observations_cannot_use_member_isolation(self):
+        for variant in ("tool", "no_handoff", "different_member", "wrong_profile", "unsent", "another_effect",
+                        "pending_offer", "uncertain_tools", "at_freeze", "operator_stop", "duplicate"):
+            with self.subTest(variant=variant):
+                self.now = 0
+                gate = PilotGate(self.profiles, clock=lambda: self.now)
+                self.assertTrue(gate.open(self.profile))
+                op = uuid4().hex
+                kind = "tool" if variant == "tool" else "model"
+                if variant == "no_handoff":
+                    self.assertTrue(gate.admit(self.profile, self.member, "model", op))
+                else:
+                    self.assertTrue(gate.bind(self.profile).handoff(self.member, kind, op))
+                if variant == "another_effect":
+                    self.assertTrue(gate.admit(self.profile, self.member, "tool", uuid4().hex))
+                if variant == "pending_offer":
+                    self.now = 900 * 10**9
+                    self.assertTrue(gate.offer(self.profile, self.member, "A1", uuid4().hex))
+                if variant == "at_freeze":
+                    self.now = 7200 * 10**9
+                if variant == "operator_stop":
+                    gate.stop()
+                if variant == "duplicate":
+                    self.assertTrue(gate.isolate_response(self.profile, self.member, kind, op,
+                                                          delivery="response_received", tool_side_effects=False))
+                profile = self.profiles[-1][0] if variant == "wrong_profile" else self.profile
+                member = uuid4().hex if variant == "different_member" else self.member
+                self.assertFalse(gate.isolate_response(profile, member, kind, op,
+                    delivery="not_sent" if variant == "unsent" else "response_received",
+                    tool_side_effects=None if variant == "uncertain_tools" else False))
+                self.assertTrue(gate.status()["stopped"])
+                self.assertEqual(gate.status()["isolated"], int(variant == "duplicate"))
+                self.assertFalse(gate.can_dispatch(self.profile, self.member))

@@ -393,6 +393,48 @@ uncertain inference.
 [Automatic session isolation](desktop-service.md#recover-an-interrupted-model-request)
 can allow later, independent work while preserving the unknown outcome.
 
+### DeepSeek terminal evidence
+
+The [DeepSeek adapter](../reef/brains/_impl/deepseek_responses.py) uses
+the same [terminal checks](../reef/brains/_impl/deepseek_stream.py) for
+streamed and buffered responses, including compaction requests. A
+trusted owner can pass a `response_observer` callable. It receives a
+copy of the bounded terminal evidence after parsing. It cannot change
+the result or authorize work. A failing observer withholds the result.
+Transport failures before parsing have separate stream diagnostics.
+
+* A [Responses terminal](https://api-docs.deepseek.com/api/create-response/)
+  identifies completion, a provider failure or an incomplete response.
+  An explicit output limit includes reasoning tokens. Partial assistant
+  text can survive truncation. Pending function calls cannot. A content
+  filter, an explicit server failure or an empty completed result releases
+  no proposal. A quota, credential or access problem keeps its own handling.
+* The observer receives a terminal category, an allowlisted reason when
+  known, digests of validated response and model IDs, and reported counters.
+  Validate the total, cached input, reasoning and safety counts against
+  the input, output and request budget. Safety tokens are already included
+  in output. Missing counters stay absent. A known rejection can carry
+  verified usage. Contradictory counters leave the result unknown.
+* This adapter offers local functions only. A hosted search action or
+  unexpected `server_tool_use` prevents release and requires investigation
+  of possible external effects and separate charges. Continue checking
+  for authority, disclosure and hosted-tool signals in subsequent complete
+  frames even after an earlier frame has made the result unusable.
+* Where supplied, check typed SSE event names against their JSON type,
+  response IDs for consistency and sequence numbers for increasing order.
+  The bounded `stream_issue` field distinguishes those conflicts, data
+  after a terminal and failed counter checks. Store neither the offending
+  value nor free-form server error text in the diagnostic.
+* A complete event in a short HTTP body, a conflicting suffix or a
+  malformed terminal cannot settle the request. `terminal_seen` and
+  `reason_seen` are hints only. Keep them separate from a verified
+  `terminal_reason`. Progress counts measure reads with data. They cannot
+  establish token or event totals. Never infer truncation from size or elapsed time.
+
+The [Stage 2 policy](stage-2-experiment-plan.md#response-isolation)
+places additional checks on isolated observations. It grants no automatic
+replay to ordinary Core or to the experiment controller.
+
 ## Model access interruptions
 
 Core keeps the member registered when a credential fails, a subscription ends

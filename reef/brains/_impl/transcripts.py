@@ -6,7 +6,7 @@ import math
 import sqlite3
 
 from reef._foundation import canonical, check_sqlite_sidecars, digest, safe_directory, sqlite_busy_timeout
-from reef.brains.contracts import provider_diagnostic, stream_diagnostic
+from reef.brains.contracts import INCOMPLETE_STOP_REASONS, provider_diagnostic, stream_diagnostic
 from reef.brains._impl import operation_receipts
 
 
@@ -88,6 +88,9 @@ def _keep_uses(document, target):
 def _step_receipt(step, fields):
     """Keep exact numeric counters by dispatch without retaining adapter payloads."""
     kept = {key: step[key] for key in fields if key in step}
+    stop = step.get("stop_reason")
+    if step.get("status") == "incomplete" and type(stop) is str and stop in INCOMPLETE_STOP_REASONS:
+        kept.update(status="incomplete", stop_reason=stop)
     usage = step.get("usage")
     if type(usage) is dict:
         kept["usage"] = {key: value for key in ("input_tokens", "output_tokens")

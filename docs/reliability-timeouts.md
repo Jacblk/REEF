@@ -476,6 +476,48 @@ required. Restart cannot turn an in-flight intent into proof of non-delivery.
 A manual stop cancels recovery. The [pilot](stage-2-experiment-plan.md#connection-recovery)
 closes admission on exhaustion and never starts a second episode.
 
+## Stage 2 Pair response on 31 December 2026
+
+**Sanitized historical observation.** On `91ab24a`, the pilot ran from
+20:59:56 on 30 December until 00:32:53 on 31 December 2026, New York
+time (UTC−05:00). Solo A closed. The stop occurred 4,676 seconds into
+Pair. Solo B never opened. Both affected requests crossed the HTTP send
+boundary and received HTTP 200 over TLS 1.3. No reconnect or replacement
+POST occurred.
+
+| Seat | Last retained observations | Interpretation |
+| --- | --- | --- |
+| Pair A | 19,868 ms elapsed, 1,811,352 body bytes, 1,574 progress observations, client EOF, `model_stream_unconfirmed` | About 70 s remained. The evidence cannot establish a terminal event, truncation, a malformed stream or the cause of EOF. |
+| Pair B | 4,628 ms elapsed, 105,739 body bytes, 103 progress observations, `model_permission_revoked` with `guard` cancellation | An already active response lost permission when admission closed. Its result stays unknown. |
+
+The historical controller independently split SSE into lines and required
+`response.completed` before passing the body to the native decoder.
+An exception in this wrapper could reach the adapter as a generic body
+failure. In a separate local TLS reproduction, a valid multiline
+`response.incomplete` with reason `max_output_tokens` took this path.
+The controller closed the shared gate and cancelled the peer. Removing
+that second parser fixes a demonstrated failure mode. The original
+terminal was never retained, so the reproduction cannot identify it.
+
+The stopped run recorded 66 POSTs, 64 with 1,037,246 reported tokens
+and two unresolved operations. The daily dashboard also showed 66 requests.
+Its aggregate cannot identify either missing result or establish the
+settlement interval. Preserve both originals. The run remains Inconclusive.
+No active guest, worker or host lease remained at readback. The eight
+disks stayed isolated.
+
+The [new rules](stage-2-experiment-plan.md#response-isolation) separate
+the 90 s network deadline from local evidence persistence. The controller
+owns the remaining 30 s of the pilot's fixed 120 s drain allowance for
+joining the closed transport and recording one receipt. Measure from
+the original request deadline and enforce the session freeze independently.
+The relay must close both sockets and the adapter must finish verification
+before the request deadline for a successful terminal. No extra network
+time, retry or new admission follows. On missing or contradictory proof,
+close admission and retain the original for review. The
+[offline checks](stage-2-qualification.md#response-evidence) cover both
+an on-time terminal followed by slow local persistence and an expired wire.
+
 ## Guest write unknown
 
 The qualification record at `2026-12-21T01:52:19.342082+00:00` shows

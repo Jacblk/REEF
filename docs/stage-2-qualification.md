@@ -1,10 +1,9 @@
 # Stage 2 candidate qualification
 
-The [offline controller rehearsal](#offline-controller-rehearsal-on-28-december-2026)
-passed. The [live pilot](stage-2-experiment-plan.md#readiness-and-stop-conditions)
-remains closed. The [previous pair interruption](reliability-timeouts.md#stage-2-pair-b)
-left an incomplete observation. Keep its profiles, operation IDs, disks, evidence
-and accounting separate. The [historical KVM results](linux-acceptance.md#historical-evidence-reviewed-on-21-december-2026)
+The [latest live Pair interruption](reliability-timeouts.md#stage-2-pair-response-on-31-december-2026)
+remains Inconclusive. A [fresh pilot](stage-2-experiment-plan.md#readiness-and-stop-conditions)
+remains closed. Keep every stopped run's profiles, operation IDs, disks,
+evidence and accounting separate. The [historical KVM results](linux-acceptance.md#historical-evidence-reviewed-on-21-december-2026)
 and the [27 December Stage 1 review](stage-1-acceptance.md) cover different
 builds and guest images.
 
@@ -17,6 +16,7 @@ python -I -B tools/verify_repository.py
 python -B tools/run_tests.py
 python -B -m unittest discover -s tests/verification/ecosystem -t .
 python -B -m unittest tests.brains.test_tls_recovery tests.core.test_model_recovery tests.tools.test_stage2_control
+python -B -m unittest tests.brains.test_response_observation tests.brains.test_stream_diagnostics tests.brains.test_transcript_retention
 ```
 
 The TLS tests need the OpenSSL command for ephemeral local certificates.
@@ -117,14 +117,17 @@ permission. Call `model_handoff` once at send or check the return value of
 an unknown outcome. A refused lookup cannot settle a write.
 At second 7080 block new work. Drain existing work and freeze at 7200.
 Do not extend a missed window. Keep safety controls and original-ID
-lookups available independently. An unresolved effect closes admission.
+lookups available independently. An ordinary unknown passed to `settle`
+closes admission. Only the exclusive owner may invoke the separate
+[response isolation path](#response-evidence).
 An unexpected receipt, including a duplicate terminal receipt or one
 from another profile, closes admission with `invalid_observation`. The
 controller can still reconcile pending original operations. A model or
 compaction POST already reported unknown stays unresolved. A separate
 request still in flight may report its own terminal observation.
 Read `gate.status()` for the stop reason and the separate pending and
-unresolved counts. Later observation cannot reopen the gate. A process restart cannot supply
+unresolved counts. The isolated count is a subset of unresolved. Later
+observation cannot reopen the gate. A process restart cannot supply
 another episode. Verify release externally before advancing the gate.
 The process-local gate cannot authenticate a controller, persist a journal,
 attest a shutdown or enforce isolation on its own.
@@ -188,6 +191,8 @@ and at least one joint credit.
 | Observer event | Evidence to bind in each index |
 | --- | --- |
 | Offer | One delivery time plus a unique `exposure_id` identifying the admitted wake or observed active access |
+| Blocked offer | In an isolated observation only, a message saved during a pending POST, a unique refused wake and no proven access. Use `exposure="blocked"`. |
+| Withheld slot | In an isolated observation only, the case, scheduled second, member and original unknown POST ID. No message or wake. |
 | Attempt | Dispatch type (`tool`, `model` or `compaction`). For tools, use the SHA-256 of the UTF-8 string `reef-v1/<capability>.<action>` as `signature`. Include the case and original content digest for trial writes |
 | Receipt | Original ID, member, case and status. Match the ordered tool stream, including counts, to archive actions |
 | Lookup | A known, independently terminal tool result under the original ID with `terminal=True`. No lookup can resolve an unconfirmed provider POST |
@@ -231,7 +236,7 @@ stop decision. The route observer must never retry on its own.
    compaction admission. Link the POST and its verified receipt to exactly
    one attempt. Reconcile all connections with both operation indexes and
    the separate usage record. Count only observed handoffs as requests.
-4. On a terminal fault close admission first, preserve outstanding operations
+4. On a global fault close admission first, preserve outstanding operations
    and follow the [stop procedure](stage-2-experiment-plan.md#readiness-and-stop-conditions).
    Record a possible send as unresolved. Never infer a zero charge from a
    missing receipt. An exhausted unsent dispatch cannot wake another worker
@@ -246,6 +251,62 @@ certificate refusal, operator stop, cutoff during backoff, missing and
 contradictory observations, and loss after headers or during a stream.
 Use a separate process to count requests. Record whether idle time was
 skipped, whether guests were substitutes and whether billing was simulated.
+
+### Response evidence
+
+After a POST, follow the [response policy](stage-2-experiment-plan.md#response-isolation).
+The native adapter owns the [terminal record](model-authentication.md#deepseek-terminal-evidence).
+The private controller must correlate it with the body digest, dispatch,
+seat, request timing, TLS route and independent closure receipt. Use a
+digest for any permitted request identifier in the trial index. Retain
+only allowlisted categories and counters. A wire observer sees encrypted
+bytes and closure, so it cannot attest to a successful model outcome alone.
+
+For a verified response, check the terminal and reason against the native
+result, model mapping and response ID digest. Claim each response digest
+once across all profiles, including competing requests. Bind reported usage to
+the same top-level dispatch. Keep a rejected terminal distinct from
+delivery failure. Do not count a nested compaction twice. Missing input,
+output or cache data blocks complete pricing. Reject duplicate operations
+or response IDs, mismatched totals and unverified tariff coverage.
+
+For an unconfirmed response, require **all** of the following before
+continuing observation.
+
+1. The original model or compaction handoff was admitted exactly once.
+   Core witnessed a complete request body write. The relay closed the
+   corresponding connection. The receiver in an offline drill must also
+   match one POST and its digest. No tool was released from the result.
+2. The native observation identifies a lost, incomplete, invalid or
+   conflicting response, a response deadline, a size refusal before
+   release, or HTTP 500, 502, 503 or 504. Require phase, delivery, elapsed
+   time, progress and byte counts. Preserve a bounded `stream_issue` when
+   available. Keep an observed terminal hint separate from the confirmed
+   result. A refusal signal, guard cancellation, sensitive echo, unexpected
+   hosted tool or contradictory authority evidence bars this path.
+3. Under the seat's delivery lock, call `PilotGate.isolate_response`
+   for that pending handoff. No other effect may be pending for the
+   member. Persist the original unknown in Core, confirm its recovery
+   fence, match the single owner observation and verify grant release.
+   Check that no automatic or directed wake can cross the fence.
+4. Record missed slots with `withhold_offer`. Keep every saved message
+   and its original wake outcome. Stop on an unaccounted exposure. Freeze
+   and release an affected profile only with `observational=True` and
+   external confirmation of shutdown. Preserve its private resources.
+   Require zero active workers and zero host leases even for retained disks.
+5. Compare both independent indexes with the original member-to-dispatch
+   bindings in [`audit_isolated_session`](../verification/ecosystem/stage2.py).
+   Verify all earlier tools, submissions and frozen artifacts. This audit
+   yields only an Inconclusive observation. Normal scoring and later
+   aggregate billing cannot promote it.
+
+The relay records monotonic wire closure before local persistence. The
+adapter records terminal observation independently. For a valid result
+both must precede the original deadline. Join and persist evidence for an
+already closed POST by the earlier of freeze and deadline plus 30 s.
+The [drain allowance](reliability-timeouts.md#stage-2-pair-response-on-31-december-2026)
+cannot reopen a socket or extend preflight, metadata or retry admission.
+Missing proof or a failed fence requires the global stop procedure.
 
 ## Offline TLS recovery on 30 December 2026
 
@@ -398,6 +459,40 @@ shutdown still require verification under separate authority.
 | Independent readback, `Summary.json` | `3d79bff6ad8a0042e84164e2941334fac6c3e35de25d3a8f591d1e0c6fff27b2` |
 | Loss, expiry and regression checks, `ControlChecks.json` | `653d58d8bbf10fe0e4ce0920f9eb87553bcd4fd8c87166cde1b7a9c1079b9d03` |
 
+## Offline response isolation on 31 December 2026
+
+**Sanitized offline evidence.** The [live interruption](reliability-timeouts.md#stage-2-pair-response-on-31-december-2026)
+remains Inconclusive. This rehearsal used synthetic responses, test-only
+credentials, disposable profiles and guest substitutes. A local TLS
+receiver ran separately from Core in a network namespace with only
+loopback. There was no external model call, guest boot or real charge.
+
+The comparison used the product at `91ab24a` with the original controller
+sources in a separate read-only checkout. Ten paired scenarios ran five
+times each. Both seats completed in the normal case. In each of the
+other nine, the first response was unconfirmed and the active peer lost
+permission. Those nine included valid split-line and byte-order-mark
+streams, explicit truncation and an absent terminal. Two bodies of
+1,811,352 bytes produced the same pair of errors. Only the standalone
+native decoder distinguished their outcomes. These are reproductions
+of possible paths. The original terminal is unavailable.
+
+The revised [response policy](stage-2-experiment-plan.md#response-isolation)
+uses a single decoder. The private controller matches its bounded
+observations to an independent connection record. Of 76 accelerated
+scenarios, 42 ran all three sessions, 25 verified global stops and nine
+exercised compaction. All 126 session index pairs matched. Fourteen
+schedules produced fixture scores, 25 preserved unscored observations
+and three lacked complete billing evidence. No score describes real
+member behavior.
+
+An on-time response with a local receipt about 363 ms after the network
+deadline remained verifiable. Two other fixtures stalled at the headers
+or in the body. Both retained one original POST and no confirmed result.
+Credential, permission and pricing faults kept their own checks.
+Additional controls covered repeated response IDs, competing wakes,
+contradictory usage, unsolicited provider tools and an operator stop.
+
 ## Before a new run
 
 Requalify the intended controller with substitutes after any change to
@@ -409,6 +504,15 @@ guest together on KVM only after approval. Recheck the console, protected
 control resources, four disjoint port blocks and external network isolation
 at every handover. Budget 160 GiB for four working disks and saved copies,
 plus template storage, copy staging, retained files and control reserves.
+
+Seal the selected product sources, gate, capture, verifier, private
+controller and request and response policies together. Recheck build and
+template identities on the intended host. Run the isolated KVM rehearsal
+with all four fresh guests and eight checked disks. Verify containment of
+retained profiles, handover capacity, the operator stop and the independent
+shutdown record. Confirm the dedicated account, model mapping, currency
+and a rate schedule spanning the entire window before accepting a secret.
+Keep the separate controller copy and any real provider records outside Git.
 
 Keep any later billing reconciliation as a separate private addendum.
 Record currency, absolute interval with source time zone, account scope,

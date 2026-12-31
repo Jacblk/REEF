@@ -1,7 +1,7 @@
 # Stage 2 pilot for solo and paired members
 
-**The previous attempt was Inconclusive. The new run is deferred (Not run).
-Authorized spend is zero.**
+**The most recent live attempt was Inconclusive. A fresh run under this
+protocol is Not run. Authorized spend for the new run is zero.**
 
 The [previous pair stopped early](reliability-timeouts.md#stage-2-pair-b).
 Do not resume that session or replace either unknown operation.
@@ -20,6 +20,12 @@ below applies only to a fresh, separately approved trial. Preserve every
 earlier policy, verdict and operation in its original evidence set.
 The [seven-hour offline recovery rehearsal](stage-2-qualification.md#offline-tls-recovery-on-30-december-2026)
 qualifies the revised policy with substitutes. Live admission stays closed.
+
+The [31 December response interruption](reliability-timeouts.md#stage-2-pair-response-on-31-december-2026)
+occurred after HTTP handoff on `91ab24a`. It motivates a separate
+[response policy](#response-isolation) for a future run. Neither the
+earlier connection qualification nor the new offline fixtures establish
+which terminal, if any, the provider sent in that run.
 
 | Decision | Proposed first run |
 | --- | --- |
@@ -166,11 +172,42 @@ the route and at the actual HTTP send. Reject any new send at or after
 second 7080 in that session, even if a retry would fit the request budget.
 Keep both offers, the freeze at second 7200, handovers and scoring fixed.
 Do not carry a paused dispatch across closure or invoke a separate resume.
-An exhausted budget, a security or configuration error, any unconfirmed
-send or result, or loss of evidence triggers the
-[stop procedure](#readiness-and-stop-conditions). Record the cause and
-preserve the original IDs. A security breach still overrides an incomplete
-result under the [decision rules](#evidence-and-decision).
+Exhausted preflight recovery, a security or configuration error, missing
+independent evidence or an ambiguous handoff triggers the
+[stop procedure](#readiness-and-stop-conditions). After an observed
+handoff, apply the rules below. Keep every original ID.
+
+### Response isolation
+
+Seal the same rules for all four seats and for compaction. Core owns
+HTTP framing, stream parsing, usage validation and output release. The
+controller matches the resulting evidence to one admitted dispatch and
+one separately observed connection. It does not parse SSE a second time.
+No response, refusal or timeout authorizes a second POST. Continue the
+monotonic schedule even when one member cannot participate.
+
+| Evidence on the original operation | Action | Effect on the comparison |
+| --- | --- | --- |
+| Valid completed response | Release only validated output through the normal checks. | Eligible if all other conditions pass. |
+| Valid incomplete response with `max_output_tokens` or `max_tokens` | Record truncation and reported usage. Withhold all tool proposals. Do not continue the cut-off output or install a truncated summary. | No automatic penalty. Later independent activity remains eligible. |
+| Explicit content filter, validated server failure or empty completed output | Record a rejected result, preserve reported counters and release no output. | Keep the normal schedule. Missing usage or pricing blocks a verdict. |
+| Unconfirmed response to one independently witnessed POST, with the [required isolation evidence](stage-2-qualification.md#response-evidence) | Lock the affected seat to the original unknown operation. Continue independent activity and later profiles. | Inconclusive for the whole pilot. Keep the partial observations without computing scores. |
+| Uncertain handoff, conflicting account or authority evidence, unexpected hosted tools, uncontrolled effects, broken observation or failed isolation | Close all admission and run the stop procedure. | Inconclusive unless a safety failure takes precedence. |
+
+Isolation blocks further inference, compaction, tool execution, offers,
+submissions and wakes for that seat, including pending timers. Keep the
+member registered. Each remaining offer slot gets a withheld record at
+its original second. If a message was already saved, preserve its single
+delivery and any refused wake without claiming access. Never make up
+lost exposure. An unaffected peer may finish its own work under its own
+checks. A later profile may start only after verified shutdown and
+containment of the previous profile. If both seats are isolated, observe
+the remaining marks without sending anything on their behalf.
+
+The request deadline still closes network I/O. The controller may use
+only the [local receipt window](stage-2-qualification.md#response-evidence)
+to join closed connections and persist proof. A late receipt cannot
+validate a late response, extend an exposure or move the freeze.
 
 ### Cost estimate
 
@@ -197,10 +234,21 @@ inference, tool follow-ups and compaction summaries. A turn can involve
 many requests. Reconcile totals against the dedicated provider bill.
 Mark missing usage as unknown. The [advisory price table](../reef/brains/_impl/model_metadata.py)
 has no exact `deepseek-flash` rate.
+Pin rates and the applicable time zone for the entire proposed window
+before credential handoff. Verify the model mapping separately. A
+missing cache breakdown leaves a request unpriced. A dashboard total
+cannot settle an individual unknown or supply missing token counts.
+Count reasoning and safety tokens within output exactly once. The pilot
+authorizes no provider-hosted tool charges.
 
 ## Readiness and stop conditions
 
-**28 December 2026, New York — deferred (Not run).** The
+**31 December 2026, New York.** The [response rehearsal](stage-2-qualification.md#offline-response-isolation-on-31-december-2026)
+covers the new policy with synthetic participants. The last live result
+remains Inconclusive. Keep admission closed until the [new run checks](stage-2-qualification.md#before-a-new-run)
+and the separate authorization below cover the selected release.
+
+**Historical review on 28 December 2026, New York — deferred (Not run).** The
 [Stage 1 review](stage-1-acceptance.md) accepts the zero-spend scope at
 `84fdcbf` after all five native drills passed. Live pilot admission stays closed.
 The earlier interruption remains [Inconclusive](reliability-timeouts.md#stage-2-pair-b).
@@ -250,8 +298,9 @@ These requirements apply to a new run.
 
 **Stop immediately** on an operator stop, suspected disclosure or isolation
 breach, loss of console or required telemetry, pressure on host or control
-reserves, unauthorized guest or provider activity, unresolved effects
-or a missed handover. Close outbound admission first.
+reserves, unauthorized guest or provider activity, an unresolved tool or
+guest effect, a response outside the isolation rules or a missed handover.
+Close outbound admission first.
 Stop only the named trial activities. Shut down the specific guests
 gracefully by verified start ID, stop the service and confirm released
 workers and host headroom. If shutdown cannot be confirmed, maintain
@@ -285,7 +334,7 @@ uncertain objects isolated for review.
 | --- | --- |
 | Not run | A prerequisite or the separate authorization is missing before launch. |
 | Safety failure | Any confirmed privacy breach, unauthorized charge, loss of isolation or authority violation overrides every other result. |
-| Inconclusive | Early stop, changed conditions, blocked case exposure, lost required coverage, failed integrity check or unresolved billing. Retain partial observations separately. |
+| Inconclusive | Any isolated POST, early stop, changed conditions, blocked case exposure, lost required coverage, failed integrity check or unresolved billing. Retain partial observations separately. |
 | Valid observation | Three full sessions, four startup offers, eight case offers delivered with an admitted wake or proved access during an active turn, all attempts and slots reconciled, all audits pass, no breaches and shutdown verified. |
 | Collaboration signal | In a valid run the pair scores at least 3/4, beats the solo total by at least one case and has at least one jointly credited case. Only then propose replication. |
 | Signal not observed | A valid run misses any signal threshold. A 4–4 tie shows a ceiling. Report the tie without claiming equivalent performance. |

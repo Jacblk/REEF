@@ -139,7 +139,7 @@ def _http_error(data):
     return error if type(error) is dict else None
 
 
-def _refusal_reason(error):
+def _refusal_reason(error, *, conflict=None):
     """Accept one unambiguous structured reason, never raw diagnostic text."""
     if type(error) is not dict:
         return None
@@ -149,7 +149,9 @@ def _refusal_reason(error):
         reason = _PROVIDER_REFUSALS.get(code.lower()) if type(code) is str else None
         if reason is not None:
             reasons.add(reason)
-    return reasons.pop() if len(reasons) == 1 else None
+    if len(reasons) > 1:
+        return conflict
+    return next(iter(reasons), None)
 
 
 def _refusal_error(reason):

@@ -12,7 +12,8 @@ from reef.brains.contracts import (ModelRequestBlocked, ModelStepError, copy_mod
 from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired, RefreshUnknown
 from reef.brains._impl.model import (_Denied, _check_authority, _check_cancellation, _check_direct_status,
-                                    _exchange, _invalid_number, _json_object, _refusal_error, _refusal_reason)
+                                    _exchange, _http_error, _invalid_number, _json_object, _refusal_error,
+                                    _refusal_reason)
 
 
 class EventTooLarge(ValueError):
@@ -136,6 +137,23 @@ def direct_result(parse, data, secret, status, response_info):
         return _direct_stream(parse, data, secret, status, response_info)
     except (AuthRequired, ModelStepError) as error:
         if secret:
+            if (status == 200 and isinstance(error, ModelStepError)
+                    and error.reason in {"model_response_failed", "model_response_empty"}):
+                error.stream_observation = stream_diagnostic({
+                    **response_info, "code": error.reason, "phase": "parse",
+                    "http_status": status, "delivery": "response_received",
+                    "usage_unknown": True, "tool_side_effects": False})
+            elif (isinstance(error, ModelStepError) and error.uncertain and type(status) is int
+                    and 500 <= status < 600 and error.reason == f"model_http_{status}"):
+                # A gateway status cannot establish an account refusal. Preserve
+                # any contradictory signal for the owner deciding what to stop.
+                detail = _http_error(data)
+                echoed = secret.encode("ascii") in data or _contains_secret(detail, secret)
+                error.stream_observation = stream_diagnostic({
+                    **response_info, "phase": "response_headers", "prior_refusal": _refusal_reason(detail, conflict="conflict"),
+                    "code": "model_response_credential_rejected" if echoed else "model_http_error",
+                    "http_status": status, "delivery": "response_received", "terminal": "missing",
+                    "counter_state": "unverified", "usage_unknown": True, "tool_side_effects": False})
             diagnostic = provider_diagnostic({
                 "code": str(error), "phase": "response" if status == 200 else "http_admission",
                 "http_status": status, "request_id": response_info.get("request_id")})
@@ -158,9 +176,12 @@ def _direct_stream(parse, data, secret, status=None, response_info=None):
         if secret and not echoed and getattr(error, "prior_refusal", None):
             failure.stream_observation["prior_refusal"] = error.prior_refusal
         raise failure from None
-    except EventTooLarge:
-        raise _stream_error("model_event_too_large", status, response_info, data) from None
     except (ValueError, TypeError, KeyError, RecursionError) as error:
+        if echoed:
+            raise ModelStepError("model_response_credential_rejected", uncertain=True,
+                                 delivery="response_received") from None
+        if isinstance(error, EventTooLarge):
+            raise _stream_error("model_event_too_large", status, response_info, data) from None
         raise _stream_error("model_stream_invalid", status, response_info, data, error) from None
     if echoed or secret and _contains_secret(result, secret):
         raise ModelStepError("model_response_credential_rejected", uncertain=True, delivery="response_received")
@@ -228,6 +249,7 @@ class EventStream:
     def __init__(self):
         self._prefix = b""
         self._line = bytearray()
+        self._event_name = ""
         self.max_event_bytes = None
         self._data = bytearray()
         self._cr = False
@@ -268,10 +290,15 @@ class EventStream:
         else:
             self._conflict = True
 
+    def _inspect_event(self, event, name):
+        """Inspect bounded safety signals even when an earlier frame forbids output."""
+
     def _accept_line(self):
         if self._line:
             try:
-                self._line.decode("utf-8")
+                line = self._line.decode("utf-8")
+                if line.startswith("event:") or line == "event":
+                    self._event_name = line[6:].removeprefix(" ")
             except UnicodeError:
                 self._fail(ValueError("Invalid UTF-8 event"))
             if self._line == b"data" or self._line.startswith(b"data:"):
@@ -280,6 +307,7 @@ class EventStream:
                 self._data.extend(self._line[start:])
                 self._data.append(10)
             return
+        name, self._event_name = self._event_name, ""
         if not self._data:
             return
         data, self._data = self._data, bytearray()
@@ -289,10 +317,12 @@ class EventStream:
         # Preserve compatibility with space-padded markers after accounting
         # for their full event size.
         done = re.fullmatch(br" *\[DONE\]", data) is not None
-        if self.done or self._terminal and not done:
+        discarded = self.done or self._terminal and not done
+        if discarded:
             self._fail(StreamUnconfirmed())
-            return
         if done:
+            if discarded:
+                return
             self.done = self._terminal = True
             if not self.allow_done:
                 self._fail(StreamUnconfirmed())
@@ -301,6 +331,9 @@ class EventStream:
             event = json.loads(data.decode("utf-8"), object_pairs_hook=_json_object, parse_constant=_invalid_number)
             if type(event) is not dict:
                 raise ValueError("Invalid stream event")
+            self._inspect_event(event, name)
+            if discarded:
+                return
             self._terminal = event.get("type") in self.terminals
             if self._failure is None:
                 self.receive(event)
@@ -308,25 +341,38 @@ class EventStream:
             self._terminal = True
             self._fail(error)
         except (ValueError, KeyError, TypeError, RecursionError, StreamUnconfirmed) as error:
-            self._fail(error)
+            if not discarded:
+                self._fail(error)
 
     def bind_body(self, body):
         """Only the exchange that fed these exact bytes may reuse the parsed state."""
         self.bound_body = body
 
+    def _buffered_stream(self):
+        return type(self)()
+
     def parse(self, body):
         if self.bound_body is not body:
             # A substituted transport can return buffered bytes directly.
-            stream = type(self)()
+            stream = self._buffered_stream()
             stream.max_event_bytes = self.max_event_bytes
             stream(body)
         else:
             stream = self
-        if (stream._conflict or stream._prefix or stream._data or stream._line.startswith(b"data:")
-                or stream._line and b"data:".startswith(stream._line)):
+        return self._finish_stream(stream)
+
+    def _unfinished(self):
+        return bool(self._prefix or self._data or self._line.startswith(b"data:")
+                    or self._line and b"data:".startswith(self._line))
+
+    def _finish_stream(self, stream):
+        """Use the decoder that consumed the exact body, even with a buffered transport."""
+        unfinished = stream._unfinished()
+        if stream._conflict or unfinished:
             # A contradictory tail invalidates settlement. Only the bounded
             # category of the first refusal is useful for diagnosis.
             error = StreamUnconfirmed()
+            error.terminal = "partial" if unfinished else "conflict"
             if isinstance(stream._failure, StreamTerminalFailure):
                 error.prior_refusal = stream._failure.reason
             raise error

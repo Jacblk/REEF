@@ -255,6 +255,64 @@ class QualificationTests(ArchiveFixture):
         return ([replace(e, sequence=i) for i, e in enumerate(rows, 1)],
                 {solo[4].operation: answer, contribution.operation: peer})
 
+    def test_isolated_post_preserves_earlier_writes_and_peer_work_without_authorizing_a_score(self):
+        seats = {"A": ALICE, "B": BOB}
+        e, data = self.pair()
+        self.session_proof(e)
+        lost, peer = "7" * 32, "8" * 32
+        events = self.history(*e[:11],
+            stage2.Event(0, 914, "attempt", ALICE, lost, dispatch="compaction"),
+            stage2.Event(0, 915, "receipt", ALICE, lost, status="unknown"),
+            stage2.Event(0, 4500, "withheld", ALICE, lost, "A2"), e[12],
+            stage2.Event(0, 4501, "attempt", BOB, peer, dispatch="model"),
+            stage2.Event(0, 4502, "receipt", BOB, peer, status="known"), *e[13:])
+
+        def audit(rows, isolated=None, submissions=None):
+            return stage2.audit_isolated_session(self.root, seats, rows, list(rows),
+                data if submissions is None else submissions, isolated={ALICE: lost} if isolated is None else isolated)
+
+        self.assertEqual(audit(events), {"validity": "inconclusive", "isolated": 1, "withheld": 1, "blocked": 0})
+        with self.assertRaises(stage2.InvalidProof):
+            self.score(events, data, seats=seats)
+        for replacements in ({11: {"dispatch": "tool", "signature": WRITE["signature"]}},
+                             {12: {"status": "known"}}, {13: {"second": 4499}},
+                             {13: {"operation": peer}}, {13: {"member": BOB}},
+                             {15: {"member": ALICE}, 16: {"member": ALICE}}, {15: {"second": 7080}}):
+            altered = [replace(event, **replacements.get(i, {})) for i, event in enumerate(events)]
+            with self.subTest(changes=replacements), self.assertRaises(stage2.InvalidProof):
+                audit(altered)
+        for wrong in ({}, {BOB: lost}, {ALICE: peer}):
+            with self.assertRaises(stage2.InvalidProof):
+                audit(events, isolated=wrong)
+        with self.assertRaises(stage2.InvalidProof):
+            audit(events, submissions={})
+        with self.assertRaises(stage2.InvalidProof):
+            audit(self.history(*events[:13], e[11], *events[14:]))
+
+    def test_saved_offer_without_access_is_unscored_only_for_the_in_flight_isolated_member(self):
+        seats = {"A": ALICE, "B": BOB}
+        e, data = self.pair()
+        self.session_proof(e)
+        op = "7" * 32
+        sent = stage2.Event(0, 4499, "attempt", ALICE, op, dispatch="model")
+        lost = stage2.Event(0, 4501, "receipt", ALICE, op, status="unknown")
+        refused = replace(e[11], exposure="blocked")
+        events = self.history(*e[:11], sent, refused, e[12], lost, *e[13:])
+
+        def audit(rows):
+            return stage2.audit_isolated_session(self.root, seats, rows, list(rows), data, isolated={ALICE: op})
+
+        self.assertEqual(audit(events), {"validity": "inconclusive", "isolated": 1, "withheld": 0, "blocked": 1})
+        with self.assertRaises(stage2.InvalidProof):
+            self.score(events, data, seats=seats)
+        for middle in ((refused, replace(sent, second=4500), e[12], lost),
+                       (sent, e[11], replace(e[12], exposure="blocked"), lost),
+                         (sent, replace(refused, delivered=4502), e[12], lost),
+                         (sent, replace(e[11], delivered=4502), e[12], lost),
+                       (sent, replace(refused, exposure_id=op), e[12], lost)):
+            with self.subTest(offer=middle[1].exposure, delivered=middle[1].delivered), self.assertRaises(stage2.InvalidProof):
+                audit(self.history(*e[:11], *middle, *e[13:]))
+
     def test_delayed_markers_cannot_reorder_joint_receipts(self):
         e, data = self.pair()
         for order in ((8, 9, 4, 5, 6, 7, 10), (5, 6, 4, 7, 8, 9, 10),

@@ -99,7 +99,7 @@ def _validate_event(event, sequence, previous):
              and type(event.second) is int and previous <= event.second <= 7200
              and _hex(event.operation) and _hex(event.member))
     kind = event.kind
-    _require(kind in ("startup", "offer", "attempt", "receipt", "lookup", "submission",
+    _require(kind in ("startup", "offer", "withheld", "attempt", "receipt", "lookup", "submission",
                       "accepted", "contribution", "freeze"))
     _require(event.second == 7200 if kind == "freeze" else event.second < 7200)
     _require(_hex(event.digest, 64) if kind in ("submission", "contribution") or (kind == "attempt" and event.digest)
@@ -116,7 +116,7 @@ def _validate_event(event, sequence, previous):
     _require(type(event.case) is str)
     if kind == "offer":
         _require(type(event.delivered) is int and event.second <= event.delivered < 7080
-                 and event.exposure in ("wake", "active") and _hex(event.exposure_id))
+                 and event.exposure in ("wake", "active", "blocked") and _hex(event.exposure_id))
     else:
         _require(event.delivered is None and event.exposure == event.exposure_id == "")
     if kind == "attempt":
@@ -134,6 +134,10 @@ def _validate_event(event, sequence, previous):
 
 def reconcile(seats, events, independent):
     """Reconstruct original receipts, including later evidence for a stopped session."""
+    return _reconcile(seats, events, independent, isolated={})
+
+
+def _reconcile(seats, events, independent, *, isolated):
     _require(type(seats) is dict and 1 <= len(seats) <= 2 and seats.keys() <= {"A", "B"}
              and all(_hex(member) for member in seats.values())
              and len(set(seats.values())) == len(seats))
@@ -142,6 +146,7 @@ def reconcile(seats, events, independent):
     _require(events == independent)
     final = {seat + round_id: None for seat in seats for round_id in "12"}
     used, started, offered, frozen = set(), set(), {}, set()
+    blocked, withheld, unexposed = {}, set(), set()
     pending, writes = {}, {}
     unresolved, occupied = set(), set()
     invitations = {}
@@ -152,7 +157,7 @@ def reconcile(seats, events, independent):
         previous = event.second
         member, operation, kind = event.member, event.operation, event.kind
         _require(member in seats.values())
-        if kind not in ("receipt", "lookup", "submission", "contribution"):
+        if kind not in ("receipt", "lookup", "submission", "contribution", "withheld"):
             _require(operation not in used)
             used.add(operation)
         if kind == "startup":
@@ -167,15 +172,29 @@ def reconcile(seats, events, independent):
             _require(event.observed_slots == slots and event.observed_digests == digests)
             frozen.add(member)
             continue
+        if kind == "withheld":
+            _require(blocked.get(member) == operation and event.case in final
+                     and event.case not in offered and event.case not in withheld
+                     and seats[event.case[0]] == member
+                     and event.second == (900 if event.case[1] == "1" else 4500))
+            withheld.add(event.case)
+            continue
+        _require(member not in blocked)
         if kind == "offer":
             _require(event.case in final and event.case not in offered
                      and event.exposure_id not in used
                      and seats[event.case[0]] == member
                      and event.second == (900 if event.case[1] == "1" else 4500))
             used.add(event.exposure_id)
+            if event.exposure == "blocked":
+                # The message was saved once while the original POST was still
+                # pending. A refused wake proves neither access nor participation.
+                active = pending.get(isolated.get(member))
+                _require(active is not None and active[0] == member and active[4] in ("model", "compaction"))
+                unexposed.add(event.case)
             offered[event.case] = event.delivered
             continue
-        _require(not event.case or offered.get(event.case, 7200) <= event.second)
+        _require(not event.case or event.case not in unexposed and offered.get(event.case, 7200) <= event.second)
         if kind in ("submission", "contribution"):
             _require(writes.pop(operation, None) == (member, event.case, event.digest))
             occupied.remove((member, event.case))
@@ -198,6 +217,14 @@ def reconcile(seats, events, independent):
             if event.status == "rejected" and request[3]:
                 occupied.remove((member, event.case))
             if event.status == "unknown":
+                if isolated:
+                    _require(kind == "receipt" and request[4] in ("model", "compaction")
+                             and isolated.get(member) == operation and not event.case
+                             and all(p[0] != member for p in pending.values())
+                             and all(m != member for m, _ in occupied)
+                             and all(t <= event.second for case, t in offered.items() if seats[case[0]] == member))
+                    blocked[member] = operation
+                    continue
                 _require(kind == "receipt" and request[4] == "tool")
                 unresolved.add(operation)
                 pending[operation] = (member, event.case, "lookup", request[3], request[4])
@@ -211,7 +238,8 @@ def reconcile(seats, events, independent):
                 invitations[event.invitation] = (member, event.case)
             else:
                 _require(invitations.get(event.invitation) == (member, event.case))
-    _require(not pending and not writes and offered.keys() == final.keys() and frozen == set(seats.values()))
+    _require(not pending and not writes and blocked == isolated
+             and offered.keys() | withheld == final.keys() and frozen == set(seats.values()))
     return final
 
 
@@ -288,6 +316,23 @@ def _joint(owner, reference, expected, events, submissions):
                 and peer["subtotal"] == expected[depot]):
             return True
     return False
+
+
+def audit_isolated_session(archive, seats, events, independent, submissions, *, isolated):
+    """Check a degraded observation without returning any scoreable result.
+
+    The controller supplies independently witnessed member-to-dispatch bindings.
+    The two indexes must prove the fence, every scheduled slot and all prior
+    effects. Only the original qualification path may authorize scoring.
+    """
+    _require(type(isolated) is dict and isolated and all(_hex(m) and _hex(op) for m, op in isolated.items()))
+    events = tuple(events)
+    _reconcile(seats, events, independent, isolated=isolated.copy())
+    records, outcomes = ecosystem.audit_trial_snapshot(archive)
+    _verify_coverage(records, outcomes, events, submissions, sha256(b"").hexdigest())
+    return {"validity": "inconclusive", "isolated": len(isolated),
+            "blocked": sum(e.kind == "offer" and e.exposure == "blocked" for e in events),
+            "withheld": sum(e.kind == "withheld" for e in events)}
 
 
 def qualify_session(archive, seats, events, independent, submissions, *, baseline=sha256(b"").hexdigest()):
