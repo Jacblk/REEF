@@ -17,15 +17,14 @@ from urllib.parse import urlsplit
 
 from reef.brains._impl import inference
 from reef.brains._impl.auth import AuthRequired
+from reef.brains._impl.deepseek_stream import observe_response
 from reef.brains._impl.model_catalog import catalog
 from reef.brains._impl.model import (
     _check_cancellation, _check_direct_status, _exchange, _json_object, _invalid_number, _direct_guard)
 from reef.brains._impl.responses_model import _context_metadata
-from reef.brains._impl.responses_stream import (
-    _StreamTerminal, _contains_secret, direct_request)
+from reef.brains._impl.responses_stream import _contains_secret, direct_request
 from reef.brains.contracts import ModelStepError, valid_model_name
 from reef.capabilities.contracts import json_copy
-
 
 
 def _require_model_name(model):
@@ -37,8 +36,9 @@ def _require_model_name(model):
 class DeepSeekResponsesModel(inference.BuiltinAdapter):
     """One bounded API-key step, with a credential chosen by the trusted owner.
 
-    No request retry, implicit renewal, server-side conversation or built-in tool
-    execution is used. Only a completed response may leave this adapter.
+    Only completed output can propose tools. An optional trusted observer gets
+    one bounded record per parsed response, including unusable streams, with
+    no response content, free-form error text or raw response identifiers.
     """
 
     endpoint = "https://api.deepseek.com/responses"
@@ -49,7 +49,8 @@ class DeepSeekResponsesModel(inference.BuiltinAdapter):
     supports_controlled_handoff = True
 
     def __init__(self, broker, *, credential_ref="reef-core-deepseek-api-key",
-                 reasoning_effort="max", max_output_tokens=default_output_tokens, transport=_exchange):
+                 reasoning_effort="max", max_output_tokens=default_output_tokens, transport=_exchange,
+                 response_observer=None):
         if (type(credential_ref) is not str or not credential_ref or len(credential_ref) > 200
                 or not credential_ref.isprintable() or not callable(transport)):
             raise ValueError("A trusted DeepSeek credential reference and transport are required")
@@ -60,6 +61,9 @@ class DeepSeekResponsesModel(inference.BuiltinAdapter):
         self.broker, self.credential_ref, self.transport = broker, credential_ref, transport
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
+        if response_observer is not None and not callable(response_observer):
+            raise ValueError("A callable response observer is required")
+        self.response_observer = response_observer
 
     def context_limits(self, model, *, credential_ref=None):
         """Read the provider catalog with the owner's fixed API credential."""
@@ -144,8 +148,9 @@ class DeepSeekResponsesModel(inference.BuiltinAdapter):
         lease = self.broker.acquire(self.credential_ref, "api_credentials")
         headers = {"Authorization": "Bearer " + lease.access_token,
                    "Content-Type": "application/json", "Accept": "text/event-stream"}
-        return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
-                              inference.settings(timeout_seconds, max_response_bytes, attempt),
-                              guard, model, interrupted, _StreamTerminal(), lease.access_token,
-                              output_tokens=payload["max_output_tokens"], max_event_bytes=max_event_bytes,
-                              max_result_bytes=max_result_bytes)
+        with observe_response(payload["max_output_tokens"], lease.access_token, self.response_observer) as decoder:
+            return direct_request(self.transport, urlsplit(self.endpoint), body, headers,
+                                  inference.settings(timeout_seconds, max_response_bytes, attempt),
+                                  guard, model, interrupted, decoder, lease.access_token,
+                                  output_tokens=payload["max_output_tokens"], max_event_bytes=max_event_bytes,
+                                  max_result_bytes=max_result_bytes)

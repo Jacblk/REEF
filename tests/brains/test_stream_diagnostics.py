@@ -211,6 +211,42 @@ class StreamDiagnosticTests(unittest.TestCase):
         self.assertEqual(failure.stream_observation["phase"], "tls")
         self.assertNotIn("private", repr(failure.stream_observation))
 
+    def test_seen_limit_on_short_http_body_is_a_hint_without_output_or_charges(self):
+        data = b'data: {"type":"response.incomplete","response":{"status":"incomplete","id":"private-id",' \
+               b'"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":3,"output_tokens":8},' \
+               b'"output":[{"type":"function_call","arguments":"private-action"}]}}\n\n'
+        posts = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                posts.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(data) + 1))
+                self.end_headers()
+                self.wfile.write(data)
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        model = self.model_for(self.serve(Handler))
+        with self.assertRaises(ModelStepError) as caught:
+            self.step(model)
+        failure = caught.exception
+        self.assertTrue(failure.uncertain)
+        self.assertFalse(hasattr(failure, "confirmed_usage"))
+        evidence = failure.stream_observation
+        self.assertEqual(evidence["phase"], "response_body")
+        self.assertEqual(evidence["terminal"], "partial")
+        self.assertEqual(evidence["terminal_seen"], "response.incomplete")
+        self.assertEqual(evidence["reason_seen"], "max_output_tokens")
+        self.assertEqual(evidence["counter_state"], "unverified")
+        self.assertTrue(evidence["usage_unknown"])
+        self.assertNotIn("private-", repr(vars(failure)))
+        self.assertEqual(posts, ["/responses"])
+
     def test_headers_then_disconnect_are_interrupted_not_a_generic_unknown(self):
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"

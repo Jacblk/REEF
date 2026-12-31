@@ -99,6 +99,7 @@ class DeepSeekResponsesTests(unittest.TestCase):
                 DeepSeekResponsesModel(self.broker, reasoning_effort=invalid, transport=self.transport)
 
     def test_output_token_budget_is_validated_and_sent_by_trusted_constructor(self):
+        self.response["usage"].update(output_tokens=1, total_tokens=10)
         for limit in (1, 8192, 32768, 393216):
             with self.subTest(limit=limit):
                 self.model = DeepSeekResponsesModel(self.broker, max_output_tokens=limit, transport=self.transport)

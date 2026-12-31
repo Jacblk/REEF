@@ -136,6 +136,7 @@ _STREAM_CODES = frozenset({
     "model_dns_resolution_failed", "model_connection_unavailable", "model_connection_failed",
     "model_tls_failed", "model_first_response_timeout", "model_response_timeout",
     "model_stream_interrupted", "model_stream_unconfirmed", "model_stream_invalid",
+    "model_response_empty", "model_response_failed", "model_response_credential_rejected", "model_unexpected_server_tool",
     "model_response_incomplete", "model_response_too_large", "model_response_encoding_unsupported",
     "model_event_too_large", "model_result_too_large", "model_result_storage_unavailable", "model_result_withheld",
     "model_interrupted", "model_http_error", "model_permission_revoked",
@@ -162,8 +163,26 @@ def stream_diagnostic(value):
         return None
     result = {"code": code, "phase": phase, "delivery": delivery}
     prior = provider_diagnostic({"code": value.get("prior_refusal"), "phase": "response", "http_status": 200})
-    if prior is not None and code == "model_stream_unconfirmed":
-        result["prior_refusal"] = prior["code"]
+    if code in {"model_stream_unconfirmed", "model_stream_invalid", "model_http_error",
+                "model_response_incomplete", "model_stream_interrupted", "model_response_timeout",
+                "model_response_too_large", "model_event_too_large"}:
+        if prior is not None:
+            result["prior_refusal"] = prior["code"]
+        elif value.get("prior_refusal") == "conflict":
+            result["prior_refusal"] = "conflict"
+    for field, choices in (
+            ("stream_issue", ("event_name_mismatch", "response_id_mismatch", "sequence_not_increasing",
+                              "data_after_terminal", "unexpected_refusal", "invalid_usage_shape",
+                              "invalid_token_count", "output_over_budget", "token_total_mismatch",
+                              "invalid_cached_tokens", "invalid_reasoning_tokens", "invalid_safety_tokens")),
+            ("terminal_seen", ("response.completed", "response.incomplete", "response.failed", "error")),
+            ("reason_seen", ("max_output_tokens", "max_tokens", "content_filter")),
+            ("terminal", ("response.completed", "response.incomplete", "response.failed", "error",
+                          "missing", "partial", "conflict", "invalid")),
+            ("terminal_reason", ("max_output_tokens", "max_tokens", "content_filter", "empty_output")),
+            ("counter_state", ("verified", "missing", "invalid", "unverified"))):
+        if type(value.get(field)) is str and value[field] in choices:
+            result[field] = value[field]
     status = value.get("http_status")
     if type(status) is int and 100 <= status <= 599:
         result["http_status"] = status

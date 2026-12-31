@@ -154,6 +154,16 @@ measurements, the Core busy-reply race, and the remaining unconfirmed Stage 2
 and guest-write facts. Offline tests cover classification and original-ID
 lookup. They do not authorize a paid Stage 2 restart.
 
+The [DeepSeek terminal tests](../tests/brains/test_response_observation.py)
+cover truncation, conflicting evidence, failed and empty responses,
+counter validation and privacy. [Transport checks](../tests/brains/test_stream_diagnostics.py)
+place a terminal event inside an incomplete HTTP body. Its reason can aid
+diagnosis without establishing a result, usage or permission to execute.
+The [31 December readback](reliability-timeouts.md#stage-2-pair-response-on-31-december-2026)
+has no recoverable terminal event. The [offline comparison](stage-2-qualification.md#offline-response-isolation-on-31-december-2026)
+reproduces both explicit truncation and an absent terminal with the same
+body length.
+
 ## Offline ecosystem audit
 
 Run [the auditor](../verification/ecosystem/verify_ecosystem_proof.py) on a
@@ -178,6 +188,12 @@ the additional eligibility check. The auditor cannot infer the effect of
 memory on later choices or compare group behavior from this marker. The
 [Stage 2 verifier](stage-2-qualification.md#controller-integration) separately
 checks matched sessions, independent indexes and exact submission bytes.
+For an [isolated response](stage-2-qualification.md#response-evidence),
+the [pilot gate](../tests/tools/test_stage2_control.py) blocks the affected
+member while the [independent audit](../tests/verification/ecosystem/test_stage2.py)
+checks withheld slots, refused wakes and all earlier effects. That path
+cannot return scores. An ordinary unknown or missing evidence still
+closes admission.
 
 `events.json` (up to 8 MiB) is a nonempty ordered array. Each row has a
 `kind` and exactly the fields below. Use 32 lowercase hexadecimal characters

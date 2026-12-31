@@ -92,6 +92,23 @@ class HarnessTranscriptTests(unittest.TestCase):
             self.assertNotIn(body, json.dumps(saved))
         self.assertEqual(len(model.requests), 1)
 
+    def test_cleared_truncation_receipt_preserves_the_reason_without_the_partial_action(self):
+        self.memory.clear_terminal_content = True
+        answer = harness_fixtures.final("Private partial answer")
+        answer.update(status="incomplete", stop_reason="max_output_tokens", response_id="private-response-id")
+        answer["output"].append({"type": "function_call", "arguments": "private-arguments"})
+        model = memory_fixtures.GuardedModel(answer)
+        self.assertEqual(self.submit(self.backend(model)).reason, "output_truncated")
+        saved = self.backend(model).inspect(self.call)
+        self.assertTrue(saved["content_cleared"])
+        step, = saved["steps"]
+        self.assertEqual((step["status"], step["stop_reason"]), ("incomplete", "max_output_tokens"))
+        self.assertEqual(step["usage"], {"input_tokens": 4, "output_tokens": 2})
+        self.assertEqual(saved["calls"], [])
+        for field in ("private-response-id", "Private partial answer", "private-arguments", "Private chat input"):
+            self.assertNotIn(field, json.dumps(saved))
+        self.assertEqual(len(model.requests), 1)
+
     def test_inflight_result_cannot_restore_swept_body_or_release_the_original_turn(self):
         entered, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)

@@ -45,7 +45,10 @@ class PilotGate:
         self._used = set()
         self._pending = {}
         self._unknown = set()
+        self._handoffs = set()
+        self._isolated = {}
         self._offered = {}
+        self._withheld = set()
         self._control_ids = {profile: uuid4().hex for profile, _, _ in self._plan}
 
     def bind(self, profile):
@@ -65,7 +68,8 @@ class PilotGate:
         """Separate irreversible admission closure from recoverable pending evidence."""
         with self._lock:
             return {"active": self._active, "frozen": self._frozen, "stopped": self._stopped,
-                    "pending": len(self._pending), "unresolved": len(self._unknown),
+                    "pending": len(self._pending), "unresolved": len(self._unknown) + len(self._isolated),
+                    "isolated": len(self._isolated),
                     "stop_reason": self._stop_reason}
 
     def schedule(self, profile):
@@ -96,9 +100,12 @@ class PilotGate:
             self._active = True
             return True
 
-    def _current(self, profile, member):
+    def _present(self, profile, member):
         return (self._active and not self._stopped and not self._frozen
                 and profile == self._plan[0][0] and member in self._plan[0][1].values())
+
+    def _current(self, profile, member):
+        return self._present(profile, member) and (profile, member) not in self._isolated
 
     def _claim(self, operation, member, kind):
         if not _identifier(operation) or operation in self._used:
@@ -107,15 +114,28 @@ class PilotGate:
         self._pending[operation] = (member, kind)
         return True
 
+    def _offer_due(self, profile, member, case):
+        return (self._present(profile, member) and case in ("A1", "A2", "B1", "B2")
+                and self._plan[0][1].get(case[0]) == member
+                and case not in self._offered and case not in self._withheld
+                and self._second() == (900 if case[1] == "1" else 4500))
+
     def offer(self, profile, member, case, operation):
         """Admit the original offer once. Delivery and access need separate proof."""
         with self._lock:
-            if (not self._current(profile, member) or case not in ("A1", "A2", "B1", "B2")
-                    or self._plan[0][1].get(case[0]) != member or case in self._offered
-                    or self._second() != (900 if case[1] == "1" else 4500)
+            if (not self._offer_due(profile, member, case) or (profile, member) in self._isolated
                     or not self._claim(operation, member, "offer")):
                 return False
             self._offered[case] = operation
+            return True
+
+    def withhold_offer(self, profile, member, case, original):
+        """Account for a blocked time slot without admitting a message or wake."""
+        with self._lock:
+            if (not self._offer_due(profile, member, case) or not _identifier(original)
+                    or self._isolated.get((profile, member)) != original):
+                return False
+            self._withheld.add(case)
             return True
 
     def admit(self, profile, member, kind, operation):
@@ -175,6 +195,32 @@ class PilotGate:
             if (kind not in ("model", "compaction") or not self._current(profile, member)
                     or not 0 <= self._second() < 7080 or not self._claim(operation, member, kind)):
                 raise ModelRequestBlocked("dispatch_admission_denied")
+            self._handoffs.add(operation)
+
+    def isolate_response(self, profile, member, kind, operation, *, delivery, tool_side_effects):
+        """Permanently fence a single stateless POST after independent transport checks.
+
+        Only the trusted owner can attest the original handoff and absence of
+        tool effects. A generic unknown observation still stops all admission.
+        """
+        with self._lock:
+            if (not self._current(profile, member) or kind not in ("model", "compaction")
+                    or not _identifier(operation) or operation not in self._handoffs
+                    or self._pending.get(operation) != (member, kind)
+                    or delivery not in ("response_received", "possibly_sent") or tool_side_effects is not False
+                    or not 0 <= self._second() < 7200
+                    or any(m == member and op != operation for op, (m, _) in self._pending.items())):
+                self._halt("invalid_response_isolation")
+                return False
+            self._isolated[profile, member] = operation
+            self._handoffs.remove(operation)
+            del self._pending[operation]
+            return True
+
+    def isolated_operation(self, profile, member):
+        """Return the unresolved original even after the observation window closes."""
+        with self._lock:
+            return self._isolated.get((profile, member))
 
     def settle(self, operation, status, *, profile=None):
         """Record a terminal observation or halt. Lookup remains outside admission."""
@@ -197,6 +243,7 @@ class PilotGate:
                 if operation in self._unknown and (status == "rejected" or kind in ("model", "compaction")):
                     return False
                 del self._pending[operation]
+                self._handoffs.discard(operation)
                 self._unknown.discard(operation)
                 if status == "rejected" and operation in self._offered.values():
                     self._halt("offer_rejected")
@@ -210,27 +257,33 @@ class PilotGate:
         with self._lock:
             return self._current(profile, member) and 0 <= self._second() < 7200
 
-    def freeze(self, profile):
+    def _observational(self, profile):
+        return any(p == profile for p, _ in self._isolated)
+
+    def freeze(self, profile, *, observational=False):
         with self._lock:
             if not self._active or self._stopped or self._frozen or self._plan[0][0] != profile:
                 return False
             second = self._second()
-            if second < 7200:
+            if second < 7200 or observational is not self._observational(profile):
                 return False
-            if second != 7200 or self._pending or len(self._offered) != 2 * len(self._plan[0][1]):
+            slots = len(self._offered) + len(self._withheld)
+            if second != 7200 or self._pending or slots != 2 * len(self._plan[0][1]):
                 self._halt("freeze_window_missed" if second != 7200 else "incomplete_coverage")
                 return False
             self._frozen = True
             return True
 
-    def release(self, profile):
+    def release(self, profile, *, observational=False):
         """Call only after independent reconciliation and verified resource release."""
         with self._lock:
-            if self._stopped or not self._frozen or self._plan[0][0] != profile:
+            if (self._stopped or not self._frozen or self._plan[0][0] != profile
+                    or observational is not self._observational(profile)):
                 return False
             self._plan.pop(0)
             self._active = self._frozen = False
             self._offered.clear()
+            self._withheld.clear()
             return True
 
     def stop(self):

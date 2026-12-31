@@ -1897,13 +1897,14 @@ class ReefAgentBackend:
             step["stream_observation"] = observation
         if error.delivery:
             step["delivery"] = error.delivery
-        if (error.reason in {"model_result_too_large", "model_result_storage_unavailable",
-                             "model_result_withheld", "model_permission_revoked",
-                             "dispatch_admission_denied", "dispatch_control_unavailable"}
-                and hasattr(error, "confirmed_usage")):
-            step["usage"] = error.confirmed_usage
-            for name, count in error.confirmed_usage.items():
-                document["usage"][name] += count
+        refused = (error.reason in {"model_response_empty", "model_response_failed"}
+                   and error.delivery == "response_received" and not error.uncertain)
+        if (hasattr(error, "confirmed_usage") and
+                (refused or error.reason in {"model_result_too_large", "model_result_storage_unavailable",
+                                             "model_result_withheld", "model_permission_revoked",
+                                             "dispatch_admission_denied", "dispatch_control_unavailable"})):
+            # Usage can be confirmed even while a revoked operation remains unknown.
+            ReefAgentBackend._add_usage(document, step, error.confirmed_usage)
         if error.delivery in {"local", "not_sent"} and not error.uncertain and not step.get("possible_duplicate_charge"):
             document["model_steps"] -= 1
             step["phase"] = "not_sent"
@@ -2017,12 +2018,18 @@ class ReefAgentBackend:
         """Retain verified counters even if the completed output is unusable locally."""
         if type(result) is not dict:
             raise ValueError("Invalid model result")
-        usage = usage_counters(result.get("usage"))
+        usage = ReefAgentBackend._add_usage(document, step, result.get("usage"))
+        step["phase"] = "completed"
+        return usage
+
+    @staticmethod
+    def _add_usage(document, step, counters):
+        usage = usage_counters(counters)
         if usage is None:
             raise ValueError("Invalid model usage")
         # Keep missing counters absent. Turn totals alone cannot reconcile
         # individual model requests with the transport's usage records.
-        step.update(phase="completed", usage=usage)
+        step["usage"] = usage
         for name, count in usage.items():
             document["usage"][name] += count
         return usage
